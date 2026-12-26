@@ -1,0 +1,27 @@
+{
+ "duskscapeTheme": 1,
+ "name": "Album Glow",
+ "author": "suhlair",
+ "style": "mix",
+ "tileSize": "m",
+ "nav": "",
+ "clock24": false,
+ "hiddenSections": [],
+ "looks": [
+  "artcolor"
+ ],
+ "wallMotion": "",
+ "wallBeat": "",
+ "wallDust": "",
+ "wallRings": "",
+ "wallDim": 0,
+ "styles": {},
+ "decor": [],
+ "accent": "#e8173f",
+ "bg": "#0b0b0d",
+ "layout": "split",
+ "coverDetail": "soft",
+ "coverBright": 1.2,
+ "barLook": "clear",
+ "wallpaper": ""
+}

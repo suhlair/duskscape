@@ -1,0 +1,23 @@
+[package]
+name = "duskscape"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+tao = "0.37"   # makes the windows themselves and runs the event loop
+# Windows' own "now playing" and sound controls (media.rs), and Direct2D for drawing every window (gfx.rs).
+# (Win32_UI_Accessibility and the two after it: reading Spotify's queue, spotify.rs. The last two: sound device names, jobs.rs)
+windows = { version = "0.62", features = ["Foundation", "Media_Control", "Storage_Streams", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com",
+  "Win32_Foundation", "Win32_UI_Accessibility", "Win32_System_Ole", "Win32_System_Variant",
+  "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Storage_FileSystem",   # (the two Shell ones: the folder picker, ncontrols.rs)
+  "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Imaging", "Win32_Graphics_Dxgi_Common",
+  "UI_Notifications", "UI_Notifications_Management", "ApplicationModel",   # (these three: Windows' notifications and the app each is from, nnotify.rs)
+  "Win32_Networking", "Win32_Networking_NetworkListManager",
+  "Win32_Media_MediaFoundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi"] }   # (the networking two: is this PC on a network at all? main.rs watch_network. The last four: the video background, decoded on the graphics card, nwall.rs)
+windows-numerics = "0.3.1"   # points and transforms for Direct2D (already part of the build through windows)
+windows-core = "0.62"   # what windows itself is made of (already part of the build): media.rs answers one Windows call with an object of its own
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

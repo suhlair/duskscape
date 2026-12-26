@@ -1,0 +1,22 @@
+{
+ "duskscapeTheme": 1,
+ "name": "Neon Night",
+ "author": "suhlair",
+ "style": "neon",
+ "tileSize": "m",
+ "nav": "",
+ "clock24": false,
+ "hiddenSections": [],
+ "looks": [],
+ "wallMotion": "",
+ "wallBeat": "",
+ "wallDust": "",
+ "wallRings": "",
+ "wallDim": 0,
+ "styles": {},
+ "decor": [],
+ "accent": "#00e5ff",
+ "bg": "#05060c",
+ "layout": "stage",
+ "wallpaper": ""
+}

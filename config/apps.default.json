@@ -1,0 +1,19 @@
+{
+  "apps": [],
+  "games": [],
+  "folders": [],
+  "menus": {
+    "taskbar": [
+      { "name": "Show duskscape.",          "do": "front" },
+      { "name": "-" },
+      { "name": "Task Manager",         "run": "%WINDIR%\\System32\\taskmgr.exe" },
+      { "name": "Taskbar settings",     "run": "ms-settings:taskbar" },
+      { "name": "-" },
+      { "name": "Minimise all windows", "do": "minimize" },
+      { "name": "Show the Windows taskbar for 8 seconds", "do": "peek" },
+      { "name": "-" },
+      { "name": "duskscape. settings",      "do": "settings" }
+    ]
+  },
+  "tools": []
+}

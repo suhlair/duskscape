@@ -1,0 +1,38 @@
+{
+ "duskscapeTheme": 1,
+ "name": "Ink",
+ "author": "suhlair",
+ "style": "solid",
+ "tileSize": "m",
+ "nav": "",
+ "clock24": false,
+ "hiddenSections": [
+  "games",
+  "sound",
+  "folders"
+ ],
+ "looks": [
+  "noline"
+ ],
+ "wallMotion": "",
+ "wallBeat": "",
+ "wallDust": "",
+ "wallRings": "",
+ "wallDim": 0,
+ "styles": {
+  "bigclock": {
+   "font": "Segoe UI Variable Display",
+   "color": "#ffffff"
+  },
+  "bigdate": {
+   "font": "Segoe UI Variable Display",
+   "color": "#ffffff"
+  }
+ },
+ "decor": [],
+ "accent": "#f5f5f6",
+ "bg": "#000000",
+ "layout": "minimal",
+ "barLook": "solid",
+ "wallpaper": ""
+}

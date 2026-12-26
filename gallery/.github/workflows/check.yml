@@ -1,0 +1,14 @@
+name: check
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # every theme, not only the changed ones: a folder name can't slip past, and it takes seconds
+      - run: node tools/check.js
+      # the re-saving publish does, tried before you merge: one theme it can't handle would stop the whole site from updating
+      - run: choco install ffmpeg -y
+      - run: node tools/clean.js cleaned

@@ -1,0 +1,21 @@
+# everything personal: your settings, notes, wallpaper, cached icons, anything about your own PC
+data/
+
+# your own list of apps, games and folders. A fresh copy starts from config/apps.default.json instead.
+config/apps.json
+
+# the screen check's reference pictures (scripts/check-screens.js --update): they show your own apps and wallpaper
+tests/screens/
+
+# Rust build output (about 1 GB). bin/duskscape.exe is the finished app.
+app/target/
+
+# leftovers from the web version (duskscape.exe no longer uses a web engine): safe to delete by hand
+bin/duskscape.exe.WebView2/
+bin/WebView2Loader.dll
+
+# zips made by scripts/make-release.ps1
+release/
+
+# an AI tool's own settings on this PC
+.claude/

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>duskscape. - a desktop that moves with your music</title>
+<meta name="description" content="A free desktop for Windows 11: your music, games and apps, coloured by the album you are playing.">
+<meta property="og:title" content="duskscape. - a desktop that moves with your music">
+<meta property="og:image" content="https://suhlair.github.io/duskscape/home.jpg">
+<style>
+  :root { color-scheme: dark; --hot: #ee6a45; --dim: #b9aaa4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #17100d; color: #f7f1ee; font: 17px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 56px 20px 72px; }
+  h1 { font-size: clamp(40px, 8vw, 84px); line-height: 1.02; letter-spacing: -.03em; font-weight: 800; margin: 0 0 20px; max-width: 13ch; text-wrap: balance; }
+  h2 { font-size: 28px; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 10px; }
+  p { max-width: 62ch; margin: 0 0 16px; } .dim { color: var(--dim); }
+  .brand { font-weight: 800; font-size: 22px; margin-bottom: 36px; } .brand b { color: var(--hot); }
+  a { color: #ffb298; } a:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  .get { display: inline-block; background: var(--hot); color: #1d0c06; font-weight: 700; text-decoration: none; padding: 14px 26px; border-radius: 14px; margin: 12px 0; }
+  .get:hover { background: #ff8460; }
+  img { display: block; width: 100%; height: auto; border-radius: 14px; }
+  .hero { margin: 40px 0 88px; box-shadow: 0 30px 90px #0009; }
+  .row { display: grid; grid-template-columns: 1fr 1.5fr; gap: 40px; align-items: center; margin: 0 0 72px; }
+  @media (max-width: 760px) { .row { grid-template-columns: 1fr; gap: 18px; } main { padding-top: 32px; } .hero { margin-bottom: 56px; } }
+  ul { padding-left: 20px; max-width: 62ch; } li { margin: 6px 0; }
+  section { margin: 0 0 56px; }
+</style>
+<main>
+  <div class="brand">duskscape<b>.</b></div>
+  <h1>Your desktop, but it moves with your music.</h1>
+  <p>duskscape. puts your music, games and apps where your Windows desktop used to be, in the colours of the album you are playing.</p>
+  <a class="get" href="https://github.com/suhlair/duskscape/releases/latest/download/duskscape-setup.exe">Download for Windows 11</a>
+  <p class="dim">Free. No account. No administrator needed.</p>
+  <img class="hero" src="home.jpg" width="1920" height="1080" alt="duskscape. Home: a big album cover, the clock, the song playing, games and apps">
+
+  <div class="row"><div><h2>Follows the song</h2><p class="dim">The album cover can colour everything. Switch on the music rings and the background moves with the beat.</p></div><img src="neon.jpg" loading="lazy" width="1920" height="1080" alt="duskscape. in its Neon style"></div>
+  <div class="row"><div><h2>Make it look like yours</h2><p class="dim">Pick a ready-made look or change any part: click it, then move, resize or recolour it. Save the whole look as one file to share.</p></div><img src="look.jpg" loading="lazy" width="1920" height="1080" alt="duskscape. with the Slate theme"></div>
+
+  <section><h2>Your games, up front</h2>
+    <p>It finds your Steam games by itself and shows your playtime. duskscape.'s taskbar gets out of the way of full-screen games.</p></section>
+  <section><h2>Your Windows taskbar always comes back</h2>
+    <p>It stays as it is until you switch duskscape.'s own on. If duskscape. ever closes or crashes, a tiny helper puts it back. If you get stuck, press Ctrl+Alt+Backspace.</p></section>
+  <section><h2>Good to know before you install</h2>
+    <ul>
+      <li>duskscape. isn't signed, so Windows may say "Windows protected your PC". Click More info, then Run anyway.</li>
+      <li>It is new and has been used on few computers so far.</li>
+      <li>Opening search with the Windows key is off at first. Some games' anti-cheat may dislike it, so leave it off for those.</li>
+      <li>It goes online only for weather, for covers in Spotify's queue and to tell you about a new version. All three are off until you switch them on, and it never installs an update by itself.</li>
+      <li>Remove it any time in Windows Settings &gt; Apps &gt; Installed apps.</li>
+    </ul></section>
+  <section><h2>Change it with your own AI</h2>
+    <p>The code is on <a href="https://github.com/suhlair/duskscape">GitHub</a> with a guide for AI coding tools. Open it in one, say what you want, and it can build your own version. Free to use, change and share, not to sell.</p></section>
+</main>
+</html>

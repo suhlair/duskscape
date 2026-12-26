@@ -1,0 +1,64 @@
+duskscape. - what it is and what it touches on your PC
+===================================================
+
+IF duskscape. EVER GETS STUCK OR YOU CAN'T SEE YOUR TASKBAR:
+    PRESS  Ctrl + Alt + Backspace
+That brings the normal Windows taskbar back, ends duskscape., and starts a fresh duskscape.
+(A tiny helper program keeps this key working even if duskscape. itself froze.)
+
+What it is
+  A replacement for the Windows desktop (Windows 11). It sits behind your windows
+  and shows your apps, games, music and PC stats. It is one program, bin\duskscape.exe.
+
+Start and stop
+  Start: "duskscape." in the Start menu, or its shortcut on the desktop.
+  Stop:  open the power menu in duskscape. and pick "Close duskscape."
+  If Windows warns you ("Windows protected your PC"): duskscape. is not signed, so
+  SmartScreen warns about every new unsigned program. Click "More info", then "Run anyway".
+
+What it changes on your PC
+  - The Windows taskbar: hidden ONLY while duskscape.'s own taskbar (Settings > "duskscape. taskbar")
+    is switched on. It comes back when you switch that off, close duskscape., or if duskscape.
+    crashes or is killed (the helper puts it back).
+  - "Windows key opens search" (off until you switch it on) watches the keyboard to
+    catch the Windows key. Some games' anti-cheat programs dislike that kind of
+    watching. Leave it off for such games (duskscape. can also turn it off per game).
+  - The Tweaks page changes Windows settings ONLY when you click one, each in plain
+    words with what it costs, an Undo on each and "Undo everything duskscape. changed".
+    A few ask Windows for permission (the normal "Yes/No" box) first.
+  - "Open duskscape. when the PC starts" (Settings > System, off until you switch it on)
+    puts one shortcut called "duskscape." in your own Windows Startup folder. Switching
+    it off deletes that shortcut.
+  - "Open theme files with duskscape." (Customize > Themes, off until you switch it on)
+    tells Windows, for your account only, that a double-click on a .duskscapetheme file
+    opens it in duskscape. (shown before it is used). Switching it off takes that out again.
+
+What goes online (nothing else does; all three are off until you turn them on)
+  - Album covers in Spotify's queue ("qcovers"): the song name and artist go to Deezer.
+  - The weather widget on Home: the town you typed goes to Open-Meteo.
+  - "Tell me when there's a new version": asks GitHub for the newest version's number when duskscape. starts, then once
+    a day. It never downloads or installs anything.
+  No account, no tracking, no ads. It never reads Spotify's login or files.
+
+What it never does
+  No account, and no admin rights needed to install or run it. Nothing is sent
+  anywhere except the three things above.
+
+Where its files are, and removing it
+  Everything lives in one folder: %LOCALAPPDATA%\Programs\duskscape (paste that into File
+  Explorer). data\ inside it holds YOUR settings, notes, covers and logs.
+
+  To remove duskscape.: Windows Settings > Apps > Installed apps > duskscape. > Uninstall.
+    - It closes duskscape., brings the Windows taskbar back and deletes duskscape.'s files.
+    - Your settings and notes stay unless you tick "Also delete".
+    - If you changed Windows settings on the Tweaks page, it offers to put them back.
+      Do that before you delete your settings: the old values are kept with them.
+    - Apps you removed, or stopped from starting with Windows, on the Tweaks page
+      stay that way.
+
+  Outside its folder duskscape. only writes:
+    - its shortcuts: Start menu, and desktop and Startup if you ticked them
+    - its line in Windows' Installed apps
+    - the theme file type, if you switched that on
+    - short-lived scratch files in your Windows temp folder
+    - whatever you ask the Tweaks page to change in Windows

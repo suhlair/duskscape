@@ -1,0 +1,32 @@
+{
+ "duskscapeTheme": 1,
+ "name": "Night Snow",
+ "author": "suhlair",
+ "style": "mix",
+ "tileSize": "m",
+ "nav": "",
+ "clock24": false,
+ "hiddenSections": [],
+ "looks": [],
+ "wallMotion": "",
+ "wallBeat": "",
+ "wallDust": "snow",
+ "wallRings": "",
+ "wallDim": 0,
+ "styles": {
+  "bigclock": {
+   "font": "Segoe UI Variable Display",
+   "color": "#eef4ff"
+  },
+  "bigdate": {
+   "font": "Segoe UI Variable Display",
+   "color": "#eef4ff"
+  }
+ },
+ "decor": [],
+ "accent": "#a9c7ff",
+ "bg": "#0a1120",
+ "layout": "headline",
+ "barLook": "frost",
+ "wallpaper": ""
+}

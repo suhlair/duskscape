@@ -1,0 +1,350 @@
+MAKE YOUR OWN duskscape. THEME
+==========================
+
+A duskscape. theme is one small text file ending in .duskscapetheme. It holds the whole look of duskscape.:
+the Style, the layout, the colours, the tile size, the fonts, corners and colours of single parts
+(from Edit look) and, if you like, pictures: the wallpaper, a background video or GIF, and pictures
+you added in Edit look. It never holds your list of apps, games or folders, your extras or any other
+setting, so a theme can only change how duskscape. looks. But a theme you export also has a small picture
+of your Home inside, and that shows your apps and games.
+
+There is a ready example in the "themes" folder: themes\example.duskscapetheme
+
+This file has two parts:
+  PART 1  For an AI assistant             - the exact format, for an AI assistant to follow.
+  PART 2  Doing it yourself, no AI        - plain steps for a person.
+
+
+################################################################################################
+################################################################################################
+##                                                                                            ##
+##   PART 1  -  FOR AN AI ASSISTANT                                                           ##
+##                                                                                            ##
+################################################################################################
+################################################################################################
+
+You are helping a person make a theme for duskscape., a Windows desktop app. Produce ONE file whose
+name ends in ".duskscapetheme". It is plain JSON (UTF-8, no comments, no trailing commas). duskscape.
+checks every value when the person imports it and refuses the whole file if anything is wrong,
+so follow these rules exactly.
+
+1. THE FORMAT
+-------------
+
+The file is one JSON object. Every key except "duskscapeTheme" is optional: a key you leave out keeps
+the person's current choice. These are the ONLY keys allowed. Any other key makes duskscape. refuse
+the file.
+
+  "duskscapeTheme"      REQUIRED. Always the number 1.
+  "name"            Text. The theme's name (only for people reading the file).
+  "author"          Text. Who made it (only for people reading the file).
+  "accent"          Colour. The highlight colour (buttons, glows, the selected thing).
+  "bg"              Colour. The background colour.
+  "style"           One of: "mix" (the album cover's colours behind everything), "solid" (one flat
+                      colour), "neon" (sharp shapes in two bright colours)
+                      (an older theme's "classic", "lively", "quiet", "ambient", "console" or
+                      "widgets" still imports, as "mix")
+  "neonPair"        One of: "capri", "blue", "purple", "orange", "gold", "cover" (the two colours of the
+                      Style "neon"; "cover" = taken from the album cover).
+  "layout"          One of: "split" (Cover), "minimal", "stage", "headline",
+                      "blank" (Empty: nothing on Home but the parts in "blankParts")
+                      (an older theme's "centre", "side", "dock" or "glance" still imports, as "split")
+  "tileSize"        One of: "s", "m", "l"   (small, medium, large app tiles)
+  "nav"             One of: "", "dots"      ("" = the Style's own page switcher, "dots" = always dots)
+  "queueStyle"      One of: "line", "left", "volume", "round"
+                      (how Spotify's "up next" shows on Home: a line, an icon on the left,
+                      an icon by the volume, or a round button)
+  "clock24"         true or false (24-hour clock).
+  "coverDetail"     One of: "soft", "medium", "sharp", or a number from 0 to 1 (how sharp the album-cover
+                      background is: 0 is the softest, 1 the sharpest; the number is what the slider saves).
+  "coverBright"     A number from 0.4 to 1.6 (how bright the album-cover background is: 1 is as
+                      made, lower is darker, higher is brighter).
+  "gamesView"       One of: "covers", "icons" (game pictures: cover art or icons, on the Games page
+                      and for Steam games on Home).
+  "homeGames"       One of: "", "covers", "icons" (game pictures on Home alone; "" = the same as
+                      "gamesView").
+  "hiddenSections"  A list, any of: "games", "music", "sound", "folders"
+                      (parts of Home to hide; [] shows them all).
+  "blankParts"      A list, any of: "clock", "apps", "music", "sound", "games", "widgets", "folders", "top"
+                      (only used with layout "blank": the parts of Home that show).
+  "looks"           A list, any of: "artcolor", "covers", "big", "contrast", "noline", "nextsong",
+                      "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername"
+                      artcolor = colours follow the album cover, covers = the same as
+                      "gamesView": "covers" (older theme files; a "gamesView" in the file wins),
+                      big = larger text and tiles, contrast = high contrast,
+                      noline = no line under the top strip, nextsong = "Up next" shows the next song,
+                      gamecards = matching cards for games without cover art, compactsound = the sound
+                      row as two small icons, dotnames = the page dots grow into the page names,
+                      noplaytime = no playtime on games, tilenames = app and game names always show
+                      (otherwise only under the mouse), nohovername = no names under the mouse either.
+                      Every look switch is switched ON exactly as listed and the others OFF.
+  "barLook"         One of: "", "clear", "blur", "frost", "solid" (duskscape.'s taskbar: "" = the usual one).
+  "barSearch"       The same list: the taskbar's look while the search is open ("" = no change).
+  "barTint"         Colour, or "" (the taskbar's own colour; a light one is darkened until its icons show).
+  "barSee"          A number from 0 to 100 (how much shows through a "clear", "blur" or "frost" taskbar, or
+                      one with its own colour: 100 = the most. duskscape. writes it only when it is not 100;
+                      versions of duskscape. from before 24 December 2026 refuse a file that has it).
+  "wallFit"         One of: "fill" (edges cropped), "fit" (shown whole), "stretch", "centre" (its own size).
+  "wallDim"         A number from 0 to 80 (how much darker the wallpaper, video or rings are drawn, percent).
+  "wallMotion"      One of: "", "drift" (moves slowly by itself), "mouse" (shifts with the mouse). "" = off.
+  "wallBeat"        One of: "", "glow", "zoom", "both" (what the background does on each bass beat).
+  "wallDust"        One of: "", "dust", "snow", "bokeh" (soft lights), "stars" (things drifting over it).
+  "wallRings"       One of: "", "silk", "chrome", "bars" (rings that move with the music. Silk and chrome
+                      are shown instead of a wallpaper or video; bars is a circle on top of any background).
+  "wallRingShape"   One of: "bands", "lines" (silk and chrome only).
+  "wallRingIdle"    One of: "settle", "drift" (when nothing plays, the rings stop or keep moving slowly).
+  "wallFps"         One of: "15", "24", "30", "60", "max" (text, not a number: frames a second for the
+                      video and the effects; fewer is less work for the PC).
+  "wallSize"        One of: "full", "half", "quarter" (the video's size: smaller is softer, less memory).
+  "wallSpeed"       One of: "0.5", "0.75", "1", "1.5", "2" (text: how fast the video or GIF plays).
+  "styles"          An object of Edit-look changes. See section 2.
+  "decor"           A list of things added to the screen (text, shapes, icons, PC stats, widgets). See section 2b.
+  "wallpaper"       The wallpaper picture. See section 3.
+  "video", "pictures", "wallLayers", "shot"   Other files inside the theme. See section 3b.
+  "wallpaperNote"   Text. duskscape. writes this when it left a too-big wallpaper out. Ignored on import.
+
+A "Colour" is always "#" and exactly six hex digits, like "#e8173f". Not "red", not "#fff",
+not rgb(...), no transparency.
+
+2. "styles" (EDIT LOOK)
+-----------------------
+
+"styles" changes single parts of the screen. Its keys are part names, its values are objects of
+settings for that part:
+
+  "styles": { "hero": { "radius": 24, "bg": "#0d1626" }, "bigclock": { "font": "Georgia" } }
+
+Part names (use exactly these):
+  top          Top strip               logo        duskscape. wordmark       dots        Page dots
+  mini         PC readout              clocksmall  Small clock           hero        Clock card
+  bigclock     Big clock               bigdate     Date                  songtitle   Song title
+  songartist   Song artist             musicbtn    Music buttons         picker      Output / mic buttons
+  heading      Section headings        apptile     App tiles             gametile    Game tiles
+  folderbtn    Folder button           card        System cards          cardnum     System numbers
+  dock         Bottom music bar        menu        Side menu             cornerbtn   Menu and power buttons
+  bar          Taskbar                 baricon     Taskbar icons         barlogo     Taskbar duskscape. logo
+  music        Music player            cover       Album cover           progress    Progress bar
+  songtime     Song times              volume      Volume slider         volicon     Volume icons
+  upnext       Up next                 pickicon    Output / mic icon     picklabel   Output / mic label
+  pickname     Output / mic device     pickarrow   Output / mic arrow    topbtn      Top strip buttons
+  dotsbar      Page switcher           divider     Section dividers      widget      Widgets
+  tileicon     Tile icons              tilename    Tile names            tilebar     App bar (Cover and the others, no music)
+  cardlabel    System labels           cardnote    System notes          cardbar     System bars
+  cardbtn      System buttons          libpill     Games page buttons    libhero     Jump back in
+  poster       Game posters            postername  Game names            libcount    Games count
+
+(duskscape.'s own Edit look can also save keys that start with "el:" for one single thing on screen.
+Those are made by clicking in duskscape., they depend on that PC's screen, and you should not write
+them yourself.)
+
+Settings for each part (all optional; anything else is silently dropped):
+  "hide"      1                     the part is not shown
+  "opacity"   number 10 to 100      how see-through (100 = solid)
+  "bg"        Colour                background colour
+  "color"     Colour                text colour
+  "border"    Colour                border colour
+  "borderW"   number 0 to 8         border width in pixels
+  "radius"    number 0 to 60        corner roundness in pixels
+  "zoom"      number 50 to 250      size in percent
+  "size"      number 8 to 160       text size in pixels
+  "font"      one of the fonts below, written exactly
+  "bold"      true or false
+  "x", "y"    number -4000 to 4000  move it this many pixels from where it normally sits
+  "w", "h"    number 10 to 4000     force its width / height in pixels
+
+Numbers outside a range are pulled back to the nearest end (radius 999 becomes 60). Avoid "x",
+"y", "w", "h" unless the person asks: they depend on the screen size.
+
+Fonts (only these; they come with Windows):
+  "Segoe UI", "Segoe UI Variable Display", "Bahnschrift", "Arial", "Calibri", "Cambria", "Candara",
+  "Consolas", "Cascadia Code", "Comic Sans MS", "Constantia", "Corbel", "Courier New",
+  "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Ink Free", "Lucida Console",
+  "Palatino Linotype", "Segoe Print", "Segoe Script", "Sitka Text", "Tahoma", "Times New Roman",
+  "Trebuchet MS", "Verdana"
+
+THERE IS NO CUSTOM CODE. duskscape. never takes CSS, HTML or script from a theme. It draws its own
+look from the values above only. Do not put CSS, selectors, gradients, URLs or code anywhere.
+
+2b. "decor" (THINGS ADDED TO THE SCREEN)
+----------------------------------------
+
+A list of at most 100 objects, drawn in order (later ones on top). Each needs "id" (1 to 12 lower-case
+letters or digits, different for each) and "t", one of: "text", "rect", "ellipse", "line", "icon", "clock",
+"date", "song", "btn" (a music button), "pic" (a picture, see section 3b), "stat" (a PC reading), "weather",
+"cal" (calendar), "todo" (to-do list), "viz" (music visualizer).
+(An exported theme can also have "app": a button for one of that person's own apps. Do not write one yourself.)
+
+  "decor": [ { "id": "a1", "t": "rect", "x": 80, "y": 120, "w": 300, "h": 160, "radius": 24, "bg": "#1d4ed8", "under": true },
+             { "id": "a2", "t": "text", "x": 100, "y": 140, "w": 260, "h": 44, "text": "Hello", "size": 28, "color": "#f5f5f6" } ]
+
+  "page"      "" (every page, the default), "home", "media", "games", "system", "custom", "tweaks",
+                                 or "mon" (shown on the other monitors, not on the main screen)
+  "g"         1 to 12 lower-case letters or digits   things with the same "g" are one widget: they move together
+  "x", "y"    number -4000 to 8000   where its top-left corner is, in pixels from the screen's top-left
+  "w", "h"    number 4 to 8000       its size in pixels
+  "rot"       number -180 to 180     turned this many degrees
+  "under"     true                   drawn behind the page instead of over it
+  "opacity"   number 10 to 100       how see-through (100 = solid)
+  "bg"        Colour                 fill (rect, ellipse) or background (text, icon)
+  "color"     Colour                 the text, line or icon colour
+  "border"    Colour                 outline colour;  "borderW" number 0 to 40: outline (or line) thickness
+  "radius"    number 0 to 400        corner roundness (rect, text, icon)
+  text only:  "text" (200 letters at most)
+  text, clock, date, song:  "font" (from the font list), "size" 8 to 400, "bold" true/false
+  btn only:   "act" ("toggle" = play / pause, "prev" or "next")
+  pic only:   "file", the picture's name in "pictures" (section 3b)
+  icon only:  "glyph", a number 57344 to 63743: a letter of Windows' "Segoe Fluent Icons" font
+              (for example 59407 home, 60241 heart, 59155 settings, 60495 music note)
+  stat only:  "what" ("cpu", "ram", "gpu", "net", "disk" or "battery"), "show" ("ring", "bar", "number" or
+              "graph"), "font", "bold"; "color" is its colour (left out: the accent colour)
+  line only:  "arrow" 0 (none), 1 (one end) or 2 (both ends); the line runs along the middle of its box
+
+Like "x"/"y" in styles, positions depend on the screen size: say so to the person.
+
+3. "wallpaper"
+--------------
+
+Either leave it out (the person keeps their wallpaper), or "" (removes the wallpaper), or:
+
+  "wallpaper": { "type": "image/png", "data": "<the picture file, base64-encoded>" }
+
+  "type" is one of "image/png", "image/jpeg", "image/webp" and must match the picture.
+  "data" is the whole picture file in standard base64, on one line, no "data:" prefix.
+  The picture must be 8 MB or less (before base64). If you cannot make the base64 yourself, leave
+  the wallpaper out and tell the person to choose their picture in Customize after importing.
+
+3b. OTHER FILES INSIDE THE THEME
+--------------------------------
+
+These are written the same way as the wallpaper ({ "type", "data" }). duskscape. fills them in when a theme is
+exported; if you cannot make the base64 yourself, leave them out. The whole theme file is 64 MB at most.
+
+  "video"       a background video or GIF: "video/mp4" or "image/gif", 30 MB at most. It loops, without sound.
+  "pictures"    the pictures that "decor" and "wallLayers" use, by name, 20 at most and 8 MB each:
+                  "pictures": { "0123456789.png": { "type": "image/png", "data": "..." } }
+                A name is ten characters 0-9 or a-f, then .png, .jpg, .webp or .gif to match the type.
+  "wallLayers"  a list of at most 4 names from "pictures": see-through pictures laid over the background.
+  "shot"        a small picture of the theme ("image/png" or "image/jpeg", 2 MB at most), only shown to the
+                person before they use it.
+
+4. A COMPLETE EXAMPLE (the notes after "<-" are for you, they must NOT be in the file)
+--------------------------------------------------------------------------------------
+
+{
+  "duskscapeTheme": 1,                                       <- always 1
+  "name": "Ocean night",                                 <- any text
+  "author": "Sam",                                       <- any text
+  "accent": "#3b82f6",                                   <- highlight colour
+  "bg": "#070b14",                                       <- background colour
+  "style": "mix",
+  "layout": "split",
+  "tileSize": "m",
+  "nav": "",
+  "queueStyle": "line",
+  "clock24": true,
+  "coverDetail": "medium",
+  "coverBright": 1,                                      <- album background: normal brightness
+  "gamesView": "covers",                                 <- cover art for games
+  "hiddenSections": [],                                  <- show every part of Home
+  "looks": [],                                           <- none of the look switches
+  "styles": {
+    "bigclock": { "font": "Bahnschrift", "bold": true, "color": "#cfe3ff" },
+    "bigdate":  { "font": "Bahnschrift", "color": "#7fa6d9" },
+    "hero":     { "radius": 24, "bg": "#0d1626", "border": "#1e3a66", "borderW": 1 },
+    "apptile":  { "radius": 18 },
+    "dock":     { "radius": 20, "opacity": 92 },
+    "heading":  { "font": "Segoe UI Variable Display", "size": 15 }
+  }
+}
+
+5. CHECK IT BEFORE YOU GIVE IT TO THE PERSON
+--------------------------------------------
+
+  - It parses as JSON (no comments, no trailing commas, double quotes only).
+  - "duskscapeTheme" is the number 1.
+  - Every top-level key is in the list in section 1. No other keys.
+  - Every colour matches  #[0-9a-fA-F]{6}
+  - Every choice ("style", "layout", ...) is spelled exactly as listed, lower case.
+  - "hiddenSections" and "looks" are lists that only use the listed words.
+  - "wallFps" and "wallSpeed" are text in quotes, not numbers.
+  - "coverDetail" is one of the three words or a number from 0 to 1.
+  - Every "styles" key is a part name from section 2, every font is from the font list.
+  - If there is a wallpaper, "type" matches the picture and "data" is plain base64.
+If the person has duskscape.'s folder, the same checks run with duskscape.'s own tests (in app\):
+  cargo test --release
+
+6. HOW THE PERSON IMPORTS IT
+----------------------------
+
+Tell them: save the file with a name ending in .duskscapetheme (for example "Ocean night.duskscapetheme"),
+then in duskscape. open Customize > Themes, click "Import..." beside "Your whole look", and pick the file.
+duskscape. shows what the theme brings, and "Use it" puts it on; or it says exactly what is wrong with the file.
+Their old look is kept automatically: "Put my old look back", at the top of Customize > Themes, brings it back.
+
+7. DO NOT
+---------
+
+  - Do not add any key not listed above (no "extras", "apps", "folders", "pinned", "monitor",
+    "beta", "wallpaperV", paths, URLs, commands ...). duskscape. refuses the whole file.
+  - Do not write CSS, HTML, JavaScript, PowerShell or any other code, anywhere in the file.
+  - Do not tell the person to edit duskscape.'s own files or settings.json to install a theme.
+  - Do not link to a wallpaper on the web; the picture goes inside the file or is left out.
+  - Do not invent part names, fonts or choices that are not listed here.
+
+
+################################################################################################
+################################################################################################
+##                                                                                            ##
+##   PART 2  -  DOING IT YOURSELF, NO AI                                                      ##
+##                                                                                            ##
+################################################################################################
+################################################################################################
+
+THE EASY WAY: MAKE IT IN duskscape. AND EXPORT IT
+---------------------------------------------
+
+1. Open duskscape.'s Customize page (its name or dot at the top of the screen).
+2. Pick a Style, a layout, colours, tile size and a wallpaper until you like it. The album
+   background's sharpness and brightness (Background > Album background) go in the theme too.
+3. For finer changes, click "Start editing" (Edit look): click any part of the screen, then
+   change its colours, font, corners, size or position. "+ Add" puts your own text, shapes, lines and
+   icons on the screen (they go in the theme, and so do pictures you added; fonts you added yourself do not).
+4. In Customize > Themes, click "Export..." beside "Your whole look". Windows asks where to save
+   it. Give it a name, for example "My dark blue.duskscapetheme", and click Save.
+   Your wallpaper goes inside the file too, unless the picture is bigger than 8 MB, and so does
+   a background video or GIF (30 MB at most). A slideshow does not.
+
+To load a theme: Customize > Themes > "Import...", pick the .duskscapetheme file, then click "Use it".
+The look you had before is kept: "Put my old look back", at the top of Customize > Themes, brings it back.
+
+
+THE HANDS-ON WAY: EDIT THE EXAMPLE IN NOTEPAD
+---------------------------------------------
+
+1. Go to duskscape.'s folder, open the "themes" folder and copy example.duskscapetheme.
+   Rename the copy, for example "My theme.duskscapetheme".
+2. Right-click the copy > Open with > Notepad.
+3. Change the values. Keep the quotes, colons and commas exactly where they are:
+     - colours are "#" plus six digits/letters 0-9 a-f. Any colour picker website or app
+       shows this "hex" code.
+     - "style" can be mix, solid or neon.
+     - "layout" can be split, minimal, stage, headline or blank (Empty).
+     - "coverDetail" is soft, medium or sharp (or a number from 0 to 1).
+     - "coverBright" is a number from 0.4 (dark) to 1.6 (bright); 1 is normal.
+     - all the allowed words and number ranges are listed in PART 1, sections 1 and 2.
+4. Save (Ctrl+S). In Notepad's Save box keep "Encoding: UTF-8".
+5. Import it in duskscape. (Customize > Themes > "Import..."). If something is wrong, duskscape. says
+   what, for example: "accent" must be a colour like "#e8173f". Fix that line and try again.
+
+
+SHARING A THEME
+---------------
+
+A .duskscapetheme file is all someone needs. Send it like any other file: email, a chat app, a USB
+stick, a cloud folder. The other person imports it the same way. It holds the look, not your apps,
+games, folders or personal settings. But these are inside, and anyone with the file can see them:
+  - your wallpaper, or your background video or GIF
+  - every picture you added in Edit look
+  - a small picture of your Home, with your apps and games on it
+Fonts you added are not inside. So only share a theme when you are happy for others to see all of
+that, and are allowed to share those pictures.

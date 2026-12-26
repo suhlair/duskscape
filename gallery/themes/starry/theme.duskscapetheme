@@ -1,0 +1,25 @@
+{
+ "duskscapeTheme": 1,
+ "name": "Starry",
+ "author": "suhlair",
+ "style": "mix",
+ "tileSize": "m",
+ "nav": "",
+ "clock24": false,
+ "hiddenSections": [],
+ "looks": [
+  "nextsong"
+ ],
+ "wallMotion": "",
+ "wallBeat": "",
+ "wallDust": "stars",
+ "wallRings": "",
+ "wallDim": 0,
+ "styles": {},
+ "decor": [],
+ "accent": "#a9b8ff",
+ "bg": "#030305",
+ "layout": "split",
+ "barLook": "clear",
+ "wallpaper": ""
+}

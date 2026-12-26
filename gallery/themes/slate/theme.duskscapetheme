@@ -1,0 +1,35 @@
+{
+ "duskscapeTheme": 1,
+ "name": "Slate",
+ "author": "suhlair",
+ "style": "solid",
+ "tileSize": "m",
+ "nav": "",
+ "clock24": false,
+ "hiddenSections": [],
+ "looks": [],
+ "wallMotion": "",
+ "wallBeat": "",
+ "wallDust": "",
+ "wallRings": "",
+ "wallDim": 0,
+ "styles": {
+  "bigclock": {
+   "font": "Bahnschrift",
+   "color": "#dfe8f2"
+  },
+  "bigdate": {
+   "font": "Bahnschrift",
+   "color": "#dfe8f2"
+  },
+  "cover": {
+   "radius": 10
+  }
+ },
+ "decor": [],
+ "accent": "#7aa2c8",
+ "bg": "#1a2028",
+ "layout": "split",
+ "barLook": "solid",
+ "wallpaper": ""
+}
