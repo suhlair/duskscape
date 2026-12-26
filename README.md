@@ -47,7 +47,7 @@ them on: the weather on Home (the town you typed goes to Open-Meteo), album cove
 
 ## Install
 
-1. Download **duskscape-setup.exe** from this page's **Releases**, open it and press Install. It needs no administrator.
+1. **[Download duskscape-setup.exe](https://github.com/suhlair/duskscape/releases/latest/download/duskscape-setup.exe)**, open it and press Install. It needs no administrator.
 2. duskscape. isn't signed, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**, if you got it from here.
 3. duskscape. opens and finds your apps and games. Untick what you don't want.
 
