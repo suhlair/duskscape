@@ -137,16 +137,16 @@ pub fn clean_styles(input: &J, fonts: &J) -> J {
 // ---- themes: a .duskscapetheme file is the look only, checked here before any of it is saved ----
 // Only these keys, only these values. A theme can never reach extras, apps, folders, pins, paths or anything but the look.
 // (style and layout still list the retired ones, so an older theme imports; clean_theme turns them into Mix / Cover)
-pub const THEME_PICK: [(&str, &[&str]); 21] = [("neonPair", &["capri", "blue", "purple", "orange", "gold", "cover"]), ("style", &["classic", "lively", "quiet", "ambient", "console", "widgets", "mix", "solid", "neon"]), ("layout", &["centre", "side", "minimal", "dock", "split", "glance", "stage", "headline", "blank"]), ("tileSize", &["s", "m", "l"]),
+pub const THEME_PICK: [(&str, &[&str]); 23] = [("neonPair", &["capri", "blue", "purple", "orange", "gold", "cover"]), ("style", &["classic", "lively", "quiet", "ambient", "console", "widgets", "mix", "solid", "neon"]), ("layout", &["centre", "side", "minimal", "dock", "split", "glance", "stage", "headline", "blank"]), ("tileSize", &["s", "m", "l"]),
     ("nav", &["", "dots"]), ("queueStyle", &["line", "left", "volume", "round"]), ("coverDetail", &["soft", "medium", "sharp"]), ("gamesView", &["covers", "icons"]), ("homeGames", &["", "covers", "icons"]),   // ("": never picked, follows gamesView; themes exported from such a PC carry it)
-    ("wallMotion", &["", "drift", "mouse"]), ("wallBeat", &["", "glow", "zoom", "both"]), ("wallDust", &["", "dust", "snow", "bokeh", "stars"]), ("wallRings", &["", "silk", "chrome", "bars"]), ("wallRingShape", &["bands", "lines"]), ("wallRingIdle", &["settle", "drift"]), ("wallFps", &["15", "24", "30", "60", "max"]), ("wallSize", &["full", "half", "quarter"]), ("wallFit", &["fill", "fit", "stretch", "centre"]), ("wallSpeed", &["0.5", "0.75", "1", "1.5", "2"]), ("barLook", &["", "clear", "blur", "frost", "solid"]), ("barSearch", &["", "clear", "blur", "frost", "solid"])];   // (the background's motion and cost, as settings.rs checks them: never its paths)
+    ("wallMotion", &["", "drift", "mouse"]), ("wallBeat", &["", "glow", "zoom", "both"]), ("wallDust", &["", "dust", "snow", "bokeh", "stars"]), ("wallInk", &["", "water", "bubble"]), ("wallInkCols", &["silver", "cover", "change"]), ("wallRings", &["", "silk", "chrome", "bars"]), ("wallRingShape", &["bands", "lines"]), ("wallRingIdle", &["settle", "drift"]), ("wallFps", &["15", "24", "30", "60", "max"]), ("wallSize", &["full", "half", "quarter"]), ("wallFit", &["fill", "fit", "stretch", "centre"]), ("wallSpeed", &["0.5", "0.75", "1", "1.5", "2"]), ("barLook", &["", "clear", "blur", "frost", "solid"]), ("barSearch", &["", "clear", "blur", "frost", "solid"])];   // (the background's motion and cost, as settings.rs checks them: never its paths)
 pub const THEME_SECTIONS: [&str; 4] = ["games", "music", "sound", "folders"];   // Home parts that can be hidden
-pub const THEME_LOOKS: [&str; 12] = ["artcolor", "covers", "big", "contrast", "noline", "nextsong", "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername"];   // Customize's look switches (covers: older files, now gamesView)
+pub const THEME_LOOKS: [&str; 12] = ["artcolor", "covers", "big", "contrast", "noline", "nextsong", "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername"];   // Settings' look switches (covers: older files, now gamesView)
 // every setting a theme (or "Default look") can change: what "Put my old look back" keeps
 pub fn look_keys() -> impl Iterator<Item = &'static str> { ["accent", "bg"].into_iter().chain(THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint", "barSee", "fontAll", "hiddenSections", "blankParts", "beta", "styles", "decor", "wallpaper", "wallVideo", "wallLayers", "slideDir", "shuffle"]) }
 // the look switches a theme may set, swapped for `looks`; every other switch in `beta` stays as it is
 pub fn swap_looks(beta: &J, looks: &J) -> J { let theirs = |b: &&J| THEME_LOOKS.contains(&b.str()); J::Arr(beta.arr().iter().filter(|b| !theirs(b)).chain(looks.arr().iter().filter(theirs)).cloned().collect()) }
-// duskscape.'s own look, as on a first start (Customize > Themes > Default look)
+// duskscape.'s own look, as on a first start (Settings > Themes > Default look)
 pub fn default_look(now: &J) -> J {
     let (fresh, mut o) = (super::settings::fresh(), J::Obj(vec![]));
     for k in look_keys() { o.put(k, if k == "beta" { swap_looks(now.get(k), &J::Null) } else { fresh.get(k).clone() }); }
@@ -178,7 +178,7 @@ pub fn clean_wallpaper(w: &J, max: usize) -> Result<(String, Vec<u8>), String> {
     Ok((w.get("type").str().to_string(), buf))
 }
 // the fields a theme file may have ("wallRingVoice": a choice that is gone, still in themes saved with it: let in, not used). The gallery's own check has the same list: gallery\tools\lib.js
-const THEME_KNOWN: [&str; 44] = ["video", "pictures", "shot", "duskscapeTheme", "perchTheme", "name", "author", "accent", "bg", "style", "layout", "tileSize", "nav", "queueStyle", "coverDetail", "gamesView", "homeGames", "clock24", "coverBright", "hiddenSections", "blankParts", "looks", "styles", "decor", "wallpaper", "barLook", "barSearch", "barTint", "barSee", "wallpaperNote", "neonPair", "wallMotion", "wallBeat", "wallDust", "wallRings", "wallRingShape", "wallRingIdle", "wallRingVoice", "wallFps", "wallSize", "wallFit", "wallDim", "wallSpeed", "wallLayers"];
+const THEME_KNOWN: [&str; 46] = ["video", "pictures", "shot", "duskscapeTheme", "perchTheme", "name", "author", "accent", "bg", "style", "layout", "tileSize", "nav", "queueStyle", "coverDetail", "gamesView", "homeGames", "clock24", "coverBright", "hiddenSections", "blankParts", "looks", "styles", "decor", "wallpaper", "barLook", "barSearch", "barTint", "barSee", "wallpaperNote", "neonPair", "wallMotion", "wallBeat", "wallDust", "wallRings", "wallRingShape", "wallRingIdle", "wallRingVoice", "wallFps", "wallSize", "wallFit", "wallDim", "wallSpeed", "wallLayers", "wallInk", "wallInkCols"];
 pub enum Wall { Keep, Remove, Picture(String, Vec<u8>) }
 // t: the parsed file. Answers (the settings to save, the wallpaper: keep yours | remove | a picture), or a plain-English reason.
 pub fn clean_theme(t: &J, fonts: &J) -> Result<(J, Wall, Media), String> {
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallRings":"chrome","wallRingShape":"lines","wallRingIdle":"drift","wallRingVoice":"beats"}"#).js(), r#"{"wallRings":"chrome","wallRingShape":"lines","wallRingIdle":"drift"}"#);
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallRings":"bars"}"#).js(), r#"{"wallRings":"bars"}"#);
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallDust":"stars"}"#).js(), r#"{"wallDust":"stars"}"#);
-        for k in ["wallRings", "wallRingShape", "wallRingIdle", "wallMotion", "wallBeat", "wallDust", "wallFps", "wallSize", "wallFit"] { bad(&format!(r#"{{"duskscapeTheme":1,"{k}":"nope"}}"#), k); }
+        for k in ["wallRings", "wallRingShape", "wallRingIdle", "wallInk", "wallInkCols", "wallMotion", "wallBeat", "wallDust", "wallFps", "wallSize", "wallFit"] { bad(&format!(r#"{{"duskscapeTheme":1,"{k}":"nope"}}"#), k); }
         bad(r#"{"duskscapeTheme":1,"wallVideo":"C:\\a.mp4"}"#, "wallVideo"); bad(r#"{"duskscapeTheme":1,"slideDir":"C:\\a"}"#, "slideDir");
         assert_eq!(set(r#"{"duskscapeTheme":1,"looks":["noline","nextsong","gamecards","compactsound","dotnames","noplaytime","big","noline"]}"#).get("looks").js(), r#"["noline","nextsong","gamecards","compactsound","dotnames","noplaytime","big"]"#);
         bad(r#"{"duskscapeTheme":1,"looks":["kbgames"]}"#, "looks");

@@ -20,7 +20,7 @@ impl Home {
                     let Some(f) = crate::ncontrols::pick_file("Games and shortcuts\0*.exe;*.lnk;*.url\0All files\0*.*\0", "Add a game to duskscape.") else { return };
                     match net::send("/game/add", true, &format!("{{\"p\":{}}}", crate::json_text(&f))) { Some(b) => send("gamepick", b), None => send("p:toast", b"Could not add that game".to_vec()) }
                 }
-                "wallpaper" | "wallpaper2" => { // the background's picture, or the other monitors' own (Customize > Background > Other monitors)
+                "wallpaper" | "wallpaper2" => { // the background's picture, or the other monitors' own (Settings > Background > Other monitors)
                     let Some(f) = crate::ncontrols::pick_file("Pictures (PNG, JPG, WEBP)\0*.png;*.jpg;*.jpeg;*.webp\0", if kind == "wallpaper" { "Choose a picture" } else { "Choose a picture for the other monitors" }) else { return };
                     if std::fs::metadata(&f).is_ok_and(|m| m.len() >= 30 << 20) { return send("p:toast", b"That picture is too big (30 MB at most)".to_vec()); }
                     let ext = f.rsplit('.').next().unwrap_or("").to_lowercase();
@@ -153,7 +153,7 @@ impl Home {
             }
             Menu::Desk => match id.as_str() { // (layout Empty's right-click)
                 "edit" => self.run_search(vec![crate::nsearch::Action::EditLook]),
-                "custom" => self.run_search(vec![crate::nsearch::Action::Home("customize".into())]),
+                "custom" => self.open_settings(""),
                 _ => { let _ = self.proxy.send_event(Msg::DeskMenu); }
             },
             Menu::Song => { self.menu_at = Instant::now(); net::ask(&self.proxy, ID, "liked", "/media/like".into(), true, 0); }

@@ -1,6 +1,6 @@
-// ---- perch2's Customize and Tweaks pages, drawn natively (were pages\main\html\customize.html and tweaks.html,
+// ---- perch2's Settings and Tweaks pages, drawn natively (were pages\main\html\customize.html and tweaks.html,
 // js\render.js, themes.js and tweaks.js, css\panels.css, settings.css and tweaks.css) ----
-// Drawn by the native Home in the page area, scrolled there. Customize saves through the hub as the page did (POST
+// Drawn by the native Home in the page area, scrolled there. Settings saves through the hub as the page did (POST
 // /settings, only what changed); its colour and file pickers are Windows' own dialogs (ncontrols.rs; main thread stays free: they run
 // on a thread of their own, nhome.rs pick_dialog). Edit look's editor is neditor.rs. Tweaks asks the hub's /tweaks
 // routes; what each tweak is called and says comes from scripts\tweaks.ps1.
@@ -20,27 +20,29 @@ const MORE: [(&str, &str, &str); 8] = [("Sakura", "#f472b6", "#140a10"), ("Gold"
 const STYLES: [(&str, &str); 3] = [("mix", "Mix"), ("solid", "Solid"), ("neon", "Neon")];
 const PAIRS: [(&str, &str); 6] = [("capri", "Capri"), ("blue", "Blue"), ("purple", "Purple"), ("orange", "Orange"), ("gold", "Gold"), ("cover", "Cover")]; // Neon colours (gfx::pair)
 const NAVS: [(&str, &str); 2] = [("", "Words"), ("dots", "Dots")];
-const ANIMS: [(&str, &str); 4] = [("full", "Full"), ("aniv2", "aniv2"), ("subtle", "Subtle"), ("off", "Off")]; // how things glide when they change (anim.rs)
+const ANIMS: [(&str, &str); 4] = [("full", "Full"), ("aniv2", "Punchy"), ("subtle", "Subtle"), ("off", "Off")]; // how things glide when they change (anim.rs)
 const SHUFFLE: [(&str, &str); 3] = [("", "Off"), ("each", "Each time"), ("timed", "Every 25 min")]; // Shuffle favourites (hub\settings.rs reshuffle; 25 = shuffleMins)
 const QUEUES: [(&str, &str); 4] = [("line", "Line"), ("left", "Left"), ("volume", "By volume"), ("round", "Round")];
 const LAYOUTS: [(&str, &str); 5] = [("split", "Cover"), ("minimal", "Minimal"), ("stage", "Stage"), ("headline", "Headline"), ("blank", "Empty")]; 
 const SIZES: [(&str, &str); 3] = [("s", "Small"), ("m", "Medium"), ("l", "Large")];
 const VIEWS: [(&str, &str); 2] = [("covers", "Covers"), ("icons", "Icons")];
-// Customize > Background (nwall.rs)
+// Settings > Background (nwall.rs)
 const WFPS: [(&str, &str); 5] = [("15", "15"), ("24", "24"), ("30", "30"), ("60", "60"), ("max", "Max")];
 const WSIZE: [(&str, &str); 3] = [("full", "Full"), ("half", "Half"), ("quarter", "Quarter")];
 const WSPEED: [(&str, &str); 5] = [("0.5", "0.5x"), ("0.75", "0.75x"), ("1", "1x"), ("1.5", "1.5x"), ("2", "2x")];
 const WBATT: [(&str, &str); 2] = [("", "Keep moving"), ("pause", "Pause")];
 const WFIT: [(&str, &str); 4] = [("fill", "Fill"), ("fit", "Fit"), ("stretch", "Stretch"), ("centre", "Centre")];
 const WSLIDE: [(&str, &str); 5] = [("1", "1 min"), ("5", "5 min"), ("15", "15 min"), ("30", "30 min"), ("60", "1 hour")];
-const WMOTION: [(&str, &str); 3] = [("", "Off"), ("drift", "Drift"), ("mouse", "Mouse")];
+const WMOTION: [(&str, &str); 3] = [("", "Off"), ("drift", "Drift"), ("mouse", "Follow mouse")];
 const BLOOK: [(&str, &str); 5] = [("", "Normal"), ("clear", "Clear"), ("blur", "Blurred"), ("frost", "Frosted"), ("solid", "Solid")];
 const BSEARCH: [(&str, &str); 5] = [("", "The same"), ("clear", "Clear"), ("blur", "Blurred"), ("frost", "Frosted"), ("solid", "Solid")];
 const WBEAT: [(&str, &str); 4] = [("", "Off"), ("glow", "Glow"), ("zoom", "Zoom"), ("both", "Both")];
 const WDUST: [(&str, &str); 5] = [("", "Off"), ("dust", "Dust"), ("snow", "Snow"), ("bokeh", "Bokeh"), ("stars", "Stars")];
+const WINK: [(&str, &str); 3] = [("", "Off"), ("water", "In water"), ("bubble", "Bubbles")];
+const WINKC: [(&str, &str); 3] = [("silver", "Silver and gold"), ("cover", "Album cover"), ("change", "Changing")];
 const WRINGS: [(&str, &str); 4] = [("", "Off"), ("silk", "Silk"), ("chrome", "Chrome"), ("bars", "Bars")];
 const WRSHAPE: [(&str, &str); 2] = [("bands", "Full bands"), ("lines", "Lines")];
-const WRIDLE: [(&str, &str); 2] = [("settle", "Settle and stop"), ("drift", "Keep drifting")];
+const WRIDLE: [(&str, &str); 2] = [("settle", "Stop"), ("drift", "Keep moving")];
 const WOTHER: [(&str, &str); 3] = [("", "Same"), ("none", "Plain"), ("own", "Their own")];
 const KEYS: [(&str, &str); 3] = [("off", "Off"), ("colour", "Album colour"), ("glow", "Album glow")]; // a Wooting keyboard's lights (wooting.rs)
 const MODES: [&str; 3] = ["Tweaks", "Startup apps", "Advice for this PC"];
@@ -49,18 +51,19 @@ const MODES: [&str; 3] = ["Tweaks", "Startup apps", "Advice for this PC"];
 pub const READY_PX: (u32, u32) = (480, 270); // a READY picture's size (a card is at most ~250 wide: twice that for sharp screens)
 const READY: [(&str, &str); 14] = [("starry", "Starry"), ("dusk-dunes", "Dusk Dunes"), ("northern-lake", "Northern Lake"), ("evening-blossom", "Evening Blossom"), ("paper-moon", "Paper Moon"), ("rainy-window", "Rainy Window"), ("clay", "Clay"), ("pinewood", "Pinewood"),
     ("low-orbit", "Low Orbit"), ("neon-night", "Neon Night"), ("album-glow", "Album Glow"), ("night-snow", "Night Snow"), ("slate", "Slate"), ("ink", "Ink")];
-#[path = "ncustom.rs"] mod ncustom; // the Customize page
+#[path = "ncustom.rs"] mod ncustom; // the Settings page
 pub use ncustom::has_words;
 
 #[derive(Clone, PartialEq)]
-enum Hit { Pick(&'static str, String), Btn(&'static str, usize), Flip(&'static str, &'static str), Slide(usize), Mode(usize), Tw(usize), Info(usize), Start(usize), App(usize), Want(usize), More, Done, Find, Why(&'static str) } // Find: Customize's search box; Why: a setting that is blocked, and by what
-struct Fonts { lite: Font, gh: Font, body: Font, body_b: Font, cap: Font, p: Font, b: Font, head: Font, row: Font, small: Font, adm: Font, strong: Font, cap_c: Font }
+enum Hit { Pick(&'static str, String), Btn(&'static str, usize), Flip(&'static str, &'static str), Slide(usize), Mode(usize), Tw(usize), Info(usize), Start(usize), App(usize), Want(usize), More, Done, Find, Fps, Go(usize), Why(&'static str) } // Find: Settings' search box; Why: a setting that is blocked, and by what
+struct Fonts { lite: Font, gh: Font, body: Font, body_b: Font, p: Font, b: Font, head: Font, row: Font, small: Font, adm: Font, strong: Font, cap_c: Font }
 use crate::gfx::lu;
 use crate::nhome::fly_page;
 fn mix(a: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { a: a.a * t, ..a } }
 
 pub struct Pages {
-    pub find: TextField, pub find_on: bool, find_x: Option<f32>, // Customize's search box, whether it has the keys, and where the list stood when it was typed in
+    pub set: crate::nsettings::Settings, sect: usize, trail: Vec<(usize, f32)>, more_on: bool, fps: TextField, fps_on: bool, // Settings: its lists (nsettings.rs), the page open (ncustom.rs PAGES), the ones behind it and where they stood, "More" unfolded, the frame rate being typed
+    pub find: TextField, pub find_on: bool, // Settings' (and Tweaks') search box, and whether it has the keys
     for_page: String, scroll: f32, scroll_max: f32, pub fly: f32, // fly: look switch "flyinpages" (0: off; nhome sets it before each draw)
     fonts: Option<Fonts>, spots: Vec<(D2D_RECT_F, Hit)>, pub mouse: Option<(f32, f32)>, down: Option<Hit>, hov_was: Option<Hit>,
     mine: Option<(String, String)>,        // (the eight more themes) the colours from before the first pick, for "Back to my colours"
@@ -71,16 +74,17 @@ pub struct Pages {
     was_on: Option<HashSet<String>>, done: bool, // the tweaks on when the page opened (folded away: one switched on since stays where it is), and that fold open
     tick: HashSet<String>, sure: Option<(Hit, Instant)>, // the ticked apps; a button waiting for its second click (3s)
     wraps: HashMap<(String, u32, bool), (Line, u32)>,     // pill labels wrapped and centred, by width
-    ready: Vec<Option<(gfx::Px, Option<ID2D1Bitmap>)>>, // the READY themes' pictures: asked for when Customize > Themes opens, let go with the page
-    waiting: Option<J>, shot: Option<(gfx::Px, Option<ID2D1Bitmap>)>, undo_ok: bool, undo_days: u64, assoc: Option<bool>, // (undo_days: how long ago that look was kept) Customize > Themes: (assoc: theme files open with duskscape.) a theme being looked at before it is used (the hub's /theme/check), its screenshot; a theme was used (Put my old look back)
+    ready: Vec<Option<(gfx::Px, Option<ID2D1Bitmap>)>>, // the READY themes' pictures: asked for when Settings > Themes opens, let go with the page
+    waiting: Option<J>, shot: Option<(gfx::Px, Option<ID2D1Bitmap>)>, undo_ok: bool, undo_days: u64, assoc: Option<bool>, // (undo_days: how long ago that look was kept) Settings > Themes: (assoc: theme files open with duskscape.) a theme being looked at before it is used (the hub's /theme/check), its screenshot; a theme was used (Put my old look back)
 }
 impl Pages {
     pub fn new() -> Pages {
-        Pages { find: TextField::new("Search settings"), find_on: false, find_x: None, for_page: String::new(), scroll: 0.0, scroll_max: 0.0, fly: 0.0, fonts: None, spots: vec![], mouse: None, down: None, hov_was: None, mine: None,
+        let mut fps = TextField::new("Other"); fps.max = 3;
+        Pages { set: crate::nsettings::Settings::new(), sect: 0, trail: vec![], more_on: false, fps, fps_on: false, find: TextField::new("Search settings"), find_on: false, for_page: String::new(), scroll: 0.0, scroll_max: 0.0, fly: 0.0, fonts: None, spots: vec![], mouse: None, down: None, hov_was: None, mine: None,
             mode: 0, tweaks: J::Null, apps: J::Null, tips: J::Null, pc: String::new(), start: J::Null, asked_apps: false, asked_start: false, more: false, open: HashSet::new(), result: String::new(),
             picks: J::Null, note: String::new(), skip: HashSet::new(), was_on: None, done: false, tick: HashSet::new(), sure: None, wraps: HashMap::new(), bright: [Slider::new(0.5), Slider::new(0.78), Slider::new(0.52), Slider::new(0.5), Slider::new(0.475)], bright_sent: Instant::now(), later: vec![], ready: vec![], waiting: None, shot: None, undo_ok: false, undo_days: 0, assoc: None }
     }
-    pub fn forget(&mut self) { self.wraps.clear(); for s in self.ready.iter_mut().chain(std::iter::once(&mut self.shot)).flatten() { s.1 = None; } }
+    pub fn forget(&mut self) { self.set.forget(); self.wraps.clear(); for s in self.ready.iter_mut().chain(std::iter::once(&mut self.shot)).flatten() { s.1 = None; } }
     fn ask(what: &str, path: &str) -> Action { Action::Ask(format!("p:{what}"), path.into(), false) }
     // a ready-made look's picture, already unpacked to READY_PX (nhome\data.rs)
     pub fn ready_px(&mut self, n: &str, px: Vec<u8>) { if let Some(r) = n.parse::<usize>().ok().and_then(|n| self.ready.get_mut(n)) { *r = Some((gfx::Px { w: READY_PX.0, h: READY_PX.1, px }, None)); } }
@@ -138,13 +142,13 @@ impl Pages {
                 if text.len() == 7 && text.starts_with('#') { out.push(save(&[(key, J::Str(text))])); }
             }
             "theme" => { // a theme used (the hub checked it and answers with the settings, already taken as Home's own)
-                self.undo_ok = true; out.push(Action::Toast("Theme in use. The top of Customize > Themes takes it off again".into()));
+                self.undo_ok = true; out.push(Action::Toast("Theme on. To undo it, go to Settings, Themes".into()));
             }
             "canundo" => { self.undo_ok = j.get("on").truthy(); self.undo_days = j.get("days").num() as u64; }
             "reset" => { self.undo_ok = true; out.push(Action::Toast("Back to duskscape.'s default look".into())); }
             "undone" => { self.undo_ok = false; self.undo_days = 0; out.push(Action::Toast("Your old look is back".into())); }
             "assoc" => { self.assoc = Some(j.get("on").truthy()); }
-            "waiting" => { if !j.get("bad").str().is_empty() || !j.is_obj() { return vec![]; } self.waiting = Some(j); self.shot = None; self.show_themes(); if self.waiting.as_ref().is_some_and(|w| w.get("shot").truthy()) { out.push(Self::ask("shot", "/theme/shot")); } out.push(Action::Home("customize".into())); } // (a theme to look at: Customize > Themes shows it, with Use it / Cancel)
+            "waiting" => { if !j.get("bad").str().is_empty() || !j.is_obj() { return vec![]; } self.waiting = Some(j); self.shot = None; self.show_themes(); if self.waiting.as_ref().is_some_and(|w| w.get("shot").truthy()) { out.push(Self::ask("shot", "/theme/shot")); } out.push(Action::Home("themes".into())); } // (a theme to look at: Settings > Themes shows it, with Use it / Cancel)
             "shot" => { // its screenshot, kept no bigger than the card needs (twice, for sharp screens)
                 let fit = gfx::size_of(&body).map(|(w, h)| { let k = (640.0 / w as f32).min(360.0 / h as f32).min(1.0); (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1)) });
                 self.shot = gfx::decode(&body, fit, None).map(|p| (p, None));
@@ -170,26 +174,28 @@ impl Pages {
     pub fn draw(&mut self, rt: &ID2D1RenderTarget, page: &str, view: D2D_RECT_F, acc: D2D1_COLOR_F, s: &J, pill: (D2D1_COLOR_F, D2D1_COLOR_F), edge: D2D1_COLOR_F) -> Vec<Action> {
         let mut out = std::mem::take(&mut self.later);
         if self.for_page != page { // just opened: read what it shows
+            if self.for_page == "custom" { self.blur(); self.set_section(""); out.append(&mut self.later); } // (Settings to Tweaks: what was being typed is saved, and Settings opens on its list next time)
             if !self.for_page.is_empty() { self.scroll = 0.0; } self.for_page = page.into(); self.sure = None; // (the first page: a snapshot's --tw-scroll stays)
             if page == "tweaks" { self.result.clear(); self.asked_start = false; self.asked_apps = false; self.tick.clear(); self.start = J::Null; self.apps = J::Null; self.picks = J::Null; self.was_on = None; self.done = false; } // (opened again: ask the lists again)
             self.ready.clear();
+            if page == "custom" { out.extend(self.set.show()); }
             if page == "custom" { out.push(Self::ask("canundo", "/theme/undo")); } // (is a look from before a theme kept? also after a restart)
             if page == "custom" && self.assoc.is_none() { out.push(Self::ask("assoc", "/theme/assoc")); } // (are theme files opened by duskscape.? Windows' own answer)
             if page == "tweaks" { out.push(Self::ask("tweaks", "/tweaks")); if self.tips == J::Null { self.tips = J::Arr(vec![]); out.push(Self::ask("advice", "/tweaks/advice")); } }
         }
-        if page == "custom" && self.view() < 8 && self.ready.is_empty() { self.ready.resize_with(READY.len(), || None); out.extend(READY.iter().enumerate().map(|(n, t)| Self::ask(&format!("ready:{n}"), &format!("/theme/ready/{}.jpg", t.0)))); }
+        if page == "custom" && self.shows_themes() && self.ready.is_empty() { self.ready.resize_with(READY.len(), || None); out.extend(READY.iter().enumerate().map(|(n, t)| Self::ask(&format!("ready:{n}"), &format!("/theme/ready/{}.jpg", t.0)))); }
         if gfx::fonts_stale("pages", 0) { self.fonts = None; } // (Edit look's "one font for everything")
         if self.fonts.is_none() {
             let t = "Segoe UI Variable Text"; let f = |w, sz| gfx::font(t, w, sz);
-            let made = (|| Some(Fonts { lite: f(400, 14.0)?, gh: f(600, 17.0)?, body: f(400, 16.0)?, body_b: f(600, 16.0)?, cap: f(600, 12.0)?, p: f(400, 13.0)?, b: f(600, 14.0)?, head: f(600, 15.0)?, row: f(500, 14.0)?, small: f(400, 12.0)?,
+            let made = (|| Some(Fonts { lite: f(400, 14.0)?, gh: f(600, 17.0)?, body: f(400, 16.0)?, body_b: f(600, 16.0)?, p: f(400, 13.0)?, b: f(600, 14.0)?, head: f(600, 15.0)?, row: f(500, 14.0)?, small: f(400, 12.0)?,
                 adm: f(500, 11.0)?, strong: f(700, 14.0)?, cap_c: gfx::font("Cascadia Mono", 500, 11.0)? }))();
             match made { Some(m) => self.fonts = Some(m), None => return out } // (no fonts: skip this frame, don't crash) // (cap_c: the details under a tweak)
         }
-        self.spots.clear();
+        self.spots.clear(); self.set.mouse = self.mouse; self.set.no_spots();
         let hint = if page == "tweaks" { "Search tweaks" } else { "Search settings" }; if self.find.placeholder != hint { self.find.placeholder = hint.into(); } // (the two pages share one box)
         let base = { let mut b = gfx::Matrix3x2::default(); unsafe { rt.GetTransform(&mut b); } b };
         unsafe { rt.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
-        // the page: padding 10 56 24, its content centred (Customize: up to 1300 wide; Tweaks: 1400), a scrollbar 6 wide when it scrolls
+        // the page: padding 10 56 24, its content centred (Settings: up to 1300 wide; Tweaks: 1400), a scrollbar 6 wide when it scrolls
         let w = view.right - view.left - if self.scroll_max > 0.0 { 6.0 } else { 0.0 };
         let (maxw, top_pad) = if page == "tweaks" { (1400.0, 6.0) } else { (1300.0, 0.0) };
         let cw = (w - 112.0).min(maxw);
@@ -249,7 +255,7 @@ impl Pages {
     }
     fn hover_at(&self, r: &D2D_RECT_F, view: D2D_RECT_F) -> bool { self.mouse.is_some_and(|(x, y)| x >= r.left && x < r.right && y >= r.top && y < r.bottom && y >= view.top && y < view.bottom) }
 
-    // (Customize itself: ncustom.rs)
+    // (Settings itself: ncustom.rs)
 
     // ---- Tweaks: one list grouped by what you get, each tweak in plain words (what you gain, what it costs, how it
     // stands, Undo). Only what is still off shows; what is on, and the ones with a real trade-off ("More"), are folded
@@ -515,10 +521,13 @@ impl Pages {
     }
 
     fn hover(&self) -> Option<Hit> { let (x, y) = self.mouse?; self.spots.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|s| s.1.clone()) }
-    pub fn over(&self) -> bool { self.hover().is_some() }
-    pub fn hand_cursor(&self) -> bool { self.hover().is_some_and(|h| !matches!(h, Hit::Find | Hit::Why(_))) }
+    pub fn over(&self) -> bool { self.hover().is_some() || self.set.over() }
+    pub fn hand_cursor(&self) -> bool { self.hover().is_some_and(|h| !matches!(h, Hit::Find | Hit::Fps | Hit::Why(_))) || self.set.hand_cursor() }
     // the mouse moved: a redraw only when what it is over changed
     pub fn mouse_move(&mut self) -> bool {
+        self.set.mouse = self.mouse;
+        if self.set.drag() { return true; }
+        if let (true, Some((x, y))) = (self.fps.dragging(), self.mouse) { return self.fps.on_mouse(Mouse::Drag, x, y, false) != Did::No; }
         if let (true, Some((x, y))) = (self.find.dragging(), self.mouse) { return self.find.on_mouse(Mouse::Drag, x, y, false) != Did::No; }
         if let (Some(n), Some((x, _))) = (self.bright.iter().position(|b| b.dragging()), self.mouse) {
             let d = self.bright[n].on_mouse(Mouse::Drag, x);
@@ -526,20 +535,36 @@ impl Pages {
             if d == Did::Changed && self.bright_sent.elapsed() > Duration::from_millis(80) { self.bright_sent = Instant::now(); let a = self.bright_save(n); self.later.extend(a); }
             return d != Did::No;
         }
-        let h = self.hover(); let changed = h != self.hov_was; self.hov_was = h; changed }
+        let h = self.hover(); let changed = h != self.hov_was; self.hov_was = h; self.set.moved() || changed }
     // a panel came over the page in mid-drag: the slider stays where it is
-    pub fn let_go(&mut self) { self.down = None; self.find.on_mouse(Mouse::Up, 0.0, 0.0, false); if let Some((x, _)) = self.mouse { for b in self.bright.iter_mut().filter(|b| b.dragging()) { b.on_mouse(Mouse::Up, x); } } }
+    pub fn let_go(&mut self) { self.down = None; self.set.mouse_up(); self.fps.on_mouse(Mouse::Up, 0.0, 0.0, false); self.find.on_mouse(Mouse::Up, 0.0, 0.0, false); if let Some((x, _)) = self.mouse { for b in self.bright.iter_mut().filter(|b| b.dragging()) { b.on_mouse(Mouse::Up, x); } } }
     // another page is shown: coming back reads Tweaks again
     // a button not clicked again in time: its "Click again" goes away (true: draw it)
-    pub fn tick(&mut self) -> bool { let late = self.sure.as_ref().is_some_and(|s| s.1.elapsed().as_secs_f32() >= 3.0); if late { self.sure = None; } late }
+    pub fn tick(&mut self) -> bool { let late = self.sure.as_ref().is_some_and(|s| s.1.elapsed().as_secs_f32() >= 3.0); if late { self.sure = None; } self.set.tick() || late }
     // your colours kept for "Back to my colours", before a theme's: the first time, and again when you have picked your own since
     fn keep_mine(&mut self, s: &J) {
         let (a, b) = (s.get("accent").str(), s.get("bg").str());
         if self.mine.is_none() || !PRESETS.iter().chain(&MORE).any(|p| (p.1, p.2) == (a, b)) { self.mine = Some((a.into(), b.into())); }
     }
-    pub fn left(&mut self) { self.for_page.clear(); self.ready.clear(); if self.find_on || !self.find.value.is_empty() { self.find.set(""); self.find_on = false; } }
+    // a box has the keys (the search, the weather's place, the frame rate), and its caret
+    pub fn typing(&self) -> bool { self.find_on || self.set.city_on || self.fps_on }
+    pub fn blink(&self) -> bool { if self.set.city_on { self.set.city.blink() } else if self.fps_on { self.fps.blink() } else { self.find.blink() } }
+    // pressed beside everything on the page: what was being typed is saved. True: draw again
+    pub fn blur(&mut self) -> bool { let was = self.typing(); self.find_on = false; self.fps_done(); let a = self.set.leave(); self.later.extend(a); was }
+    // (each frame another page is drawn: what was typed and not saved yet is sent, Settings opens on its list again)
+    pub fn left(&mut self) -> Vec<Action> {
+        if self.for_page == "custom" { self.set_section(""); }
+        self.blur(); self.for_page.clear(); self.ready.clear(); if self.find_on || !self.find.value.is_empty() { self.find.set(""); self.find_on = false; }
+        std::mem::take(&mut self.later)
+    }
     // a key while the search box has them: typed text, or the key's name. True: draw again. (Esc empties it, then lets go)
     pub fn find_key(&mut self, text: Option<&str>, key: &str, ctrl: bool, shift: bool) -> bool {
+        if self.set.city_on { return match text { Some(t) => { self.set.typed(t); true } None => self.set.key(key, ctrl, shift) }; }
+        if self.fps_on { return match (text, key) {
+            (Some(t), _) => { let n: String = t.chars().filter(char::is_ascii_digit).collect(); !n.is_empty() && self.fps.on_char(&n) != Did::No }
+            (_, "Enter") => { self.fps_done(); true } (_, "Escape") => { self.fps_on = false; true } // (Esc: as it was)
+            _ => self.fps.on_key(key, ctrl, shift) != Did::No,
+        }; }
         if text.is_none() && key == "Escape" { if self.find.value.is_empty() { self.find_on = false; } else { self.find.set(""); self.scroll = 0.0; } return true; }
         let d = match text { Some(t) => self.find.on_char(t), None => self.find.on_key(key, ctrl, shift) };
         if d == Did::Changed { self.scroll = 0.0; }
@@ -547,7 +572,9 @@ impl Pages {
     }
     pub fn wheel(&mut self, dy: f32) -> bool { let to = (self.scroll - dy).clamp(0.0, self.scroll_max); if to != self.scroll { crate::anim::nudge("pages.scroll", self.scroll - to); self.scroll = to; return true; } false }
     pub fn press(&mut self) {
-        self.down = self.hover();
+        self.down = self.hover(); self.set.mouse = self.mouse; self.set.press();
+        if self.down != Some(Hit::Fps) { self.fps_done(); }
+        else if let Some((x, y)) = self.mouse { let first = !self.fps_on; self.fps_on = true; self.fps.on_mouse(Mouse::Down, x, y, false); if first { self.fps.select_all(); } }
         self.find_on = self.down == Some(Hit::Find);
         if let (true, Some((x, y))) = (self.find_on, self.mouse) { self.find.on_mouse(Mouse::Down, x, y, false); }
         if let (Some(Hit::Slide(n)), Some((x, _))) = (self.down.clone(), self.mouse) { self.bright[n].on_mouse(Mouse::Down, x); self.bright_sent = Instant::now(); let a = self.bright_save(n); self.later.extend(a); }
@@ -563,8 +590,11 @@ impl Pages {
     pub fn holding(&self) -> bool { self.bright.iter().any(|b| b.dragging()) }
     // the album background's slider being dragged, and its value now: the main screen shows it on every move, not only when the hub has saved it
     pub fn dragged(&self) -> Option<(&'static str, J)> { [0, 2, 4].into_iter().find(|&n| self.bright[n].dragging()).map(|n| self.bright_value(n)) }
-    pub fn pressed(&self) -> bool { self.down.is_some() }
-    pub fn release(&mut self, s: &J) -> Vec<Action> {
+    pub fn pressed(&self) -> bool { self.down.is_some() || self.set.pressed() }
+    // (first what the press left to save: a number or a place typed)
+    pub fn release(&mut self, s: &J) -> Vec<Action> { let mut a = self.set.take_later(); a.extend(std::mem::take(&mut self.later)); a.extend(if self.set.pressed() { self.down = None; self.set.release(s) } else { self.release_in(s) }); a }
+    fn release_in(&mut self, s: &J) -> Vec<Action> {
+        self.fps.on_mouse(Mouse::Up, 0.0, 0.0, false);
         if let Some(n) = self.bright.iter().position(|b| b.dragging()) { self.bright[n].on_mouse(Mouse::Up, 0.0); self.down = None; let mut a = std::mem::take(&mut self.later); a.extend(self.bright_save(n)); return a; } // (the brightness let go, anywhere: saved)
         self.find.on_mouse(Mouse::Up, 0.0, 0.0, false);
         let at = self.hover(); let down = self.down.take();
@@ -575,7 +605,8 @@ impl Pages {
             Hit::Pick(key, v) => vec![save(&[(key, J::Str(v))])],
             Hit::Flip(key, id) => vec![save(&[(key, flip(key, id))])], // a switch: an id in the "beta" or "extras" list
             Hit::Slide(_) => vec![],
-            Hit::Find => vec![Action::Redraw],
+            Hit::Find | Hit::Fps => vec![Action::Redraw],
+            Hit::Go(n) => { self.trail.push((if self.find.value.trim().is_empty() { self.sect } else { 0 }, self.scroll)); self.sect = n; self.more_on = false; self.scroll = 0.0; self.sure = None; self.find.set(""); self.find_on = false; vec![Action::Redraw] }
             Hit::Why(why) => vec![Action::Toast(why.into())],
             Hit::Btn(b, n) => match b {
                 "accent" | "bg" => vec![Action::Dialog(if b == "bg" { "bg".into() } else { "accent".into() }, s.get(b).str().to_string())],
@@ -631,7 +662,7 @@ impl Pages {
                         vec![Action::Toast("Removing\u{2026}".into()), Action::Ask("p:rm".into(), format!("/tweaks/remove/{}", ids.join(",")), true)]
                     }
                 }
-                _ => self.custom_btn(b, n),
+                _ => self.custom_btn(b, n, s),
             },
             Hit::Mode(n) => { self.mode = n; self.find.set(""); self.find_on = false; self.scroll = 0.0; self.sure = None; if n == 1 { self.asked_start = false; } if n == 2 && self.pc.starts_with("Couldn't") { self.pc.clear(); return vec![Self::ask("advice", "/tweaks/advice"), Action::Redraw]; } vec![Action::Redraw] }
             Hit::More => { self.more = !self.more; vec![Action::Redraw] }

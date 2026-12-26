@@ -1,4 +1,4 @@
-// Style "Neon" (Customize > Themes > Style): the sharp shapes it draws where Mix draws round ones. Everything here is
+// Style "Neon" (Settings > Themes > Style): the sharp shapes it draws where Mix draws round ones. Everything here is
 // straight lines and flat colour: a cover with a cut corner, a zigzag for the part of a song already played, a diamond
 // to play, darts for previous and next, pills with a point, and a few stars and two shards behind it all.
 use crate::gfx::{self, hex, rect};

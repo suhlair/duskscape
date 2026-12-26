@@ -4,7 +4,7 @@
  "author": "suhlair",
  "style": "solid",
  "tileSize": "m",
- "nav": "",
+ "nav": "dots",
  "clock24": false,
  "hiddenSections": [
   "games",
@@ -21,11 +21,9 @@
  "wallDim": 0,
  "styles": {
   "bigclock": {
-   "font": "Segoe UI Variable Display",
    "color": "#ffffff"
   },
   "bigdate": {
-   "font": "Segoe UI Variable Display",
    "color": "#ffffff"
   }
  },

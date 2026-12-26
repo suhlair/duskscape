@@ -234,7 +234,7 @@ impl Ui {
         let root = target(); let update = root.join(LIST).is_file();
         let [d, s, _] = shortcuts(); let here = link_to(&d).is_some_and(|t| same(&t, &root.join(EXE))); let starts = link_to(&s).is_some_and(|t| is_duskscape(&t)) && !startup_off();
         let note = match live() {
-            Some(l) if !same(&l, &root.join(EXE)) => format!("Another duskscape. is open, from {}. Installing closes it, and its settings stay in that folder. To bring them along, first use its Settings > System > Back up everything.", l.parent().and_then(|b| b.parent()).unwrap_or(&l).display()),
+            Some(l) if !same(&l, &root.join(EXE)) => format!("Another duskscape. is open, from {}. Installing closes it, and its settings stay in that folder. To bring them along, first save a backup in its Settings.", l.parent().and_then(|b| b.parent()).unwrap_or(&l).display()),
             _ if !update && root.join("data\\settings.json").is_file() => "Your settings and notes from last time are still here. duskscape. opens with them, and with its own taskbar if you had that on.".into(),
             _ if update => "This updates the duskscape. you have. Your settings and notes stay as they are.".into(),
             _ => "Your apps, games and music as your desktop. Its taskbar takes the place of Windows' own unless you untick it in the setup, and you can remove duskscape. any time in Windows' Installed apps.".into(),
@@ -292,7 +292,7 @@ pub fn snapshot(file: &str, kind: &str) -> bool {
         else { Ui::new(false, vec![("Put a shortcut on the desktop", true), ("Open duskscape. when I sign in to Windows", false)], "Your apps, games and music as your desktop. Its taskbar takes the place of Windows' own unless you untick it in the setup, and you can remove duskscape. any time in Windows' Installed apps.".into(), false) };
     match kind {
         "update" => { ui.update = true; ui.note = "This updates the duskscape. you have. Your settings and notes stay as they are.".into(); }
-        "other" => ui.note = "Another duskscape. is open, from C:\\Users\\sample\\Downloads\\duskscape-2026-12-21\\duskscape. Installing closes it, and its settings stay in that folder. To bring them along, first use its Settings > System > Back up everything.".into(),
+        "other" => ui.note = "Another duskscape. is open, from C:\\Users\\sample\\Downloads\\duskscape-2026-12-21\\duskscape. Installing closes it, and its settings stay in that folder. To bring them along, first save a backup in its Settings.".into(),
         "working" => ui.state = State::Working, "removed" => ui.state = State::Done,
         "failed" => ui.state = State::Failed("duskscape. is still running and wouldn't close. Close it with its power button, then try again.".into()),
         _ => {}

@@ -43,12 +43,12 @@ pub enum Action {
     Close { pin: bool },         // shut; pin: duskscape. may drop back behind other windows (closed by Esc or by opening something)
     Opened(String),              // something is opening: the toast says so, and the panel shuts
     Send(String, String, String),   // (what, hub path, body): a POST with a body (Settings saving); the answer as for Ask
-    Home(String),                // a job for the native Home (nhome.rs job): "customize", "setup", "scan:big|dupes:WHERE:NAME"
+    Home(String),                // a job for the native Home (nhome.rs job): "settings:NAME" (that setting on the Settings page), "setup", "scan:big|dupes:WHERE:NAME"
     Toast(String),               // the message at the bottom
     AppsTab,                     // (Settings: "+ Add an app": over to the Apps tab)
-    Dialog(String, String),      // one of Windows' pickers: "accent", "bg" (with the colour now), "wallpaper", "export" or "theme" (Customize); for
+    Dialog(String, String),      // one of Windows' pickers: "accent", "bg" (with the colour now), "wallpaper", "export" or "theme" (Settings); for
                                  // any page: "color:WHAT" (the colour now), "file:WHAT" (the filter), "folder:WHAT" (the folder now): the pick comes back to on_net(WHAT)
-    EditLook,                    // (Customize: Edit look) the editor opens over Home (neditor.rs)
+    EditLook,                    // (Settings: Edit look) the editor opens over Home (neditor.rs)
     Menu(String, Vec<String>),   // (WHAT, lines): a drop-down's list as duskscape.'s menu at the mouse (ncontrols DropDown::labels); the line picked comes back to on_net(WHAT) as its number
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -65,7 +65,7 @@ pub struct Search {
     spots: Vec<(D2D_RECT_F, Spot)>, pub mouse: Option<(f32, f32)>, down: Option<Spot>,
     caret_at: Instant, pub caret_on: bool,
     shadow: Option<((u32, u32), Option<(ID2D1Bitmap, f32)>)>,
-    pub tab: usize, pub set: crate::nsettings::Settings, // 0: Apps, 1: Settings, 2: Clipboard
+    pub tab: usize,                    // 0: Apps, 2: Clipboard
     demo: bool, csel: usize,           // (the snapshot check: tab shown without the extra; the picked clipboard item)
     sure: Option<(usize, Instant)>,    // a power button waiting for its second click (3s): which of POWERS
     clip: Vec<String>,                 // the clipboard list as last drawn (one copy per draw)
@@ -78,7 +78,7 @@ use crate::gfx::lu;
 impl Search {
     pub fn new() -> Search {
         Search { open: false, q: TextField::new(PLACEHOLDER), apps: vec![], sid: 0.0, results: vec![], sel: 0, seq: 0, asked_at: None, enter: None, scroll: 0.0, scroll_max: 0.0,
-            fonts: None, icons: gfx::IconCache::default(), spots: vec![], mouse: None, down: None, caret_at: Instant::now(), caret_on: true, shadow: None, tab: 0, set: crate::nsettings::Settings::new(), demo: false, csel: 0, sure: None, clip: vec![], last_hv: None, last_q: String::new(), reveal: false }
+            fonts: None, icons: gfx::IconCache::default(), spots: vec![], mouse: None, down: None, caret_at: Instant::now(), caret_on: true, shadow: None, tab: 0, demo: false, csel: 0, sure: None, clip: vec![], last_hv: None, last_q: String::new(), reveal: false }
     }
     // None when DirectWrite can't make a font: the caller skips the frame
     fn fonts(&mut self) -> Option<&Fonts> {
@@ -90,7 +90,7 @@ impl Search {
         }
         self.fonts.as_ref()
     }
-    pub fn forget(&mut self) { self.icons.forget(); self.shadow = None; self.set.forget(); }   // (a new drawing surface: pictures are made again)
+    pub fn forget(&mut self) { self.icons.forget(); self.shadow = None; }   // (a new drawing surface: pictures are made again)
     // open it (the menu button, the Windows key, a letter typed on Home: `first`)
     pub fn show(&mut self, first: &str) -> Vec<Action> {
         self.open = true; self.tab = 0; self.q.set(first); self.scroll = 0.0; self.caret_at = Instant::now(); self.sure = None; self.results.clear(); self.asked_at = None; self.enter = None; self.last_q.clear(); // (old results must not answer an Enter)
@@ -117,12 +117,9 @@ impl Search {
     }
     // the second click did not come in time: true when the panel has to be drawn again
     pub fn tick(&mut self) -> bool { let late = self.sure.is_some_and(|s| s.1.elapsed().as_secs_f32() >= 3.0); if late { self.sure = None; } late && self.open }
-    // open on its Settings tab ("duskscape. settings" from a menu)
-    pub fn show_settings(&mut self) -> Vec<Action> { self.open = true; self.tab = 1; self.caret_at = Instant::now(); self.set.show() }
     fn ask_search(&mut self) -> Action { self.enter = None; self.seq += 1; self.asked_at = Some(Instant::now()); self.last_q = self.q.value.trim().to_string(); Action::Ask(format!("s:q:{}", self.seq), format!("/search?q={}", crate::net::enc(self.q.value.trim())), false) }
     pub fn on_net(&mut self, what: &str, body: Vec<u8>) -> Vec<Action> {
         let j = || J::parse(&String::from_utf8_lossy(&body));
-        if let Some(w) = what.strip_prefix("s:set:") { return self.set.on_net(w, body); }
         if what == "s:apps" { let apps: Vec<String> = j().arr().iter().map(|a| a.str().to_string()).collect(); if !apps.is_empty() { self.apps = apps; } return vec![Action::Redraw]; }
         if let Some(n) = what.strip_prefix("s:q:") {
             if n.parse::<u64>().ok() != Some(self.seq) || self.q.value.trim().is_empty() { return vec![]; }   // an answer to something typed before: ignored
@@ -132,6 +129,10 @@ impl Search {
                 let r = J::Obj(vec![("group".into(), J::Str("power".into())), ("name".into(), J::Str(POWERS[i].name.into())), ("sub".into(), J::Str("Power".into())), ("pow".into(), J::Num(i as f64))]);
                 if whole { self.results.insert(0, r); } else { self.results.push(r); }
             }
+            // duskscape.'s own settings with that name: opened on the Settings page
+            if self.q.value.trim().chars().count() >= 3 { for (name, page) in crate::npages::Pages::finds(&J::Null, self.q.value.trim()).into_iter().take(4) {
+                self.results.push(J::Obj(vec![("group".into(), J::Str("own".into())), ("name".into(), J::Str(name.into())), ("sub".into(), J::Str(page.into()))]));
+            } }
             let mut a = vec![Action::Redraw];
             if let Some(admin) = self.enter.take().filter(|_| self.open && self.tab == 0) { a.extend(self.enter(admin)); }
             return a;
@@ -154,7 +155,7 @@ impl Search {
 
     // ---- drawing (search.css): over everything; returns hub requests for icons not here yet ----
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, bottom_pad: f32, bg: D2D1_COLOR_F, acc: D2D1_COLOR_F, s: &J, pill: (D2D1_COLOR_F, D2D1_COLOR_F)) -> Vec<Action> {
+    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, bottom_pad: f32, bg: D2D1_COLOR_F, acc: D2D1_COLOR_F, s: &J) -> Vec<Action> {
         let mut out = vec![];
         let k = gfx::scale_of(rt);
         self.spots.clear();
@@ -181,16 +182,16 @@ impl Search {
         let Some(f) = self.fonts().map(|f| f as *const Fonts) else { return out };
         let f = unsafe { &*f };
         let hov = self.hover();
-        // Apps / Settings: one segmented switch
+        // Apps / Clipboard / Screenshot: one segmented switch (Apps alone: only its name)
         let tr = rect(dx + 1.0 + 64.0, 12.0, dw - 2.0 - 64.0 - 12.0, 44.0);
-        gfx::fill(rt, tr, 12.0, hex("#ffffff0a", 1.0)); gfx::border(rt, tr, 12.0, hex("#ffffff14", 1.0));
-        // (each tab keeps its number, Tabs(2) Clipboard and Tabs(3) Screenshot, whichever of the two is shown)
-        let names: Vec<(usize, &str)> = [(0, "Apps"), (1, "Settings"), (2, "Clipboard"), (3, "Screenshot")].into_iter().filter(|t| match t.0 { 2 => self.clip_on(s), 3 => self.shot_on(s), _ => true }).collect();
+                // (each tab keeps its number, Tabs(2) Clipboard and Tabs(3) Screenshot, whichever of the two is shown)
+        let names: Vec<(usize, &str)> = [(0, "Apps"), (2, "Clipboard"), (3, "Screenshot")].into_iter().filter(|t| match t.0 { 2 => self.clip_on(s), 3 => self.shot_on(s), _ => true }).collect();
+        if names.len() > 1 { gfx::fill(rt, tr, 12.0, hex("#ffffff0a", 1.0)); gfx::border(rt, tr, 12.0, hex("#ffffff14", 1.0)); }
         let tw = (tr.right - tr.left - 6.0 - 2.0 * (names.len() - 1) as f32) / names.len() as f32;
         for (m, &(n, name)) in names.iter().enumerate() {
             let r = rect(tr.left + 3.0 + m as f32 * (tw + 2.0), tr.top + 3.0, tw, 38.0);
             self.spots.push((r, Spot::Tabs(n)));
-            if n == self.tab && n < 3 { // (the lit box glides over from the tab before: anim.rs)
+            if n == self.tab && n < 3 && names.len() > 1 { // (the lit box glides over from the tab before: anim.rs)
                 let r = rect(crate::anim::slide("search.tab", r.left, 0.22), r.top, tw, 38.0);
                 gfx::fill(rt, rect(r.left, r.top + 1.0, tw, 38.0), 9.0, rgba(0, 0, 0, 0.25)); gfx::fill(rt, r, 9.0, hex("#ffffff1a", 1.0));
             }
@@ -228,13 +229,6 @@ impl Search {
             }
             unsafe { rt.PopAxisAlignedClip(); }
             self.clip = items;   // clicks and keys use this very list, so a copy arriving after the draw can't shift the rows
-            return out;
-        }
-        // the Settings tab: the rest of the panel is nsettings.rs's
-        if self.tab == 1 {
-            self.set.mouse = self.mouse;
-            let a = self.set.draw(rt, rect(dx + 1.0 + 12.0, 68.0, dw - 2.0 - 24.0, dy + dh - 1.0 - 12.0 - 68.0), acc, s, pill, self.caret_on);
-            out.extend(a);
             return out;
         }
         // the search box: always typed in (an accent edge and a soft accent ring)
@@ -304,7 +298,7 @@ impl Search {
                 if g != group {
                     yy += if group.is_empty() { 2.0 } else { 14.0 };
                     group = g.clone();
-                    let name = match g.as_str() { "app" => "APPS", "setting" => "SETTINGS", "power" => "POWER", _ => "FILES AND FOLDERS" };
+                    let name = match g.as_str() { "app" => "APPS", "setting" => "SETTINGS", "power" => "POWER", "own" => "DUSKSCAPE. SETTINGS", _ => "FILES AND FOLDERS" };
                     if let Some(l) = gfx::line(&f.head, name, 300.0, lu(15.4), 0.99) { gfx::text(rt, &l, lx + 10.0, yy, gfx::c_dim()); }
                     yy += lu(15.4) + 4.0 + 2.0;
                 }
@@ -318,7 +312,7 @@ impl Search {
                         gfx::outside(rt, row, rect(row.left + 3.0, row.top, lw, rh), [11.0; 4], || gfx::fill(rt, row, 11.0, acc));
                     } else if hov == Some(Spot::Res(n)) { gfx::fill(rt, row, 11.0, hex("#ffffff0d", 1.0)); }
                     let ix = row.left + 13.0;
-                    if g == "setting" { gfx::svg(rt, TOOL, ix, yy + (rh - 18.0) / 2.0, 18.0, gfx::c_dim()); }
+                    if g == "setting" || g == "own" { gfx::svg(rt, TOOL, ix, yy + (rh - 18.0) / 2.0, 18.0, gfx::c_dim()); }
                     else if g == "power" { if let Some(p) = POWERS.get(r.get("pow").num() as usize) { gfx::svg_stroke(rt, p.icon, ix + 3.0, yy + (rh - 20.0) / 2.0, 20.0, 2.0, gfx::c_dim()); } }
                     else if let Some(b) = self.result_icon(rt, n, false, &mut out) { gfx::draw_smooth(rt, &b, rect(ix, yy + 9.0, 26.0, 26.0), 1.0); }
                     let sub = r.get("sub").str().to_string();
@@ -377,7 +371,7 @@ impl Search {
             gfx::fill(rt, pr, 18.0, hex("#ffffff08", 1.0)); gfx::border(rt, pr, 18.0, hex("#ffffff10", 1.0));
             let (px0, pw0) = (pr.left + 19.0, 340.0 - 38.0);
             let mut py = pr.top + 27.0;
-            if r.get("group").str() == "setting" { gfx::svg(rt, TOOL, pr.left + (340.0 - 72.0) / 2.0, py, 72.0, acc); py += 77.4 + 10.0; }
+            if matches!(r.get("group").str(), "setting" | "own") { gfx::svg(rt, TOOL, pr.left + (340.0 - 72.0) / 2.0, py, 72.0, acc); py += 77.4 + 10.0; }
             else if r.get("group").str() == "power" { if let Some(p) = POWERS.get(r.get("pow").num() as usize) { gfx::svg_stroke(rt, p.icon, pr.left + (340.0 - 72.0) / 2.0, py, 72.0, 1.6, acc); py += 77.4 + 10.0; } }
             else if let Some(b) = self.result_icon(rt, self.sel, true, &mut out) {
                 let sz = unsafe { b.GetSize() };
@@ -426,14 +420,11 @@ impl Search {
     // the cursor blinks, from the last key (solid while typing)
     pub fn blink(&self) -> bool { self.caret_at.elapsed().as_millis() / 530 % 2 == 0 }
     pub fn hand_cursor(&self) -> bool {
-        if self.tab == 1 { return matches!(self.hover(), Some(Spot::Tabs(_) | Spot::Menu)) || self.set.hand_cursor(); }
         matches!(self.hover(), Some(Spot::Tabs(_) | Spot::Clip(_) | Spot::Menu | Spot::App(_) | Spot::Pin(_) | Spot::Res(_) | Spot::Act(_) | Spot::Pow(_)))
     }
 
     // ---- the mouse ----
     pub fn mouse_move(&mut self) -> Vec<Action> {
-        self.set.mouse = self.mouse;
-        if self.tab == 1 { let d = self.set.drag(); let m = self.set.moved(); return if d || m { vec![Action::Redraw] } else { vec![] }; }
         let dragging = self.q.dragging();
         if let (true, Some((x, y))) = (dragging, self.mouse) { self.q.on_mouse(Mouse::Drag, x, y, false); self.caret_at = Instant::now(); } // (selecting across the search box)
         let h = self.hover(); let changed = h != self.last_hv; self.last_hv = h;
@@ -442,32 +433,22 @@ impl Search {
         if dragging || changed { vec![Action::Redraw] } else { vec![] }
     }
     pub fn wheel(&mut self, dy: f32) -> Vec<Action> {
-        if self.tab == 1 { return self.set.wheel(dy); }
         let to = (self.scroll - dy).clamp(0.0, self.scroll_max);
         if to != self.scroll { crate::anim::nudge("search.scroll", self.scroll - to); self.scroll = to; return vec![Action::Redraw]; } vec![]
     }
     pub fn press(&mut self, shift: bool) {
         self.down = self.hover();
-        if self.tab == 1 { self.set.mouse = self.mouse; self.set.press(); }
         if let (Some(Spot::Box), Some((x, y))) = (self.down, self.mouse) { self.q.on_mouse(Mouse::Down, x, y, shift); self.caret_at = Instant::now(); } // the caret where it was pressed
     }
     // a click (press and release on the same thing); outside the panel it shuts, staying in front
-    // (first what the press left to save, the weather's place being typed: Settings may not be drawn again to send it)
-    pub fn release(&mut self, s: &J) -> Vec<Action> { let mut a = self.set.take_later(); a.extend(self.release_in(s)); a }
-    fn release_in(&mut self, s: &J) -> Vec<Action> {
+    pub fn release(&mut self, s: &J) -> Vec<Action> {
         let at = self.hover(); let down = self.down.take();
-        self.q.on_mouse(Mouse::Up, 0.0, 0.0, false); self.set.mouse_up();
-        if self.tab == 1 && matches!(at, Some(Spot::Panel)) && self.set.over() { // (on the Settings tab's own things)
-            let mut a = self.set.release(s);
-            if a.iter().any(|x| matches!(x, Action::AppsTab)) { a.retain(|x| !matches!(x, Action::AppsTab)); self.tab = 0; a.push(Action::Redraw); }
-            return a;
-        }
+        self.q.on_mouse(Mouse::Up, 0.0, 0.0, false);
         if at != down { return vec![]; }
         match at {
             None => { self.open = false; vec![Action::Close { pin: false }] }
             Some(Spot::Menu) => { self.open = false; vec![Action::Close { pin: true }] }
             Some(Spot::Tabs(3)) => { crate::nclip::screenshot(); self.open = false; vec![Action::Opened("Starting the snipping tool\u{2026}".into())] }
-            Some(Spot::Tabs(1)) if self.tab != 1 => { self.tab = 1; self.scroll = 0.0; self.set.show() }
             Some(Spot::Tabs(n)) if self.tab != n => { self.tab = n; self.scroll = 0.0; self.caret_at = Instant::now(); vec![Action::Redraw] }
             Some(Spot::Clip(i)) => self.copy_clip(i),
             Some(Spot::App(i)) => { let name = self.apps.get(i).cloned().unwrap_or_default(); self.open = false; vec![Action::Ask(format!("s:opened:{name}"), format!("/app/{i}"), true), Action::Opened(format!("Opening {name}\u{2026}"))] }
@@ -492,6 +473,7 @@ impl Search {
     fn act(&mut self, n: usize, what: &str) -> Vec<Action> {
         let Some(r) = self.results.get(n) else { return vec![] };
         if r.get("group").str() == "power" { return self.power(r.get("pow").num() as usize); }
+        if r.get("group").str() == "own" { let name = r.get("name").str().to_string(); self.open = false; return vec![Action::Home(format!("settings:{name}"))]; }
         let msg = match what { "where" => "Showing where it is\u{2026}".to_string(), "admin" => "Asking Windows for permission\u{2026}".to_string(), _ => format!("Opening {}\u{2026}", r.get("name").str()) };
         let path = format!("/result/{}/{}/{what}", self.sid, r.get("i").num());
         let tag = format!("s:opened:{}", r.get("name").str());
@@ -507,7 +489,6 @@ impl Search {
     // ---- the keys: typed into the box; the arrows pick a result, Enter opens it, Esc shuts ----
     pub fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> Vec<Action> {
         self.caret_at = Instant::now();
-        if self.tab == 1 { return self.set.key(key, ctrl, shift); }
         if self.tab == 2 {
             let n = self.clip.len();
             match key {
@@ -541,7 +522,7 @@ impl Search {
     // typed text (letters, the IME's words): into the box
     pub fn typed(&mut self, t: &str) -> Vec<Action> {
         self.caret_at = Instant::now();
-        match self.tab { 0 => { let did = self.q.on_char(t); self.edited(did) } 1 => self.set.typed(t), _ => vec![] }
+        match self.tab { 0 => { let did = self.q.on_char(t); self.edited(did) } _ => vec![] }
     }
     // the box changed: search again (or show the A-Z list once it is empty)
     fn edited(&mut self, did: Did) -> Vec<Action> {

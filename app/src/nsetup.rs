@@ -9,7 +9,7 @@ use crate::nsearch::Action;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE};
 
-use crate::npages::PRESETS; // (the six accent colours, as Customize has them)
+use crate::npages::PRESETS; // (the six accent colours, as Settings has them)
 const GROUPS: [(&str, &str); 3] = [("apps", "Apps"), ("games", "Games"), ("folders", "Folders")];
 const TICK: &str = "M5.5 12.5 10 17l8.5-9.5";
 use crate::gfx::lu;

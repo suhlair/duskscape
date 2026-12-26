@@ -17,7 +17,7 @@ mod games;
 pub mod look;
 mod routes;
 mod search;
-mod settings;
+mod settings; pub use settings::FPS;
 pub mod system;
 
 use crate::json::J;
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-// "--check-theme FILE" (main.rs): would Customize > Themes take this file, the same checks as /theme/use, with no fonts of
+// "--check-theme FILE" (main.rs): would Settings > Themes take this file, the same checks as /theme/use, with no fonts of
 // the person's own to name? For a theme gallery's automatic check; nothing is saved
 pub fn check_theme(path: &str) -> Result<(), String> {
     let b = std::fs::read(path).map_err(|e| format!("could not read it: {e}"))?;

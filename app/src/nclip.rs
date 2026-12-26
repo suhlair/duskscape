@@ -1,4 +1,4 @@
-// ---- the search's Clipboard tab and Screenshot button (Settings > Extras > "Clipboard history and screenshot") ----
+// ---- the search's Clipboard tab and Screenshot button (Settings > "Clipboard history and screenshot") ----
 // The last 25 copied TEXT items, kept in memory only (never written to disk: copies can hold passwords). While the extra is
 // on, a thread of its own owns a hidden message-only window listening for WM_CLIPBOARDUPDATE; off, it stops and the list is wiped.
 // Items a password manager marks (ExcludeClipboardContentFromMonitorProcessing, CanIncludeInClipboardHistory = 0) are skipped.

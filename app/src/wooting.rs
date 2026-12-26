@@ -1,4 +1,4 @@
-// ---- A Wooting keyboard's lights following the album cover (Customize > Music > Keyboard). ----
+// ---- A Wooting keyboard's lights following the album cover (Settings > Music > Keyboard). ----
 // Wooting's own RGB SDK (vendor\wooting; the copy duskscape. loads is bin\wooting-rgb-sdk64.dll, beside duskscape.exe) is loaded
 // the first time it is needed. No DLL, or no keyboard: nothing happens, quietly. Every call into it is made on ONE thread
 // (run): the SDK is not thread-safe and a USB write can block. The rest of duskscape. only pokes that thread (poke, in_game,
@@ -165,7 +165,7 @@ pub fn start(proxy: tao::event_loop::EventLoopProxy<crate::Msg>) {
 // the settings, the song or the colours changed: look again
 pub fn poke() { if !POKED.swap(true, Relaxed) { send(Cmd::Poke); } }
 pub fn in_game(on: bool) { if GAME.swap(on, Relaxed) != on { poke(); } }
-// Customize's line, "Wooting keyboard found: <model>" or not; asking also has the thread look again (every 3 s at most)
+// Settings' line, "Wooting keyboard found: <model>" or not; asking also has the thread look again (every 3 s at most)
 pub fn status() -> &'static str {
     static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
     if let Ok(mut a) = ASKED.lock() { if a.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) { *a = Some(Instant::now()); send(Cmd::Check); } }
@@ -205,7 +205,7 @@ fn run(rx: mpsc::Receiver<Cmd>, proxy: tao::event_loop::EventLoopProxy<crate::Ms
         let mode = s.get("kbMode").str();
         // on: duskscape. should hold the lights now. Not in a game, unless "Leave the keyboard alone in games" is switched off ("kbgames")
         let on = matches!(mode, "colour" | "glow") && !(GAME.load(Relaxed) && !s.get("beta").has_str("kbgames"));
-        // Is it plugged in? Asked every 3 s while the option is on (so one plugged in later is picked up), or when Customize asks.
+        // Is it plugged in? Asked every 3 s while the option is on (so one plugged in later is picked up), or when Settings asks.
         if asked || (on && checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(3))) {
             checked = Some(Instant::now());
             if !tried { tried = true; sdk = load(); if let Some(k) = &sdk { unsafe { (k.on_lost)(lost); } } }

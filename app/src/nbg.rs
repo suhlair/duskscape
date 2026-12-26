@@ -48,7 +48,7 @@ impl Backdrop {
     fn forget_pieces(&mut self) { self.decor.forget(); for i in self.icons.values_mut() { i.1 = None; } }
     // the Windows key: open (in front), or shut if it is already open and in front
     pub fn toggle_search(&mut self, was_front: bool) {
-        if self.search.open && was_front { self.search.open = false; let a = self.search.set.leave(); self.run_search(a); self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(false)); return; }
+        if self.search.open && was_front { self.search.open = false; self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(false)); return; }
         if self.search.open { self.window.request_redraw(); return; }
         let a = self.search.show(""); self.run_search(a);
     }
@@ -63,11 +63,9 @@ impl Backdrop {
             }
             Action::Close { pin: false } => { self.search.open = false; self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(false)); let _ = self.proxy.send_event(Msg::MinimizeAll); } // a click beside the panel: only the backdrop is left
             a @ (Action::Close { .. } | Action::Opened(_)) => { self.search.open = false; self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(false)); if let Action::Opened(m) = a { let _ = self.proxy.send_event(Msg::Net(crate::nhome::ID, "p:toast".into(), m.into_bytes())); } } // (back behind everything; what is opening: said on the main screen, as Toast below)
-            Action::Home(job) => { self.search.open = false; self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(false)); let _ = self.proxy.send_event(Msg::HomeJob(job)); } // (the setup, Customize, a scan: on the main screen)
-            // (Windows' pickers and duskscape.'s menus open from the main screen only: Settings is opened there instead)
-            Action::Dialog(..) | Action::Menu(..) => { self.search.open = false; self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(false)); let q = self.search.set.q.value.trim(); let _ = self.proxy.send_event(if q.is_empty() { Msg::SettingsOn(self.search.set.tab_id()) } else { Msg::HomeJob(format!("settings:{q}")) }); } // (found by searching: the same search there, or it opened on a tab without that button)
+            Action::Home(job) => { self.search.open = false; self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(false)); let _ = self.proxy.send_event(Msg::HomeJob(job)); } // (the setup, Settings, a scan: on the main screen)
             Action::Toast(m) => { let _ = self.proxy.send_event(Msg::Net(crate::nhome::ID, "p:toast".into(), m.into_bytes())); } // (messages show on the main screen)
-            Action::AppsTab | Action::EditLook => {}
+            Action::AppsTab | Action::EditLook | Action::Dialog(..) | Action::Menu(..) => {} // (none come from a search)
         } }
         if !self.search.open { self.window.set_cursor_icon(CursorIcon::Default); } // (the hand stayed after a click on a result)
     }
@@ -121,11 +119,11 @@ impl Backdrop {
                 let glow_look = |s: &J| s.get("beta").has_str("nowplaying");
                 if art != self.art_v || glow_look(&s) != glow_look(&self.s) || (s.get("coverDetail") != self.s.get("coverDetail") || s.get("coverBright") != self.s.get("coverBright")) {
                     let same = art == self.art_v && !self.art_bytes.is_empty();
-                    if (!same || glow_look(&s) != glow_look(&self.s)) && !crate::nrings::on(&s, true) { self.fade.ask(0.5); } // (not for the Background sliders: each step faded from the last, a trail of after-images)
+                    if (!same || glow_look(&s) != glow_look(&self.s)) && !crate::nrings::flows(&s, true) { self.fade.ask(0.5); } // (not for the Background sliders: each step faded from the last, a trail of after-images)
                     self.art_v = art.clone(); self.glow = None;
                     if same { self.window.request_redraw(); } else if art.is_empty() { self.art_bytes.clear(); self.window.request_redraw(); } else { net::ask(&self.proxy, self.id, &format!("art:{art}"), format!("/art?v={art}"), false, 0); }
                 }
-                let look = |s: &J| s.clone().set("liveView", J::Null).set("coverDetail", J::Null).set("coverBright", J::Null).set("liveAccent", if crate::nrings::on(s, true) { J::Null } else { s.get("liveAccent").clone() }); // (the cover's detail and brightness: redrawn above, no fade; liveView is Home's page and music bar: a page change there is not a new look here; the cover has its own fade above)
+                let look = |s: &J| s.clone().set("liveView", J::Null).set("coverDetail", J::Null).set("coverBright", J::Null).set("liveAccent", if crate::nrings::flows(s, true) { J::Null } else { s.get("liveAccent").clone() }); // (the cover's detail and brightness: redrawn above, no fade; liveView is Home's page and music bar: a page change there is not a new look here; the cover has its own fade above)
                 if self.s == J::Null || look(&s) != look(&self.s) { if self.s != J::Null { self.fade.ask(0.3); } self.owed = true; self.window.request_redraw(); } // (another look: it crossfades in)
                 self.s = s;
                 self.icons.retain(|_, i| !i.0.is_empty()); // (an icon whose answer came back empty is asked for again)
@@ -135,7 +133,7 @@ impl Backdrop {
             w if w.starts_with("ed:font:") => { self.decor.has_font(&w[8..], &body, &self.s); self.window.request_redraw(); }
             w if w.starts_with("icon:") => { self.icons.insert(w[5..].into(), (body, None)); self.window.request_redraw(); }
             w if w.starts_with("wall/") => { if self.wall.on_net(w, body) { self.owed = true; self.fade.ask(0.8); self.window.request_redraw(); } } // (the background's picture or next slide: crossfades in)
-            w if w.starts_with("art:") => { if w[4..] != self.art_v { return; } if body.is_empty() { self.art_v.clear(); return; } if !crate::nrings::on(&self.s, true) { self.fade.ask(0.5); } self.art_bytes = body; self.glow = None; self.window.request_redraw(); }
+            w if w.starts_with("art:") => { if w[4..] != self.art_v { return; } if body.is_empty() { self.art_v.clear(); return; } if !crate::nrings::flows(&self.s, true) { self.fade.ask(0.5); } self.art_bytes = body; self.glow = None; self.window.request_redraw(); }
             _ => {}
         }
     }
@@ -296,7 +294,7 @@ impl Backdrop {
         if self.search.open {
             let bg = if self.s == J::Null { hex("#0b0b0d", 1.0) } else { hex(self.s.get("bg").str(), 1.0) };
             self.search.caret_on = self.search.blink();
-            acts = self.search.draw(rt, w, h, 0.0, bg, acc, &self.s, (hex("#17171b", 1.0), hex("#ffffff1f", 1.0)));
+            acts = self.search.draw(rt, w, h, 0.0, bg, acc, &self.s);
         }
         self.fade.end(rt, ("bg.fade", self.id), all);
         let ok = gfx::end(rt);

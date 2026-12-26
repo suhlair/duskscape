@@ -4,7 +4,7 @@
  "author": "suhlair",
  "style": "mix",
  "tileSize": "m",
- "nav": "",
+ "nav": "dots",
  "clock24": false,
  "hiddenSections": [],
  "looks": [

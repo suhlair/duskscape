@@ -64,7 +64,7 @@ impl Home {
             _ => false,
         }
     }
-    // the mouse on Customize or Tweaks: theirs where they have something under it
+    // the mouse on Settings or Tweaks: theirs where they have something under it
     pub(super) fn page_event(&mut self, e: &WindowEvent) -> bool {
         match e {
             WindowEvent::CursorMoved { position, .. } => {
@@ -72,7 +72,7 @@ impl Home {
                 let m = ((position.x / k) as f32, (position.y / k) as f32);
                 self.pages.mouse = Some(m);
                 if self.pages.mouse_move() {
-                    if let Some((k, v)) = self.pages.dragged() { if *self.s.get(k) != v { self.s = self.s.clone().set(k, v); self.glow = None; self.media_shadow = None; } } // (Customize > Background's sliders: the picture follows the mouse, as the volume does)
+                    if let Some((k, v)) = self.pages.dragged() { if *self.s.get(k) != v { self.s = self.s.clone().set(k, v); self.glow = None; self.media_shadow = None; } } // (Settings > Background's sliders: the picture follows the mouse, as the volume does)
                     self.window.request_redraw();
                 }
                 if !self.pages.over() { return false; }
@@ -88,6 +88,7 @@ impl Home {
                 true
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.pages.over() => { self.pages.press(); true }
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.pages.blur() => { self.window.request_redraw(); false } // (a click beside a box being typed in: saved)
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.pages.pressed() => { let a = self.pages.release(&self.s); self.run_search(a); true }
             _ => false,
         }
@@ -165,7 +166,7 @@ impl Home {
     pub fn on_window_event(&mut self, e: &WindowEvent) {
         if matches!(e, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { .. }) { self.active_at = Instant::now(); if self.resting { self.rest_check(); } } // (look switch "rest": Home wakes)
                 if matches!(e, WindowEvent::Focused(false)) { self.seek_drag = false; self.vol_drag = None; } // (the mouse-up went to another window: don't stay mid-drag)
-        if matches!(e, WindowEvent::Focused(true)) && self.search.open && self.search.tab == 1 { self.ask("s:set:procs", "/procs".into()); } // (back in the Settings panel, from starting a game say: the open programs read again, for "Add a game" and the lists of what closes)
+        if matches!(e, WindowEvent::Focused(true)) && self.page == "custom" { self.ask("s:set:procs", "/procs".into()); } // (back in the Settings panel, from starting a game say: the open programs read again, for "Add a game" and the lists of what closes)
         // (a panel opened in mid-drag takes the mouse-up: the slider is let go here, or it would follow the mouse from then on)
         if matches!(e, WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. }) && (self.search.open || self.setup.open || self.scan.open || self.sheet.open.is_some()) { self.seek_drag = false; self.vol_drag = None; self.pages.let_go(); self.find.on_mouse(crate::ncontrols::Mouse::Up, 0.0, 0.0, false); if self.editor.on && self.editor.holding() { let a = self.editor.release(&mut self.s); self.run_search(a); } }
         if self.search.open && self.search_event(e) { return; }
@@ -258,7 +259,7 @@ impl Home {
                                 self.show_menu(Menu::Game, l);
                             }
                         }
-                        None if self.bare() => self.show_menu(Menu::Desk, vec![("Add things (Edit look)".into(), "edit".into()), ("Customize".into(), "custom".into()), ("-".into(), String::new()), ("Windows' menu".into(), "win".into())]), // (layout Empty may have no strip left: the way back)
+                        None if self.bare() => self.show_menu(Menu::Desk, vec![("Add things (Edit look)".into(), "edit".into()), ("Settings".into(), "custom".into()), ("-".into(), String::new()), ("Windows' menu".into(), "win".into())]), // (layout Empty may have no strip left: the way back)
                         None => { let _ = self.proxy.send_event(Msg::DeskMenu); }                                    // the desktop's own menu
                         _ => {}
                     },
@@ -290,7 +291,7 @@ impl Home {
                     if !matches!(d, Did::No) { self.window.request_redraw(); }
                     return;
                 }
-                if matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.find_on { // Customize's or Tweaks' search box has the keys
+                if matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.typing() { // Settings' or Tweaks' search box has the keys
                     let text = event.text.filter(|t| !(ctrl && !self.mods.alt_key()) && !t.is_empty() && !t.chars().any(char::is_control));
                     if self.pages.find_key(text.as_deref(), &key, ctrl, shift) { self.window.request_redraw(); }
                     return;
@@ -304,6 +305,7 @@ impl Home {
                     if !matches!(d, Did::No) { self.window.request_redraw(); }
                     return;
                 }
+                if event.logical_key == Key::Escape && self.page == "custom" && self.pages.page_back() { self.window.request_redraw(); return; } // (one Settings page back)
                 if !ctrl && key.chars().count() == 1 && key != " " && !(self.has("numkeys") && key.chars().all(|c| c.is_ascii_digit())) {
                     let a = self.search.show(&key); self.run_search(a); return;
                 }
@@ -321,7 +323,7 @@ impl Home {
             WindowEvent::ReceivedImeText(t) if self.search.open => { let a = self.search.typed(t); self.run_search(a); }
             WindowEvent::ReceivedImeText(t) if self.todo_typing() => { if self.wg.typed(t) { self.window.request_redraw(); } }
             WindowEvent::ReceivedImeText(t) if self.page == "games" && self.find_on => { if matches!(self.find.on_char(t), crate::ncontrols::Did::Changed) { self.lib_cache.replace(None); self.games_scroll = 0.0; } self.window.request_redraw(); }
-            WindowEvent::ReceivedImeText(t) if matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.find_on => { if self.pages.find_key(Some(t), "", false, false) { self.window.request_redraw(); } }
+            WindowEvent::ReceivedImeText(t) if matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.typing() => { if self.pages.find_key(Some(t), "", false, false) { self.window.request_redraw(); } }
             WindowEvent::ReceivedImeText(t) if self.page == "system" && self.notes.focus => { if matches!(self.notes.field.on_char(t), crate::ncontrols::Did::Changed) { self.notes.save_at = Some(Instant::now() + Duration::from_millis(600)); } self.window.request_redraw(); }
             _ => {}
         }
@@ -420,7 +422,7 @@ impl Home {
             Hit::Tab => { let a = self.search.show(""); self.run_search(a); }
             Hit::Power => self.open_menu(Menu::Power),
             Hit::News => { self.post("/update/open".into()); self.toast = Some(("Opening the download page\u{2026}".into(), Instant::now())); self.window.request_redraw(); }
-            Hit::NewsX => { // not shown again for this version (Settings > System still says it)
+            Hit::NewsX => { // not shown again for this version (Settings > General still says it)
                 let v = self.s.get("updateNew").clone(); let body = format!("{{\"updateSkip\":{}}}", v.js());
                 self.s = self.s.clone().set("updateSkip", v); self.window.request_redraw();
                 std::thread::spawn(move || { net::send("/settings", true, &body); });

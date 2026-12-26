@@ -5,14 +5,14 @@ use super::util::*;
 use super::{look, st, Hub};
 use crate::json::J;
 
-// extras = optional features that are OFF until switched on in Settings > Extras. monitor = which screen duskscape. lives on.
+// extras = optional features that are OFF until switched on in Settings. monitor = which screen duskscape. lives on.
 // barPins / barHidden / barOrder: duskscape.'s taskbar: programs you pinned there, Windows pins you unpinned there, the order you
 // dragged them into. barOff: what is switched off on duskscape.'s taskbar (BAR_OFF below). barAuto: pages on which the taskbar
 // slides away. gameClose: programs (by process name) closed while a game fills the screen. gameProfiles: per game, by its
 // .exe name in lower case (bar: 'duskscape' | 'windows' | 'none'; winkey: 'default' | 'off' | 'on'; close; closeGlobal).
 // widgets, weatherCity, weatherUnit: Home's widgets. decor, fonts, fontAll: Edit look's added things and your own fonts.
 const DEFAULTS: &str = r##"{"accent":"#7aa2c8","bg":"#1a2028","hidden":[],"order":[],"pinned":[],"folders":[],"hiddenSections":[],"blankParts":[],
-  "clock24":false,"animations":"","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":[],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
+  "clock24":false,"animations":"","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallInk":"","wallInkCols":"silver","wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":[],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
   "barPins":[],"barHidden":[],"barOrder":[],"barOff":["clock","date"],"barAuto":["media"],"gameClose":[],
   "gameProfiles":{"valorant-win64-shipping.exe":{"name":"Valorant","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
     "valorant.exe":{"name":"Valorant (launcher)","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
@@ -83,10 +83,11 @@ pub fn load() -> J {
     settle(&mut s);
     s
 }
-// Look switches that take each other's place are never both on (Customize blocks the second one; a theme, a backup or an older file could still bring both).
+// Look switches that take each other's place are never both on (Settings blocks the second one; a theme, a backup or an older file could still bring both).
 // The one that showed stays: the music rings over the sound bars, the sound bars over the vinyl record.
 pub fn settle(s: &mut J) {
     let drop = |s: &mut J, id: &str| { let l = list_of(s.get("beta"), |b| b.str() != id); s.put("beta", l); };
+    if !s.get("wallInk").str().is_empty() && matches!(s.get("wallRings").str(), "silk" | "chrome") { s.put("wallRings", J::s("")); }
     if !s.get("wallRings").str().is_empty() && s.get("beta").has_str("visualizer") { drop(s, "visualizer"); }
     if s.get("beta").has_str("visualizer") && s.get("beta").has_str("vinyl") { drop(s, "vinyl"); }
 }
@@ -103,9 +104,13 @@ impl Hub {
 // saved, and sent back whole (what most routes that change a setting answer)
 pub fn send_settings() -> super::Resp { let mut h = st(); settle(&mut h.settings); h.save_settings(); super::json(shown(&h.settings).js()) }
 
-// Shuffle favourites (Customize > Look): the style and layout drawn are `shufflePick`, one pair for every window and monitor,
+// Shuffle favourites (Settings > Look): the style and layout drawn are `shufflePick`, one pair for every window and monitor,
 // picked from favStyles / favLayouts. Your own `style` and `layout` are never touched: the windows get them as styleOwn / layoutOwn.
 pub const STYLES: [&str; 3] = ["mix", "solid", "neon"];   // the ones on offer (an older style or layout, in a settings file, theme or backup, becomes Mix / Cover: `load`, `clean_theme`, `apply`)
+pub const FPS: (u32, u32) = (5, 360);   // the frame rates one can type
+fn fps_ok(v: &str) -> bool { v == "max" || v.parse::<u32>().is_ok_and(|n| (FPS.0..=FPS.1).contains(&n) && n.to_string() == v) }
+#[test]
+fn any_frame_rate_in_range() { for v in ["15", "75", "144", "360", "max"] { assert!(fps_ok(v), "{v}"); } for v in ["", "0", "4", "361", "030", "+60", "-5", "6.5", "fast"] { assert!(!fps_ok(v), "{v}"); } }
 pub const LAYOUTS: [&str; 5] = ["minimal", "split", "stage", "headline", "blank"];
 pub const BLANK_PARTS: [&str; 8] = ["clock", "apps", "music", "sound", "games", "widgets", "folders", "top"];
 const FAVS: [(&str, &str); 2] = [("style", "favStyles"), ("layout", "favLayouts")];
@@ -179,7 +184,7 @@ pub fn apply(h: &mut Hub, s: &J) {
     pick(set, "gamesView", &["covers", "icons"]);   // game pictures: Covers or Icons, on the Games page and for Steam games on Home
     pick(set, "coverDetail", &["soft", "medium", "sharp"]);   // how sharp the album-cover background is: one of those, or a number from 0 to 1 (the slider)
     if s.get("coverDetail").is_num() && n("coverDetail") >= 0.0 && n("coverDetail") <= 1.0 { set.put("coverDetail", J::Num(n("coverDetail"))); }
-    pick(set, "animations", &["full", "aniv2", "subtle", "off"]);   // Customize > Home > Animations (app\src\anim.rs); '' = never chosen: Full, or Off where Windows' own "Animation effects" is off
+    pick(set, "animations", &["full", "aniv2", "subtle", "off"]);   // Settings > Home > Animations (app\src\anim.rs); '' = never chosen: Full, or Off where Windows' own "Animation effects" is off
     if s.get("coverBright").is_num() && n("coverBright") >= 0.4 && n("coverBright") <= 1.6 { set.put("coverBright", J::Num(n("coverBright"))); }   // how bright it is (1 = as made)
     pick(set, "kbMode", &["off", "colour", "glow"]);   // a Wooting keyboard's lights: left alone, the album's colour, or a strip of the album background (app\src\wooting.rs)
     if s.get("kbBright").is_num() && n("kbBright") >= 10.0 && n("kbBright") <= 100.0 { set.put("kbBright", J::Num(js_round(n("kbBright")))); }   // ...and how bright, in percent
@@ -200,7 +205,7 @@ pub fn apply(h: &mut Hub, s: &J) {
     pick(set, "style", &STYLES);
     pick(set, "neonPair", &["capri", "blue", "purple", "orange", "gold", "cover"]);   // Neon's two colours (gfx::pair); "cover": the cover's own colour and its opposite
     if s.get("wallpaper").is_str() && s.get("wallpaper").str().is_empty() { set.put("wallpaper", J::s("")); }
-    // Customize > Background (app\src\nwall.rs): a video, a folder of pictures, how they move, the beat, drifting specks, the time of day, other monitors
+    // Settings > Background (app\src\nwall.rs): a video, a folder of pictures, how they move, the beat, drifting specks, the time of day, other monitors
     if s.get("wallpaper2").is_str() && s.get("wallpaper2").str().is_empty() { set.put("wallpaper2", J::s("")); }
     pick(set, "wallOther", &["", "none", "own"]);   // other monitors: the same background, the plain colour, or their own picture (wallpaper2)
     pick(set, "wallSize", &["full", "half", "quarter"]);   // the video decoded at the screen's size, half or a quarter of it (less memory and work, softer)
@@ -211,15 +216,18 @@ pub fn apply(h: &mut Hub, s: &J) {
     if s.get("wallDim").is_num() && n("wallDim") >= 0.0 && n("wallDim") <= 80.0 { set.put("wallDim", J::Num(js_round(n("wallDim")))); } // ...and how much darker it is drawn, in percent
     pick(set, "wallMotion", &["", "drift", "mouse"]);
     pick(set, "wallBeat", &["", "glow", "zoom", "both"]);
-    pick(set, "barLook", &["", "clear", "blur", "frost", "solid"]); // Customize > Background > Taskbar (nbar.rs paint_back)
+    pick(set, "barLook", &["", "clear", "blur", "frost", "solid"]); // Settings > Background > Taskbar (nbar.rs paint_back)
     pick(set, "barSearch", &["", "clear", "blur", "frost", "solid"]); // ...its look while the search is open ("": the same)
     if is_color(s.get("barTint")) || s.get("barTint").is_str() && s.get("barTint").str().is_empty() { set.put("barTint", s.get("barTint").clone()); } // ...its own colour ("": the usual near-black)
     if s.get("barSee").is_num() && n("barSee") >= 0.0 && n("barSee") <= 100.0 { set.put("barSee", J::Num(js_round(n("barSee")))); } // ...how see-through, in percent
+    // the moving ink (nink.rs) and its colours. It and silk or chrome rings are both the whole background: the one chosen last stays
+    pick(set, "wallInk", &["", "water", "bubble"]); pick(set, "wallInkCols", &["silver", "cover", "change"]);
     pick(set, "wallRings", &["", "silk", "chrome", "bars"]);   // the music rings (nrings.rs), what they are made of, bands or lines, and whether they stop when nothing plays
+    if matches!(s.get("wallRings").str(), "silk" | "chrome") && s.get("wallInk").str().is_empty() { set.put("wallInk", J::s("")); }
     pick(set, "wallRingShape", &["bands", "lines"]);
     pick(set, "wallRingIdle", &["settle", "drift"]);
     pick(set, "wallDust", &["", "dust", "snow", "bokeh", "stars"]);
-    pick(set, "wallFps", &["15", "24", "30", "60", "max"]);   // the video at most this many frames a second (max: every screen refresh)
+    if fps_ok(s.get("wallFps").str()) { set.put("wallFps", s.get("wallFps").clone()); }   // the video at most this many frames a second (max: every screen refresh)
     pick(set, "slideMins", &["1", "5", "15", "30", "60"]);   // the slideshow: minutes per picture
     // the two paths: picked in Windows' own picker; kept only if that file or folder is there (a video by its ending; duskscape.exe only ever reads them)
     let vid = |p: &str| is_video(&p.to_lowercase()) && std::path::Path::new(p).is_file();
@@ -227,7 +235,7 @@ pub fn apply(h: &mut Hub, s: &J) {
     if s.get("slideDir").is_str() && (s.get("slideDir").str().is_empty() || s.get("slideDir").str().len() <= 520 && std::path::Path::new(s.get("slideDir").str()).is_dir()) { set.put("slideDir", s.get("slideDir").clone()); }
     if s.get("wallVideo2").is_str() && (s.get("wallVideo2").str().is_empty() || s.get("wallVideo2").str().len() <= 520 && vid(s.get("wallVideo2").str())) { set.put("wallVideo2", s.get("wallVideo2").clone()); } // (the other monitors' own: checked the same)
     if s.get("slideDir2").is_str() && (s.get("slideDir2").str().is_empty() || s.get("slideDir2").str().len() <= 520 && std::path::Path::new(s.get("slideDir2").str()).is_dir()) { set.put("slideDir2", s.get("slideDir2").clone()); }
-    for k in ["extras", "beta"] { if let Some(l) = id_list(s.get(k)) { set.put(k, l); } }   // beta: Customize's look switches (app\src\npages.rs)
+    for k in ["extras", "beta"] { if let Some(l) = id_list(s.get(k)) { set.put(k, l); } }   // beta: Settings' look switches (app\src\npages.rs)
     if s.get("monitor").is_num() && n("monitor").fract() == 0.0 && n("monitor") >= 0.0 && n("monitor") < 16.0 { set.put("monitor", J::Num(n("monitor"))); }
     let fonts = set.get("fonts").clone();
     if s.get("styles").is_obj() || s.get("styles").is_arr() { set.put("styles", look::clean_styles(s.get("styles"), &fonts)); }
@@ -283,6 +291,7 @@ mod tests {
         assert_eq!(f(r#"{"wallRings":"","beta":["big","visualizer","vinyl"]}"#), r#"["big","visualizer"]"#);
         assert_eq!(f(r#"{"wallRings":"silk","beta":["visualizer","vinyl"]}"#), r#"["vinyl"]"#);
         assert_eq!(f(r#"{"wallRings":"silk","beta":["vinyl"]}"#), r#"["vinyl"]"#);
+        let g = |t: &str| { let mut s = J::parse(t); settle(&mut s); s.get("wallRings").str().to_string() }; assert_eq!((g(r#"{"wallInk":"water","wallRings":"silk"}"#).as_str(), g(r#"{"wallInk":"water","wallRings":"bars"}"#).as_str()), ("", "bars")); // (the circle stands on the ink)
     }
     #[test]
     fn only_what_is_allowed_is_saved() {

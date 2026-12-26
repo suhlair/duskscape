@@ -158,7 +158,7 @@ pub fn epic_splash(name: &str) -> Option<String> {
     None
 }
 
-// ---- Playtime (Customize > "Show playtime on games"; off = "noplaytime" in settings.beta) ----
+// ---- Playtime (Settings > "Show playtime on games"; off = "noplaytime" in settings.beta) ----
 // Steam games: Steam's own count, kept on this PC. Every other game: duskscape. counts it itself from the day the switch is
 // on, in data\playtime.json. Nothing goes online and no launcher's login is read.
 pub fn play_on(settings: &J) -> bool { !settings.get("beta").has_str("noplaytime") }

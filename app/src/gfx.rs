@@ -71,7 +71,7 @@ fn hue(c: D2D1_COLOR_F) -> (f32, f32) {
     let (mx, mn) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b)); let d = mx - mn;
     (if d < 0.001 { 0.0 } else if mx == c.r { ((c.g - c.b) / d).rem_euclid(6.0) } else if mx == c.g { (c.b - c.r) / d + 2.0 } else { (c.r - c.g) / d + 4.0 } * 60.0, if mx < 0.12 { 0.0 } else { d / mx })
 }
-// Neon colours (Customize > Look & size): Capri's green and crimson is the first
+// Neon colours (Settings > Look & size): Capri's green and crimson is the first
 pub const PAIRS: [(&str, &str, &str); 5] = [("capri", "#39FF88", "#FF1F5A"), ("blue", "#2E9BFF", "#FF4FD8"), ("purple", "#B04DFF", "#22E5FF"), ("orange", "#FF8A1F", "#1FE0C8"), ("gold", "#FFD23F", "#8A5CFF")];
 // Neon's two colours: the pair you chose; with Follow the album cover on, the pair colour nearest the cover's (either way round, so the main one is
 // the most like it; a grey cover keeps yours); "cover": the cover's own colour and the opposite side of the colour wheel from it

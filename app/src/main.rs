@@ -31,7 +31,7 @@ mod nsearch; // the search panel (nsearch.rs)
 mod nclip; // clipboard history + screenshot button for the search (nclip.rs)
 mod nsettings; // the search's Settings tab (nsettings.rs)
 mod profiles; // per-game profiles: taskbar, Windows key and what closes, by the game's program (profiles.rs)
-mod npages; // the Customize and Tweaks pages (npages.rs)
+mod npages; // the Settings and Tweaks pages (npages.rs)
 mod ndecor; // the things added in Edit look (text, shapes, lines, icons, pictures) and your own fonts (ndecor.rs)
 mod npieces; // the live pieces Edit look adds: PC stats, and what the pieces on the other monitors show (npieces.rs)
 mod neditor; // Edit look: per-part styles read by the native drawing, and the editor itself (neditor.rs; was editor.js)
@@ -45,6 +45,7 @@ mod nhome; // the main screen: every page, and what opens over them (nhome.rs)
 mod wooting; // a Wooting keyboard's lights following the album cover (wooting.rs)
 mod neon; // Style "Neon": its sharp shapes, stars and glitch (neon.rs)
 mod anim; // animations: values gliding to their target, for every window (anim.rs)
+mod nink; // the moving ink: a background of ink in water or bubbles (nink.rs, ink.hlsl)
 mod nrings; // the music rings: a silk or chrome background that moves with the sound (nrings.rs, rings.hlsl)
 mod nwall; // the background you chose: a picture, a slideshow or a video, how it moves, the beat, specks, the time of day (nwall.rs)
 
@@ -85,7 +86,7 @@ enum Msg {
     PreviewOff,
     PreviewKeep,
     AutoHide(bool),                    // the main screen's page wants the taskbar to slide away until the mouse reaches the bottom
-    HomeJob(String),                   // a backdrop's Settings asks the main screen for the setup, Customize or a scan (nhome.rs job)
+    HomeJob(String),                   // a backdrop's Settings asks the main screen for the setup, a setting or a scan (nhome.rs job)
     Show(isize),                      // picked a window in the preview: bring it forward
     Snap(isize, usize, usize),         // a snap layout picked for a window (preview, icon's menu): which window, layout (nsnap.rs), bar's monitor
     Kill(isize),                       // "End task" on a taskbar icon: stop that window's program outright
@@ -188,7 +189,7 @@ fn make_bars(target: &tao::event_loop::EventLoopWindowTarget<Msg>, screens: &[Sc
     }
     bars
 }
-// The album colour (Customize > Colours "Follow the album cover"): worked out here on every song change and told to
+// The album colour (Settings > Colours "Follow the album cover"): worked out here on every song change and told to
 // the hub, so the taskbar, the main screen and the other monitors all use the one same colour. Runs on a short thread
 // of its own; does nothing if the song's cover is the one already done.
 fn follow_cover() {
@@ -307,7 +308,7 @@ fn main() {
     if args.iter().any(|a| a == "--wooting-check") { println!("{}", wooting::check()); return; }
     // "--check-theme FILE": "ok" (exit 0) or why it is refused (exit 1); nothing starts or is saved (hub::check_theme)
     if let Some(n) = args.iter().position(|a| a == "--check-theme") { match hub::check_theme(args.get(n + 1).map_or("", |s| s.as_str())) { Ok(()) => { println!("ok"); return; } Err(why) => { println!("refused: {why}"); std::process::exit(1); } } }
-    // "--open-theme FILE" (a double-click on a .duskscapetheme, once Customize > Themes allows it): handed to the running duskscape., which shows it
+    // "--open-theme FILE" (a double-click on a .duskscapetheme, once Settings > Themes allows it): handed to the running duskscape., which shows it
     // before it is used; with none running, duskscape. is started first. This process itself starts nothing else and ends.
     if let Some(n) = args.iter().position(|a| a == "--open-theme") {
         // (a file that can't be used: said in a box of its own, as Home is behind the window it was clicked in)
@@ -376,16 +377,15 @@ fn main() {
         let tw_sample = args.iter().position(|a| a == "--tw-sample").and_then(|n| args.get(n + 1)).and_then(|f| std::fs::read_to_string(f).ok()).map(|t| json::J::parse(t.trim_start_matches('\u{feff}'))); // "--tw-sample list.json": Tweaks drawn from that file, not the hub ("--tw-more": More unfolded)
         let slow = tw_sample.is_none() && args.windows(2).any(|w| w[0] == "--page" && w[1] == "tweaks");
         if let Some(pg) = args.iter().position(|a| a == "--page").and_then(|n| args.get(n + 1)) { home.page = pg.clone(); } // "--page custom" / "--page tweaks"
-        if let Some(n) = args.iter().position(|a| a == "--custom-section").and_then(|n| args.get(n + 1)) { home.pages.set_section(n); } // "--page custom --custom-section music": Customize on that section
-        if let Some(q) = args.iter().position(|a| a == "--custom-find").and_then(|n| args.get(n + 1)) { home.pages.look_for(q); } // "--custom-find pulse": Customize with that searched for
+        if let Some(n) = args.iter().position(|a| a == "--custom-section").and_then(|n| args.get(n + 1)) { home.pages.set_section(n); } // "--page custom --custom-section music": Settings on that section
+        if let Some(q) = args.iter().position(|a| a == "--custom-find").and_then(|n| args.get(n + 1)) { home.pages.look_for(q); } // "--custom-find pulse": Settings with that searched for
         if let Some((x, y)) = args.iter().position(|a| a == "--custom-mouse").and_then(|n| args.get(n + 1)).and_then(|v| v.split_once(',')).and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) { home.pages.mouse = Some((x, y)); } // "--custom-mouse X,Y": the pointer there (a blocked setting says why)
-        if args.iter().any(|a| a == "--theme-waiting") { home.pages.demo_waiting(); } // "--theme-waiting": Customize > Themes with a theme waiting to be used, and Put my old look back
+        if args.iter().any(|a| a == "--theme-waiting") { home.pages.demo_waiting(); } // "--theme-waiting": Settings > Themes with a theme waiting to be used, and Put my old look back
         if let Some(m) = args.iter().position(|a| a == "--tw-mode").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.pages.set_mode(m); match &tw_sample { Some(j) => home.pages.demo(j, args.iter().any(|a| a == "--tw-more")), None => home.prime_tweaks() } } // Tweaks: 0 the list, 1 Startup apps, 2 Advice // ...or the System page (read once its settings are in)
-        if let Some(y) = args.iter().position(|a| a == "--tw-scroll").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.pages.scroll_to(y); } // "--tw-scroll 900": Customize or Tweaks scrolled that far
+        if let Some(y) = args.iter().position(|a| a == "--tw-scroll").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.pages.scroll_to(y); } // "--tw-scroll 900": Settings or Tweaks scrolled that far
         if let Some(b) = args.iter().position(|a| a == "--barpad").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.bottom_pad = b; } // "--barpad 48": as if the taskbar took 48px
         if let Some(q) = args.iter().position(|a| a == "--search").and_then(|n| args.get(n + 1)) { home.open_search(if q == "-" { "" } else { q }); } // "--search display": the search open, that typed
-        if let Some(t) = args.iter().position(|a| a == "--settings").and_then(|n| args.get(n + 1)) { home.open_settings(); home.search.set.open_tab(t); } // "--settings features": Settings open on that tab (home, features, taskbar, tools, system)
-        if let Some(y) = args.iter().position(|a| a == "--settings-scroll").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.search.set.scroll = y; } // "--settings-scroll 900": ...scrolled down that far
+        if let Some(t) = args.iter().position(|a| a == "--settings").and_then(|n| args.get(n + 1)) { home.page = "custom".into(); home.pages.set_section(t); if args.iter().any(|a| a == "--settings-more") { home.pages.show_more(); } } // "--settings taskbar": that page of Settings (ncustom.rs PAGES), "--settings-more": its More unfolded
         if args.iter().any(|a| a == "--setup") { home.job("setup"); } // "--setup": the first-run setup as it would open (only read from the hub: never finished)
         if let Some(k) = args.iter().position(|a| a == "--scan").and_then(|n| args.get(n + 1)) { home.scan.demo(k == "dupes"); } // "--scan big|dupes": the scan results with sample files (nothing scanned)
         if let Some(p) = args.iter().position(|a| a == "--power-sure").and_then(|n| args.get(n + 1)) { home.search.demo_sure(p); } // "--search - --power-sure restart": that power button after its first click (nothing is sent)
@@ -889,8 +889,8 @@ fn main() {
             }
             Event::UserEvent(Msg::WallFrame(slot)) => { nwall::frame_shown(slot); if shown && !home.behind && home.shows_video(slot) { home.window.request_redraw(); } for b in backdrops.iter().filter(|b| b.shows_video(slot) && !SCREEN_OFF.load(Relaxed)) { b.window.request_redraw(); } } // (a covered backdrop skips the drawing itself)
             Event::UserEvent(Msg::Front) => front!(), // (it drops back by itself when another window comes forward: main_was_front)
-            Event::UserEvent(Msg::Settings) => { front!(); home.open_settings(); } // (nsettings.rs)
-            Event::UserEvent(Msg::SettingsOn(tab)) => { front!(); home.open_settings(); home.search.set.open_tab(tab); }
+            Event::UserEvent(Msg::Settings) => { front!(); home.open_settings(""); } // (ncustom.rs)
+            Event::UserEvent(Msg::SettingsOn(tab)) => { front!(); home.open_settings(tab); }
             Event::UserEvent(Msg::Peek) if bar_on && !duskscape_hidden => { // (not while "Hide duskscape." holds its long peek: 8s would cut it short)
                 peek_until = Some(Instant::now() + Duration::from_secs(8));
                 for b in &bars { unsafe { ShowWindow(b.hwnd, SW_HIDE) }; }
@@ -1276,7 +1276,7 @@ fn main() {
                 let look = timed || tint_for != (front, front_rect); tint_for = (front, front_rect);
                 for b in bars.iter_mut() {
                     let w = screens[b.monitor].work;
-                    // a maximised window in front on this monitor: the bar can go solid (Customize > Background > Taskbar)
+                    // a maximised window in front on this monitor: the bar can go solid (Settings > Background > Taskbar)
                     let maxed = !desktop && front != 0 && unsafe { IsZoomed(front) != 0 } && { let (cx, cy) = ((front_rect.l + front_rect.r) / 2, (front_rect.t + front_rect.b) / 2); cx >= w.l && cx < w.r && cy >= w.t && cy < w.b };
                     if maxed != b.maxed { b.maxed = maxed; b.window.request_redraw(); }
                     let touching = b.has("barmatch") && !desktop && !fullscreen && front != 0 && front_rect.b >= w.b - 2 && front_rect.l <= w.l + 8 && front_rect.r >= w.r - 8;

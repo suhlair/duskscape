@@ -1,5 +1,5 @@
 // ---- duskscape.'s main screen, drawn with Direct2D: this window IS the main window (main.rs). Every page (Home, Music,
-// Games, Customize, Tweaks, System), every Style and layout, and what opens over them (search, Settings, menus, the
+// Games, Settings, Tweaks, System), every Style and layout, and what opens over them (search, menus, the
 // setup, the scans, Edit look) are drawn here; check with "duskscape.exe --snapshot-home file.png".
 // Sizes are CSS pixels, as measured from the old web page (base.css, home.css, music.css, looks.css, extras.css, now
 // gone from the folder: git history has them).
@@ -156,10 +156,10 @@ pub struct Home {
     page_at: Instant, // when the page last changed (look switch "dotnames": its dot grows into the name)
     // animations (anim.rs): the crossfade from the frame before a change; which way the last page change went (1: to a
     // later page, the new one rises; -1: it comes down); what was open and which tab showed in the last frame
-    fade: crate::anim::Fade, page_dir: f32, was_view: ([bool; 4], (usize, usize, usize)), pub from_page: Option<String>, // (from_page: the snapshot check "--from-page home": as if just come from that page)
+    fade: crate::anim::Fade, page_dir: f32, was_view: ([bool; 4], (usize, usize)), pub from_page: Option<String>, // (from_page: the snapshot check "--from-page home": as if just come from that page)
     pub wg: crate::nwidgets::Widgets, // the widgets on Home (nwidgets.rs)
     pub search: crate::nsearch::Search, // the search panel, drawn here (nsearch.rs)
-    pub pages: crate::npages::Pages, // Customize and Tweaks, drawn here (npages.rs)
+    pub pages: crate::npages::Pages, // Settings and Tweaks, drawn here (npages.rs)
     pub sheet: crate::nsheet::Sheet, // the System page's closer looks (nsheet.rs)
     pub setup: crate::nsetup::Setup, pub scan: crate::nscan::Scan, // the first-run setup and the file scans' results, cards over the page (nsetup.rs, nscan.rs)
     sys_sure: Option<(Hit, f64, Instant)>, // a System button waiting for its second click (3s): which, the program's id for End
@@ -207,11 +207,10 @@ impl Home {
     pub fn open_search(&mut self, typed: &str) { let a = self.search.show(typed); self.run_search(a); }   // (the snapshot check)
     // what Settings asks of the native Home (Action::Home), from this window's search or a backdrop's (Msg::HomeJob)
     pub fn job(&mut self, job: &str) {
-        if let Some(q) = job.strip_prefix("settings:") { self.open_settings(); self.search.set.look_for(q); return; } // (found on Customize: the Settings panel, searched for it)
-        if let Some(q) = job.strip_prefix("customize:") { self.job("customize"); self.pages.look_for(q); return; } // (...and the other way round)
+        if let Some(q) = job.strip_prefix("settings:") { self.open_settings(""); self.pages.look_for(q); return; } // (a setting found by the search)
         let mut p = job.splitn(4, ':');
         let a = match p.next() {
-            Some("customize") => { if let Some(i) = self.home.get("pages").arr().iter().position(|p| p.at(0).str() == "custom") { self.click(Hit::Page(i), -1.0, -1.0); } return; }
+            Some("themes") => { self.open_settings("themes"); return; } // (a theme file to look at)
             Some("setup") => { self.search.open = false; self.setup.show(&self.s) }
             Some("scan") => { let (k, at, label) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or("")); self.scan.run(k == "dupes", at, label) }
             _ => return,
@@ -222,8 +221,13 @@ impl Home {
     pub fn prime_sheet(&mut self) { net::ask(&self.proxy, ID, "h:mem", "/memory".into(), false, 0); net::ask(&self.proxy, ID, "h:disk", "/storage".into(), false, 0); } // (the snapshot check)
     pub fn prime_tweaks(&mut self) { let a = self.pages.prime(); self.run_search(a); } // (the snapshot check)
     pub fn menu_closed(&mut self) { self.menu = None; } // its menu shut without a pick (Esc, a click elsewhere): or Home never rested, and the sound bars redrew all of it
-    pub fn open_settings(&mut self) { let a = self.search.show_settings(); self.run_search(a); }
-    pub fn toggle_search(&mut self) { if self.search.open { self.search.open = false; let a = self.search.set.leave(); self.run_search(a); self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(true)); } else { let a = self.search.show(""); self.run_search(a); } }
+    // the Settings page, on one of its own pages (ncustom.rs PAGES; "": its list)
+    pub fn open_settings(&mut self, id: &str) {
+        self.search.open = false;
+        if let Some(i) = self.home.get("pages").arr().iter().position(|p| p.at(0).str() == "custom") { self.click(Hit::Page(i), -1.0, -1.0); }
+        self.pages.set_section(id); self.window.request_redraw();
+    }
+    pub fn toggle_search(&mut self) { if self.search.open { self.search.open = false; self.window.request_redraw(); let _ = self.proxy.send_event(Msg::Pin(true)); } else { let a = self.search.show(""); self.run_search(a); } }
     fn run_search(&mut self, acts: Vec<crate::nsearch::Action>) {
         use crate::nsearch::Action;
         for a in acts { match a {
@@ -253,7 +257,7 @@ impl Home {
             }
             Action::Home(job) => { let was = std::mem::replace(&mut self.search.open, false); self.hover = None; self.window.request_redraw(); if was { let _ = self.proxy.send_event(Msg::HomeJob(job)); } else { self.job(&job); } } // (from the panel: main.rs sees to a game it was open over)
             Action::Toast(msg) => { self.toast = Some((msg, Instant::now())); self.window.request_redraw(); }
-            Action::AppsTab => {}
+            Action::AppsTab => { let a = self.search.show(""); self.run_search(a); }
             Action::EditLook => { self.search.open = false; self.hover = None; let a = self.editor.open(); self.run_search(a); }
             Action::Dialog(kind, cur) => self.pick_dialog(kind, cur),
             Action::Menu(what, labels) => self.show_menu(Menu::Drop, labels.into_iter().enumerate().map(|(i, l)| (l, format!("{what}\n{i}"))).collect()),
@@ -275,7 +279,7 @@ impl Home {
     }
     // a song is known and it is Spotify's (or Windows does not say whose): only then is Spotify's queue what comes next
     fn spotify_song(&self) -> bool { let a = self.song.get("app").str().to_lowercase(); self.song.get("title").truthy() && (a.is_empty() || a.contains("spotify")) }
-    // how the Spotify queue shows on Home (Customize > Up next): line, left, volume or round
+    // how the Spotify queue shows on Home (Settings > Up next): line, left, volume or round
     fn queue_style(&self) -> &str { if let Some(q) = &self.force_queue { return q; } match self.s.get("queueStyle").str() { s @ ("left" | "volume" | "round") => s, _ => "line" } }
     fn beta(&self, x: &str) -> bool { self.s.get("beta").has_str(x) }
     // (flyinpages: Full 1, Subtle a quarter of the way, else 0: what fly_page is given)
@@ -380,7 +384,7 @@ impl Home {
         // picked: the frame before crossfades into this one, and what opened rises into place.
         use crate::anim;
         anim::begin(anim::HOME, (&self.page, self.search.open, self.search.tab), self.behind);
-        let view = ([self.search.open, self.editor.on, self.sheet.open.is_some(), self.scan.open || self.setup.open], (self.pages.view(), self.search.tab, self.search.set.tab));
+        let view = ([self.search.open, self.editor.on, self.sheet.open.is_some(), self.scan.open || self.setup.open], (self.pages.view(), self.search.tab));
         if view != self.was_view {
             let opened = view.0.iter().zip(&self.was_view.0).any(|(now, was)| *now && !*was);
             if opened { anim::set("home.over", 0.0); }
@@ -506,7 +510,7 @@ impl Home {
             }
         }
         if top_shown {
-        // "Version 1.1 is out" left of the power button, until its x is clicked: the rest of the strip moves along (no room: only Settings > System says it)
+        // "Version 1.1 is out" left of the power button, until its x is clicked: the rest of the strip moves along (no room: only Settings > General says it)
         let news = new_version(&self.s).filter(|_| self.s.get("updateSkip") != self.s.get("updateNew")).and_then(|v| gfx::line(&f.small, &format!("Version {v} is out"), 300.0, lu(16.8), 0.0)).filter(|l| w - pad_r - l.width - 200.0 > names_end);
         let pad_r = if let Some(l) = news {
             let pw = l.width + 12.0 + 30.0;
@@ -580,16 +584,16 @@ impl Home {
         crate::neditor::place_hits(&mut hits, &ed_spots.borrow(), |r| r);
         let (n_pg, e_pg) = (hits.len(), ed_spots.borrow().len());
         let mut placed = false;
-        // a page just come to rises (or, going back, comes down) the last 20px into place; a section of Customize, a few
+        // a page just come to rises (or, going back, comes down) the last 20px into place; a section of Settings, a few
         let pg_dy = anim::enter("home.page", 0.32, 20.0 * self.page_dir).1 + anim::enter("home.tab", 0.24, 10.0).1 * if self.search.open { 0.0 } else { 1.0 };
         let page_in = |on: bool| shift(0.0, if on { pg_dy } else { 0.0 }); // (off while a page sets its clip: that stays where the page ends up)
 
         let fr = Frame { rt, f, lk, acc, w, h, k, hv, hover_bg, edge, pg_dy, styles: &styles, ed_spots: &ed_spots };
-        if !matches!(self.page.as_str(), "custom" | "tweaks") { self.pages.left(); }
+        if !matches!(self.page.as_str(), "custom" | "tweaks") { let a = self.pages.left(); search_acts.extend(a); }
         if self.page == "games" {
             self.draw_games(&fr, &mut hits);
         } else if matches!(self.page.as_str(), "custom" | "tweaks") {
-            // ---- Customize and Tweaks, drawn natively (npages.rs): they scroll under the strip, above the music bar ----
+            // ---- Settings and Tweaks, drawn natively (npages.rs): they scroll under the strip, above the music bar ----
             let (view_t, view_b) = (68.0, h - self.bottom_pad - if self.dock_shown() { 64.0 + 14.0 } else { 0.0 });
             let lk = self.look();
             let page = self.page.clone();
@@ -645,9 +649,8 @@ impl Home {
         // the search panel (nsearch.rs), over the page
         if self.search.open {
             self.search.caret_on = self.search.blink();
-            let lk = self.look();
             shift(over_dx, 0.0);
-            let a = self.search.draw(rt, w, h, self.bottom_pad, hex(self.s.get("bg").str(), 1.0), acc, &self.s, (hex(lk.pill_bg, 1.0), hex(lk.pill_edge, 1.0)));
+            let a = self.search.draw(rt, w, h, self.bottom_pad, hex(self.s.get("bg").str(), 1.0), acc, &self.s);
             shift(0.0, 0.0);
             hits.clear();
             search_acts.extend(a);
@@ -826,7 +829,7 @@ impl Home {
         if moving { crate::prof("home: time between frames while moving", self.drawn_at); } // (data\prof.on: a long gap is a visible stutter)
         VIZ.with(|v| v.borrow_mut().clear()); PEND.with(|p| p.borrow_mut().clear()); CLIP.with(|c| c.set(None)); // (a frame without the bars on screen leaves none to put back: paint_bars waits for the next full one)
         if !self.draw_all(&rt, k) { self.rt = None; self.fade.reset(); self.window.request_redraw(); crate::bar_log("main screen: graphics surface lost, made again"); } // the graphics card was reset: a new surface next time
-        crate::prof(if !moving { "home: one frame at rest" } else { match self.page.as_str() { "home" => "home: moving, Home", "media" => "home: moving, Music", "games" => "home: moving, Games", "system" => "home: moving, System", _ => "home: moving, Customize/Tweaks" } }, t0); // (which page's frames are slow)
+        crate::prof(if !moving { "home: one frame at rest" } else { match self.page.as_str() { "home" => "home: moving, Home", "media" => "home: moving, Music", "games" => "home: moving, Games", "system" => "home: moving, System", _ => "home: moving, Settings/Tweaks" } }, t0); // (which page's frames are slow)
         { let (took, f) = (t0.elapsed(), crate::anim::frame()); if took > Duration::from_millis(40) && crate::anim::active(crate::anim::HOME) { crate::anim::hold(crate::anim::HOME, took - f); } } // (a really slow frame, a page laying out or a cover read: the animation waits, not skips. Not "two refreshes": at 270 Hz that is 7ms, and every slightly heavy frame stretched the animation out, slow and hitchy)
         self.drawn_at = Instant::now();
     }
@@ -859,7 +862,7 @@ impl Home {
         let a = self.scan.tick(); self.run_search(a);
         if self.sys_sure.as_ref().is_some_and(|s| s.2.elapsed().as_secs_f32() > 3.0) { self.sys_sure = None; self.window.request_redraw(); } // (not clicked again in time)
         if self.search.tick() { self.window.request_redraw(); } // (...nor the search's power button)
-        if self.pages.tick() { self.window.request_redraw(); } // (...nor a button on Customize or Tweaks)
+        if self.pages.tick() { self.window.request_redraw(); } // (...nor a button on Settings or Tweaks)
         if let Some(a) = self.editor.nudge_due(&self.s) { self.run_search(vec![a]); }
         // The Up next line with a Spotify song known and nothing to show: ask again, less and less often (3s, 6s, 12s .. a
         // minute). duskscape. starts before Spotify, Spotify needs a while before its window can be read, its Queue panel may
@@ -875,7 +878,7 @@ impl Home {
             else { self.notes.save_at = Some(now + Duration::from_millis(600)); } // (never over notes that were not read yet: once they are)
         }
         if !self.behind && self.page == "games" && self.find_on && self.find.blink() != self.caret_on { self.caret_on = !self.caret_on; self.window.request_redraw(); } // (the Games search's caret blinks; not while covered, nor the ones below: each blink drew all of Home under a game, and kept a video background running)
-        if !self.behind && matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.find_on && self.pages.find.blink() != self.caret_on { self.caret_on = !self.caret_on; self.window.request_redraw(); } // (...and Customize's and Tweaks')
+        if !self.behind && matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.typing() && self.pages.blink() != self.caret_on { self.caret_on = !self.caret_on; self.window.request_redraw(); } // (...and Settings' and Tweaks')
         if !self.behind && self.page == "system" && self.notes.focus && self.notes.field.blink() != self.caret_on { self.caret_on = !self.caret_on; self.window.request_redraw(); } // (its caret blinks)
         self.hd.to = self.hd.to.min(self.hd.max);
         if self.page_at.elapsed() < Duration::from_millis(220) && self.beta("dotnames") { self.window.request_redraw(); } // (the page's dot growing into its name)
@@ -911,7 +914,7 @@ impl Home {
     // look switch "vinyl": the record turns slowly (once in 15s: 6s was "way too fast", 30s "a lil too slow") while a song plays where a big cover is shown, and stands still when paused.
     // Its angle moves on by the time since the frame before (at most 0.1s): taken from the song's position it jumped each time Windows sent a new one
     // another song's crossfade. Not over the music rings: the frame before has the old rings in it, standing still over the moving ones
-    fn song_fade(&mut self, secs: f32) { if !crate::nrings::on(&self.s, false) { self.fade.ask(secs); } }
+    fn song_fade(&mut self, secs: f32) { if !crate::nrings::flows(&self.s, false) { self.fade.ask(secs); } }
     // the sound bars show: switched on, and no music rings (those take their place, coming from where the bars were: never two visualizers at once)
     fn dots(&self) -> bool { self.beta("visualizer") && !crate::nrings::on(&self.s, false) }
     // the big cover left out while the music rings are on (look switch "nocover"): only the rings come from its place

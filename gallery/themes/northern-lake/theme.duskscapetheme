@@ -4,7 +4,7 @@
  "author": "suhlair",
  "style": "mix",
  "tileSize": "m",
- "nav": "",
+ "nav": "dots",
  "clock24": false,
  "hiddenSections": [],
  "looks": [],
@@ -15,11 +15,9 @@
  "wallDim": 0,
  "styles": {
   "bigclock": {
-   "font": "Segoe UI Variable Display",
    "color": "#e2fbf0"
   },
   "bigdate": {
-   "font": "Segoe UI Variable Display",
    "color": "#e2fbf0"
   }
  },

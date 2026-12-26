@@ -12,7 +12,7 @@ fn text_of(body: &[u8]) -> String { String::from_utf8_lossy(body).into_owned() }
 // the theme file being looked at before it is used (its text, its screenshot, what /theme/check said of it): /theme/check, /theme/use
 static PENDING: std::sync::Mutex<Option<(Vec<u8>, Vec<u8>, String)>> = std::sync::Mutex::new(None);
 fn pages(settings: &J) -> J {
-    J::Arr([["home", "Home"], ["media", "Music"], ["games", "Games"], ["custom", "Customize"], ["tweaks", "Tweaks"], ["system", "System"]].iter().filter(|p| p[0] != "tweaks" || settings.get("extras").has_str("tweaks")).map(|p| settings::strs(p)).collect())
+    J::Arr([["home", "Home"], ["media", "Music"], ["games", "Games"], ["custom", "Settings"], ["tweaks", "Tweaks"], ["system", "System"]].iter().filter(|p| p[0] != "tweaks" || settings.get("extras").has_str("tweaks")).map(|p| settings::strs(p)).collect())
 }
 // "<a>/<b>/..." after `start`, when the address begins with it
 fn after<'a>(url: &'a str, start: &str) -> Option<Vec<&'a str>> { url.strip_prefix(start).map(|r| r.split('/').collect()) }
@@ -242,7 +242,7 @@ pub fn handle(req: &Req) -> Resp {
         return settings::send_settings();
     }
     if get && path == "/wallpaper" { let t = st().settings.get("wallpaper").str().to_string(); return if t.is_empty() { none() } else { file(&data("wallpaper.img"), &t) }; }
-    if post && url == "/wallpaper2" {                          // other monitors' own picture (Customize > Background > Other monitors: their own picture)
+    if post && url == "/wallpaper2" {                          // other monitors' own picture (Settings > Background > Other monitors: their own picture)
         let Some(sig) = look::picture_sig(&req.ctype) else { return send(415, "text/plain", "not a picture") };
         let buf = body!(30 << 20);
         if !buf.starts_with(sig) { return send(415, "text/plain", "not a picture"); }
@@ -537,7 +537,7 @@ pub fn handle(req: &Req) -> Resp {
     if post && url == "/theme/export" {                       // the file's text; duskscape.exe saves it where the person chose
         let s = &settings::shown(&st().settings);   // (a copy, so the wallpaper is read without holding the hub; with Shuffle favourites the look on screen, as in the file's picture)
         let mut t = obj(vec![("duskscapeTheme", J::Num(1.0)), ("name", J::s("My duskscape. look"))]);
-        for k in ["accent", "bg"].into_iter().chain(look::THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint"]) { if *s.get(k) != J::Null { t.put(k, s.get(k).clone()); } }
+        for k in ["accent", "bg"].into_iter().chain(look::THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint"]) { if *s.get(k) != J::Null && !(k == "wallFps" && !look::THEME_PICK.iter().any(|p| p.0 == k && p.1.contains(&s.get(k).str()))) { t.put(k, s.get(k).clone()); } } // (a frame rate of your own stays out of the file: another copy may not take it)
         if s.get("barSee").num() != 100.0 { t.put("barSee", s.get("barSee").clone()); }   // (only when moved: an older duskscape. refuses a file with it)
         t.put("hiddenSections", settings::list_of(s.get("hiddenSections"), |x| look::THEME_SECTIONS.contains(&x.str()))); t.put("looks", settings::list_of(s.get("beta"), |b| look::THEME_LOOKS.contains(&b.str())));
         if s.get("layout").str() == "blank" { t.put("blankParts", settings::list_of(s.get("blankParts"), |x| settings::BLANK_PARTS.contains(&x.str()))); }   // (layout Empty: the parts added back. Only then: an older duskscape. refuses a file with it)
@@ -565,7 +565,7 @@ pub fn handle(req: &Req) -> Resp {
         match wall {
             Some(w) if w.len() <= look::THEME_WALL_MAX => t.put("wallpaper", obj(vec![("type", s.get("wallpaper").clone()), ("data", J::Str(b64(&w)))])),
             None if !big => if !s.get("wallpaper").truthy() && s.get("slideDir").str().is_empty() && (v.is_empty() || t.has("video")) { t.put("wallpaper", J::s("")); }   // (no picture is part of the look: said, or whoever loads it would keep their own under it. Not when yours was only left out)
-            _ => t.put("wallpaperNote", J::s("The wallpaper was left out: it is over 8 MB. Choose it again in Customize after loading this theme.")),
+            _ => t.put("wallpaperNote", J::s("The wallpaper was left out: it is over 8 MB. Choose it again in Settings after loading this theme.")),
         }
         if left && !t.has("wallpaperNote") { t.put("wallpaperNote", J::s("Some pictures, the video or the slideshow were left out: a slideshow never goes in, the rest was too big (a video 30 MB at most, a picture 8 MB, 20 pictures), or not an MP4 or GIF.")); }
         return json(t.pretty(2));
@@ -596,7 +596,7 @@ pub fn handle(req: &Req) -> Resp {
         if url == "/theme/open" { tell("theme"); }
         return json(what.js());
     }
-    // Customize > Themes > "Open theme files with duskscape.": a double-click on a .duskscapetheme starts "duskscape.exe --open-theme FILE".
+    // Settings > Themes > "Open theme files with duskscape.": a double-click on a .duskscapetheme starts "duskscape.exe --open-theme FILE".
     // Written for this Windows user only (HKCU\Software\Classes, no admin), and taken out again when switched off.
     if path == "/theme/assoc" || url == "/theme/assoc/on" || url == "/theme/assoc/off" {
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -676,6 +676,7 @@ pub fn handle(req: &Req) -> Resp {
             let mut h = st();
             // a theme that brings its own background (a picture, or none): your video, slideshow and layers would play over it, so they go ("Put my old look back" has them)
             if video.is_some() || !matches!(wall, look::Wall::Keep) { h.settings.put("slideDir", J::s("")); h.settings.put("wallLayers", J::Arr(vec![])); if video.is_none() { h.settings.put("wallVideo", J::s("")); } }
+            if !set.has("wallInk") && (video.is_some() || !matches!(wall, look::Wall::Keep) || matches!(set.get("wallRings").str(), "silk" | "chrome")) { h.settings.put("wallInk", J::s("")); } // (your moving ink too)
             if let Some(v) = video { h.settings.put("wallVideo", J::Str(v)); }
             for (k, v) in set.obj() {
                 match k.as_str() {

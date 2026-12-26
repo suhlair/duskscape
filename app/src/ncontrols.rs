@@ -242,17 +242,6 @@ pub fn field_box(rt: &ID2D1RenderTarget, r: D2D_RECT_F, acc: D2D1_COLOR_F, lit: 
     } else { gfx::fill(rt, r, 14.0, hex("#ffffff0b", 1.0)); gfx::border(rt, r, 14.0, hex("#ffffff14", 1.0)); }
 }
 
-// a few words about the thing at `r`, in a small box under it (over it where there is no room below), kept inside `view`
-pub fn tip(rt: &ID2D1RenderTarget, r: D2D_RECT_F, view: D2D_RECT_F, words: &str, f: &Font) {
-    let Some((l, n)) = gfx::lines(f, words, (view.right - view.left - 40.0).clamp(80.0, 380.0), lu(18.2), 0.0, 6) else { return };
-    let (w, h) = (l.width.ceil() + 24.0, n as f32 * lu(18.2) + 16.0);
-    let x = r.left.min(view.right - w - 8.0).max(view.left + 4.0);
-    let y = if r.bottom + 4.0 + h <= view.bottom { r.bottom + 4.0 } else { (r.top - 4.0 - h).max(view.top) };
-    let b = rect(x, y, w, h);
-    gfx::fill(rt, b, 10.0, hex("#26262d", 1.0)); gfx::border(rt, b, 10.0, hex("#ffffff33", 1.0));
-    gfx::text(rt, &l, x + 12.0, y + 8.0, gfx::c_text());
-}
-
 // ---- the drop-down (<select>): the box shows the chosen line; a click opens duskscape.'s menu (npop.rs) at the mouse ----
 pub struct DropDown { pub items: Vec<(String, String)>, pub chosen: usize }   // (value, label)
 impl DropDown {

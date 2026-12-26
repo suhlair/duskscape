@@ -7,7 +7,7 @@
   "style": "mix",
   "layout": "split",
   "tileSize": "m",
-  "nav": "",
+  "nav": "dots",
   "queueStyle": "line",
   "clock24": true,
   "coverDetail": "medium",
@@ -16,11 +16,11 @@
   "hiddenSections": [],
   "looks": [],
   "styles": {
-    "bigclock": { "font": "Bahnschrift", "bold": true, "color": "#cfe3ff" },
-    "bigdate": { "font": "Bahnschrift", "color": "#7fa6d9" },
+    "bigclock": { "bold": true, "color": "#cfe3ff" },
+    "bigdate": { "color": "#7fa6d9" },
     "hero": { "radius": 24, "bg": "#0d1626", "border": "#1e3a66", "borderW": 1 },
     "apptile": { "radius": 18 },
     "dock": { "radius": 20, "opacity": 92 },
-    "heading": { "font": "Segoe UI Variable Display", "size": 15 }
+    "heading": { "size": 15 }
   }
 }

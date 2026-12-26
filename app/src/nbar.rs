@@ -71,8 +71,8 @@ pub struct Bar {
     drag: Option<(usize, f32, Option<usize>)>, // a pinned icon held down: which pin, where the press was, the slot it is over once it really moves
     logo_cache: Option<((u64, u32), Option<gfx::Line>)>, logo_font: (String, i32, f32), icon_scale_made: f32, // the logo font in use; the icon size the icon pictures were made at
     next_pins: Instant, next_look: Instant, next_song: Instant,
-    pub searching: bool, // the search is open on this monitor (main.rs): Customize > Background > Taskbar "While search is open"
-    pub maxed: bool, // a maximised window is in front on this monitor (main.rs): Customize > Background > Taskbar "Solid when a window is maximised"
+    pub searching: bool, // the search is open on this monitor (main.rs): Settings > Background > Taskbar "While search is open"
+    pub maxed: bool, // a maximised window is in front on this monitor (main.rs): Settings > Background > Taskbar "Solid when a window is maximised"
     pub tint: Option<D2D1_COLOR_F>, // Extras > "Taskbar matches the window above": that window's colour (main.rs), else None
     pin_launch: std::sync::Mutex<Option<(usize, Instant)>>, // the last pinned app started from here: a second start within 6s is ignored
     clock_seen: (String, bool), // the time and the notifications dot as last drawn (tick draws again when either changes)
@@ -756,7 +756,7 @@ impl Bar {
         let glow = self.ambient() && !gfx::solid(&self.s); // (Solid: the flat colour alone, as Home)
         let own = crate::main_monitor(&self.s) != self.monitor && self.s.get("wallOther").str() == "own"; // (a bar on another monitor with its own background: that one's video or slideshow)
         let moving_bg = crate::nrings::ground(&self.s, crate::main_monitor(&self.s) != self.monitor) || if own { !self.s.get("wallVideo2").str().is_empty() || !self.s.get("slideDir2").str().is_empty() } else { !self.s.get("wallVideo").str().is_empty() || !self.s.get("slideDir").str().is_empty() }; // (a video or slideshow behind: the bar stays plain, or it draws the old picture or glow as a seam under itself)
-        // Customize > Background > Taskbar: As now (""), Clear, Blurred, Frosted, Solid; Solid too while a window is maximised, if asked
+        // Settings > Background > Taskbar: As now (""), Clear, Blurred, Frosted, Solid; Solid too while a window is maximised, if asked
         // With the music rings, As now is no bar at all: only its icons, on the rings carried on from above
         // Normal over a picture, layers or stars: that background carried on from above, with nothing over it
         let sees = crate::nwall::bar_sees(&self.s, self.other());

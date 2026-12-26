@@ -1,4 +1,4 @@
-// ---- Per-game profiles (Settings > Features > Game profiles; the hub's settings.gameProfiles) ----
+// ---- Per-game profiles (Settings > Games > Game profiles; the hub's settings.gameProfiles) ----
 // By the game's program name ("valorant.exe", lower case): whose taskbar shows while it runs, whether the Windows-key
 // listener is taken away the whole time it runs, and what Game mode closes for it. The tick in main.rs asks here.
 use crate::json::J;

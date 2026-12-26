@@ -67,10 +67,10 @@ impl Home {
         match what {
             "settings" => {
                 let s = j(); if s == J::Null { if saved { self.load_look(); } return; } // (a save the hub did not answer: the screen goes back to what it really holds)
-                // (a change made elsewhere crossfades in; one made on Customize or in Settings shows in its own control,
+                // (a change made elsewhere crossfades in; one made in Settings shows in its own control,
                 // which glides, so only a change of the whole look fades there)
                 let whole = |j: &J| ["style", "layout", "nav", "tileSize", "accent", "liveAccent", "bg", "wallpaperV"].map(|k| j.get(k).js()).concat() + &j.get("beta").has_str("big").to_string();
-                let ringed = crate::nrings::on(&s, false); // (the music rings: a new cover's colour is no crossfade, see song_fade)
+                let ringed = crate::nrings::flows(&s, false); // (the music rings: a new cover's colour is no crossfade, see song_fade)
                 let look = |s: &J| { let s = s.clone().set("liveView", J::Null); if ringed { s.set("liveAccent", J::Null) } else { s } }; // (liveView is this window's own page and music bar coming back: not a change to fade in, it restarted the page switch's fade)
                 if look(&s) != look(&self.s) && (!(self.search.open || self.page == "custom") || whole(&s) != whole(&self.s)) { self.fade.ask(0.3); }
                 let s = if self.editor.unsaved() { s.set("styles", self.s.get("styles").clone()).set("decor", self.s.get("decor").clone()) } else { s }; // (words being typed, a drag: an answer from before them must not take them away)
@@ -88,7 +88,7 @@ impl Home {
                 }
                 if let Some(b) = std::env::args().skip_while(|a| a != "--extra").nth(1) { let mut l = self.s.get("extras").arr().to_vec(); l.push(J::Str(b)); self.s = self.s.clone().set("extras", J::Arr(l)); } // (...or an extra: "--extra notes")
                 gfx::CONTRAST.store(self.beta("contrast"), std::sync::atomic::Ordering::Relaxed); gfx::look_flags(&self.s); self.fade.glitch = gfx::neon(); // (Style "Neon": sharp shapes, and a glitch where the others crossfade)
-                crate::anim::set_mode(self.s.get("animations").str()); // (Customize > Home > Animations)
+                crate::anim::set_mode(self.s.get("animations").str()); // (Settings > Home > Animations)
                 if self.editor.font_all(&self.s) { self.fonts = None; let _ = self.proxy.send_event(Msg::Repaint); } // (Edit look: one font for everything)
                 // style or tile size changed: remake fonts, icons and glows; only the colour changed (a new song's album
                 // colour): just the glows in that colour (remaking every icon on each song was a hitch)
@@ -134,14 +134,15 @@ impl Home {
             }
             w if w.starts_with("killed:") => { self.toast = Some((format!("{} {}", if body.is_empty() { "Couldn't close" } else { "Closed" }, &w[7..]), Instant::now())); net::ask(&self.proxy, ID, "procs", "/procs".into(), false, 800); self.window.request_redraw(); }
             "p:toast" => { self.toast = Some((String::from_utf8_lossy(&body).into(), Instant::now())); self.window.request_redraw(); }
-            "themeopen" => { self.ask("p:waiting", "/theme/pending".into()); } // (a theme file double-clicked: the hub holds it; Customize > Themes shows it)
+            "themeopen" => { self.ask("p:waiting", "/theme/pending".into()); } // (a theme file double-clicked: the hub holds it; Settings > Themes shows it)
             w if w.starts_with("ed:") => { let a = self.editor.on_net(&w[3..], body, &mut self.s); self.run_search(a); }
-            w if w.starts_with("p:ready:") => { // a ready-made look's picture: unpacked on a helper thread (14 of them here, 10ms each, froze Customize just as it slid in), then "readypx:" shows it
+            w if w.starts_with("p:ready:") => { // a ready-made look's picture: unpacked on a helper thread (14 of them here, 10ms each, froze Settings just as it slid in), then "readypx:" shows it
                 let (proxy, what) = (self.proxy.clone(), format!("readypx:{}", &w[8..]));
                 std::thread::spawn(move || { if let Some(p) = gfx::decode(&body, Some(crate::npages::READY_PX), None) { let _ = proxy.send_event(Msg::Net(ID, what, p.px)); } });
             }
             w if w.starts_with("readypx:") => { self.pages.ready_px(&w[8..], body); self.window.request_redraw(); }
             w if w.starts_with("p:") => { let a = self.pages.on_net(&w[2..], body); self.run_search(a); }
+            w if w.starts_with("s:set:") => { let a = self.pages.set.on_net(&w[6..], body); self.run_search(a); }
             w if w.starts_with("s:") => {
                 if w == "s:pinned" { self.load_look(); } // (+ Add: the settings changed)
                 let a = self.search.on_net(w, body); self.run_search(a);
@@ -347,7 +348,7 @@ impl Home {
         let tools = ["blender", "3dmark", "wallpaper engine", "steamvr", "soundpad", "obs studio", "aseprite", "krita"];
         let tool = |n: &str| { let n = n.to_lowercase(); tools.iter().any(|t| n.starts_with(t) && !n[t.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')) };
         let home_games = self.home.get("games").arr();
-        let play = !self.beta("noplaytime"); // Customize > Show playtime on games
+        let play = !self.beta("noplaytime"); // Settings > Show playtime on games
         let mut out = vec![];
         for g in self.lib.get("steam").arr() {
             let (appid, name) = (g.get("appid").str(), g.get("name").str());

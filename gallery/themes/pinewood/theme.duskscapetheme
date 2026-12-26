@@ -4,7 +4,7 @@
  "author": "suhlair",
  "style": "mix",
  "tileSize": "m",
- "nav": "",
+ "nav": "dots",
  "clock24": false,
  "hiddenSections": [],
  "looks": [],
@@ -15,11 +15,9 @@
  "wallDim": 20,
  "styles": {
   "bigclock": {
-   "font": "Constantia",
    "color": "#e6f2e6"
   },
   "bigdate": {
-   "font": "Constantia",
    "color": "#e6f2e6"
   }
  },

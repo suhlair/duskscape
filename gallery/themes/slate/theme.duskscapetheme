@@ -4,7 +4,7 @@
  "author": "suhlair",
  "style": "solid",
  "tileSize": "m",
- "nav": "",
+ "nav": "dots",
  "clock24": false,
  "hiddenSections": [],
  "looks": [],
@@ -15,11 +15,9 @@
  "wallDim": 0,
  "styles": {
   "bigclock": {
-   "font": "Bahnschrift",
    "color": "#dfe8f2"
   },
   "bigdate": {
-   "font": "Bahnschrift",
    "color": "#dfe8f2"
   },
   "cover": {

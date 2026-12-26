@@ -1,4 +1,4 @@
-// ---- duskscape.'s background (Customize > Background), for the main screen and the other monitors' backdrops (nbg.rs) ----
+// ---- duskscape.'s background (Settings > Background), for the main screen and the other monitors' backdrops (nbg.rs) ----
 // One picture, a folder of them in turn (the slideshow), or a looping video; how it moves (slow drift, or a tilt after the
 // mouse), a soft pulse to the music, drifting specks over it, and a tint by the time of day. Everything here is off until chosen.
 // Light by design: the video is decoded by the graphics card (Media Foundation, the same as Windows' own player) straight
@@ -131,7 +131,7 @@ fn play(slot: usize) {
               if let (Some((Src::Mf(rd), _)), true) = (&cur, at.1 > 0) { let _ = unsafe { rd.r.SetCurrentPosition(&GUID::zeroed(), &position(at.1)) }; } }
             if cur.is_none() { fail(slot, &want.0); continue; } // (not a video Windows can play: not tried again until another file is chosen)
         }
-        let speed = SPEED.load(Relaxed).clamp(25, 400) as u64; // (percent: Customize > Background > Speed)
+        let speed = SPEED.load(Relaxed).clamp(25, 400) as u64; // (percent: Settings > Background > Speed)
         if speed != spoke { spoke = speed; ts0 = -1; } // (a new speed: the clock starts again from this frame)
         if let Some((Src::Gif(g), _)) = cur.as_mut() { // a GIF: each frame shown for its own time (Media Foundation can't read GIFs; WIC can)
             if sl.single.load(Relaxed) { std::thread::sleep(Duration::from_millis(250)); continue; } // (a still GIF was redrawn 10 times a second, all day)
@@ -347,7 +347,8 @@ impl Cut { pub fn of(px: &[u8], pitch: usize, w: u32, h: u32, from: f32) -> Cut 
     for y in y0 as usize..h as usize { out.extend_from_slice(&px[y * pitch..y * pitch + row]); }
     Cut { w, of: h, y0, px: out, solid: true, rings: None }
 }
-pub fn rings(c: crate::nrings::Consts, w: u32, h: u32, from: f32) -> Cut { Cut { w, of: h, y0: ((h as f32 * from) as u32).min(h.saturating_sub(1)), px: vec![], solid: true, rings: Some(c) } } }
+// (from an even row: the graphics card compares neighbouring pixels in twos, and the taskbar must pair the same ones)
+pub fn rings(c: crate::nrings::Consts, w: u32, h: u32, from: f32) -> Cut { Cut { w, of: h, y0: ((h as f32 * from) as u32).min(h.saturating_sub(1)) & !1, px: vec![], solid: true, rings: Some(c) } } }
 // what one screen shows now: its height, the pictures (each: its rows, where the whole of it lies, its scale and shift), black under them, the beat
 struct Shown { n: u64, h: f32, black: bool, sky: bool, beat: f32, parts: Vec<(Rc<Cut>, D2D_RECT_F, (f32, f32, f32))> }
 thread_local! { static SHOWN: RefCell<HashMap<usize, Shown>> = RefCell::new(HashMap::new()); } // (by monitor; every window draws on the one thread)
@@ -416,12 +417,13 @@ pub struct Wall {
     tilt: (f32, f32), beat: f32, drawn: Option<Instant>, hour: u16,
     fit: String, // the wallFit the picture was made for (Fill: cropped to the screen; the others: whole)
     pub rings: crate::nrings::Rings, // the music rings (wallRings), instead of the picture or video; or the circle of bars on top of it
+    ink: crate::nink::Ink, // the moving ink (wallInk), instead of the picture or video too
     circle: Option<ID2D1Bitmap>, stars: Option<ID2D1Bitmap>, // this frame's circle of bars, drawn last (`front`); the little stars (Particles > Stars)
     bar: bool, pic_low: Option<Rc<Cut>>, vid_low: Option<Rc<Cut>>, // the taskbar carries this background on: the lowest rows of the picture and of the video's frame
     layers: Vec<(String, Vec<u8>, Option<ID2D1Bitmap>, Option<Rc<Cut>>)>, layers_key: String, // parallax layers (wallLayers, files in data\decor): each its name, bytes, and as drawn (made at the screen's size)
 }
 fn on(s: &J, k: &str) -> bool { !s.get(k).str().is_empty() }
-// Customize > Background > On battery: Pause, and the PC runs on its battery now
+// Settings > Background > On battery: Pause, and the PC runs on its battery now
 fn still(s: &J) -> bool { s.get("wallBattery").str() == "pause" && battery().1 }
 // the video this screen plays and its slot (other: a monitor that is not duskscape.'s own: the same video, its own, or none)
 // (the slideshow's folder can hold videos too: the one whose turn it is, SLIDE_VID)
@@ -434,7 +436,7 @@ fn video(s: &J, other: bool) -> Option<(String, usize)> {
     let p = if p.is_empty() && on(s, if own { "slideDir2" } else { "slideDir" }) { SLIDE_VID.lock().unwrap()[own as usize].clone() } else { p };
     (!p.is_empty() && *SLOTS[own as usize].bad.lock().unwrap() != p).then_some((p, own as usize)) // (one that would not play: as if none were chosen)
 }
-fn period(s: &J) -> Duration { match s.get("wallFps").str() { "max" => crate::anim::frame(), f => Duration::from_millis(1000 / f.parse::<u64>().unwrap_or(30).max(1)) } }
+fn period(s: &J) -> Duration { match s.get("wallFps").str() { "max" => crate::anim::frame(), f => Duration::from_micros(1_000_000 / f.parse::<u64>().unwrap_or(30).max(1)) } }
 fn fps(s: &J) -> u32 { s.get("wallFps").str().parse().unwrap_or(0) }
 fn gif(s: &J, other: bool) -> bool { video(s, other).is_some_and(|v| is_gif(&v.0)) }
 impl Wall {
@@ -456,7 +458,7 @@ impl Wall {
     // something moves on this screen now. Drift, Mouse and the beat's Zoom need a background to move; the specks and the beat's glow don't
     fn moves(&self, s: &J, other: bool, beat: bool, mouse: bool) -> bool {
         let some = || crate::nrings::ground(s, other) || video(s, other).is_some() || Self::wanted(s, other).is_some() || !self.layers.is_empty();
-        drifts(s) || beat && s.get("wallBeat").str() != "zoom" || (beat || match s.get("wallMotion").str() { "drift" => true, "mouse" => mouse, _ => false }) && some()
+        drifts(s) || crate::nink::on(s, other) || beat && s.get("wallBeat").str() != "zoom" || (beat || match s.get("wallMotion").str() { "drift" => true, "mouse" => mouse, _ => false }) && some()
     }
     // every tick: ask for a new picture or slide when it changes; true = draw again now (something moves, or the hour changed)
     pub fn tick(&mut self, s: &J, other: bool, proxy: &EventLoopProxy<Msg>, id: usize, hwnd: isize) -> bool {
@@ -464,7 +466,7 @@ impl Wall {
         let mut redraw = false;
         match Self::wanted(s, other) {
             Some((k, path)) if k != self.key => { self.key = k.clone(); net::ask(proxy, id, &k, path, false, 0); }
-            None if !self.key.is_empty() => { *self = Wall { vid: self.vid.take(), rings: std::mem::take(&mut self.rings), ..Default::default() }; redraw = true; }
+            None if !self.key.is_empty() => { *self = Wall { vid: self.vid.take(), rings: std::mem::take(&mut self.rings), ink: std::mem::take(&mut self.ink), ..Default::default() }; redraw = true; }
             _ => {}
         }
         // the parallax layers (not on another monitor with its own background or none): asked when the list changes
@@ -497,7 +499,7 @@ impl Wall {
         }
         self.bytes = body; self.pic = None; true
     }
-    pub fn forget(&mut self) { self.rings.forget(); self.circle = None; self.stars = None; self.pic = None; self.vid = None; for l in &mut self.layers { l.2 = None; } } // (a new drawing surface: bitmaps are made again)
+    pub fn forget(&mut self) { self.rings.forget(); self.ink.forget(); self.circle = None; self.stars = None; self.pic = None; self.vid = None; for l in &mut self.layers { l.2 = None; } } // (a new drawing surface: bitmaps are made again)
     // Under everything: the picture or video, moved as chosen, darkened a little so what is on it stays readable.
     // True when something was drawn (the album's glow is then left out: the background you chose is the background).
     // h: the window's height, or the whole monitor's when the taskbar carries it on (`bar_sees`): then its lowest rows are kept for the bar on `monitor`
@@ -532,12 +534,14 @@ impl Wall {
         let rings = if crate::nrings::on(s, other) { if playing { BEAT_AT.store(ms(), Relaxed); } self.rings.frame(rt, s, px, if held { 0.0 } else { dt }, playing, bar && !crate::nrings::circle(s)) } else { self.rings = Default::default(); None }; // (off: its memory on the graphics card let go)
         let ringing = rings.is_some() && !held && self.rings.moving(s, playing);
         let rings = if crate::nrings::circle(s) { self.circle = rings; None } else { self.circle = None; rings };
+        let ink = crate::nink::on(s, other); if !ink { self.ink = Default::default(); }
+        let rings = if ink { self.ink.frame(rt, s, px, if held { 0.0 } else { dt }, bar) } else { rings }; let low = if ink { &self.ink.low } else { &self.rings.low };
         let vid = if rings.is_some() { None } else { video(s, other) };
         let paced = vid.is_some() && self.paced(s, other); // (a video: its frames pace the drawing, `tick`)
         let slow = paced && gif(s, other);
         if rings.is_none() && fit != "fill" && (vid.is_some() || !self.bytes.is_empty()) { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); } // (the bars round a whole picture: black, as Windows does)
         let mut parts = vec![]; let mut keep = |c: &Option<Rc<Cut>>, to: D2D_RECT_F, m: (f32, f32, f32)| if let (true, Some(c)) = (bar, c) { parts.push((c.clone(), to, m)); };
-        let drew = if let Some(b) = &rings { self.vid = None; gfx::draw(rt, b, all, 1.0); keep(&self.rings.low, all, (sc, dx, dy)); true } else if let Some((path, slot)) = vid {
+        let drew = if let Some(b) = &rings { self.vid = None; gfx::draw(rt, b, all, 1.0); keep(low, all, (sc, dx, dy)); true } else if let Some((path, slot)) = vid {
             let part = match s.get("wallSize").str() { "half" => 2, "quarter" => 1, _ => 4 }; // (from the setting: worked out from the width, two monitors could differ and open it again and again)
             let (vw, vh) = (px.0 * part / 4, px.1 * part / 4);
             if !held || self.vid.is_none() { want(slot, &path, vw, vh, fps(s), part, !other); } // (paused with no frame yet, as when duskscape. starts on battery: one is fetched to stand still on)
@@ -560,7 +564,7 @@ impl Wall {
         SHOWN.with(|m| { let mut m = m.borrow_mut(); if bar {
             let same = |o: &&Shown| !drifts(s) && (o.h, o.sky, o.black, o.beat) == (h, sky, black, self.beat) && o.parts.len() == parts.len() && o.parts.iter().zip(&parts).all(|(a, b)| Rc::ptr_eq(&a.0, &b.0) && a.1 == b.1 && a.2 == b.2); // (a still background: the screen drawn again for something on it must not draw the taskbar again each time)
             let n = m.get(&monitor).filter(same).map_or_else(|| FRAMES.fetch_add(1, Relaxed) + 1, |o| o.n); m.insert(monitor, Shown { n, h, sky, black, beat: self.beat, parts }); } else { m.remove(&monitor); } });
-        if drew { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, s.get("wallDim").num() as f32 / 100.0)); } // (Customize > Background > Darkness, 38% unless changed)
+        if drew { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, s.get("wallDim").num() as f32 / 100.0)); } // (Settings > Background > Darkness, 38% unless changed)
         let moving = !held && self.moves(s, other, beat_on, self.tilt != goal);
         let next = if ringing { self.rings.period(playing) } else if slow { period(s) * 2 } else { period(s) };
         if ringing { PACE.store(ms() << 4 | self.rings.pace(playing).min(15) as u64, Relaxed); }
@@ -646,7 +650,7 @@ fn cover(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, bw: f32, bh: f32, to: D2D_RECT
     let src = rect((bw - sw) / 2.0, (bh - sh) / 2.0, sw, sh);
     unsafe { rt.DrawBitmap(b, Some(&to), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src)); }
 }
-// a frame of bw x bh bitmap units on `to` as Customize > Background > Fit says; k: screen pixels per bitmap unit's worth of DIP (Centre: shown at its own size)
+// a frame of bw x bh bitmap units on `to` as Settings > Background > Fit says; k: screen pixels per bitmap unit's worth of DIP (Centre: shown at its own size)
 fn place(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, bw: f32, bh: f32, to: D2D_RECT_F, fit: &str, k: f32) {
     if fit == "fill" { return cover(rt, b, bw, bh, to); }
     unsafe { rt.DrawBitmap(b, Some(&lands(bw, bh, to, fit, k)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None); }
@@ -679,7 +683,7 @@ mod tests {
         let (bw, bh) = (400u32, 300u32); let mut bmp = b"BM".to_vec();
         for v in [54 + bw * bh * 4, 0, 54, 40, bw, bh] { bmp.extend(v.to_le_bytes()); } bmp.extend([1, 0, 32, 0]); for v in [0u32; 6] { bmp.extend(v.to_le_bytes()); }
         for y in 0..bh { for x in 0..bw { bmp.extend([(x * 255 / bw) as u8, (y * 255 / bh) as u8, ((x + y) / 4) as u8, 255]); } }
-        for (i, set) in [r#""wallRings":"silk""#, r#""wallDust":"stars","barLook":"clear""#, r#""wallRings":"chrome","wallRingShape":"lines""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear","wallFit":"fit""#, r#""wallpaper":true,"wallLayers":["a"],"wallBeat":"zoom","barLook":"blur""#, r#""wallpaper":true,"wallFit":"stretch""#].iter().enumerate() {
+        for (i, set) in [r#""wallRings":"silk""#, r#""wallDust":"stars","barLook":"clear""#, r#""wallRings":"chrome","wallRingShape":"lines""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear","wallFit":"fit""#, r#""wallpaper":true,"wallLayers":["a"],"wallBeat":"zoom","barLook":"blur""#, r#""wallpaper":true,"wallFit":"stretch""#, r#""wallInk":"water""#, r#""wallInk":"bubble""#].iter().enumerate() {
             let s = J::parse(&format!(r##"{{"extras":["taskbar"],"accent":"#e8173f","wallDim":20,{set}}}"##));
             assert!(bar_sees(&s, false), "{i}");
             let ((big, a), (small, b)) = (gfx::offscreen(w, h, 1.0).unwrap(), gfx::offscreen(w, bar, 1.0).unwrap());
@@ -690,7 +694,7 @@ mod tests {
                 let sky = sky(&s, false); assert_eq!(sky, set.contains("stars"));
                 assert!(wall.under(&a, w as f32, h as f32, &s, (w, h), false, 0, 90 + i));
                 if sky { wall.over(&a, w as f32, h as f32, &s); }
-                if !crate::nrings::on(&s, false) && !sky { gfx::radial(&a, rect(0.0, 0.0, w as f32, h as f32), 0.82 * w as f32, 0.52 * h as f32, 0.6 * w as f32, 0.75 * h as f32, D2D1_COLOR_F { a: 0.42, ..gfx::accent(&s) }, 0.7); }
+                if !crate::nrings::ground(&s, false) && !sky { gfx::radial(&a, rect(0.0, 0.0, w as f32, h as f32), 0.82 * w as f32, 0.52 * h as f32, 0.6 * w as f32, 0.75 * h as f32, D2D1_COLOR_F { a: 0.42, ..gfx::accent(&s) }, 0.7); }
                 unsafe { a.EndDraw(None, None).unwrap(); b.BeginDraw(); b.Clear(None); }
                 assert!(under.draw(&b, w as f32, bar as f32, &s, false, 90 + i));
                 unsafe { b.EndDraw(None, None).unwrap(); }

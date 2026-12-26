@@ -4,7 +4,7 @@
  "author": "suhlair",
  "style": "mix",
  "tileSize": "m",
- "nav": "",
+ "nav": "dots",
  "clock24": false,
  "hiddenSections": [
   "games",
@@ -18,11 +18,9 @@
  "wallDim": 0,
  "styles": {
   "bigclock": {
-   "font": "Georgia",
    "color": "#f7ecd6"
   },
   "bigdate": {
-   "font": "Georgia",
    "color": "#f7ecd6"
   }
  },
