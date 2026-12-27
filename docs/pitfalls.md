@@ -43,6 +43,10 @@ snake_case twin there.
   The hook runs on its own thread (`key_thread`, re-installed every 30s); the window thread only sets HOOK_WANTED.
   A busy window thread made Windows skip the hook and open Start. Ctrl+Windows deliberately opens the real Start menu
   (sends Ctrl+Esc, or a Windows tap, marked as injected so the hook lets it through).
+  Windows gives the hook nothing while an administrator's window (Task Manager) is in front: Windows' own search then opens, and the tick
+  (`start_took`, main.rs) puts duskscape.'s in its place, and holds the front for 1.5s (`start_chase`: Windows' search takes it back as it finishes opening), unless Start was asked for on purpose (`START_ASKED`) or a key-off game runs.
+- **Video background memory** (`nwall.rs`): Media Foundation takes about 70 MB of RAM just by being open, and more with its stock of frames
+  (`MF_LOW_LATENCY` stops that). A short calm loop is kept as JPEGs (`Loop`, 12 MB at most) and the player closed.
 - **Search on the mouse's monitor**: on a backdrop monitor, `main.rs` raises that backdrop (`RAISED`) and the backdrop
   draws its own search panel (`nbg.rs`, the same `nsearch.rs`).
 - **Spotify queue** (`app\src\spotify.rs`):
@@ -96,6 +100,8 @@ snake_case twin there.
   Music page's blurred cover, with the same sizes as Home. Change those sizes in both places.
   The same faint fixed grain (`gfx::grain_tile`) lies over Home, bar and backdrops, offset so it continues across the
   taskbar edge: separate windows dither dark gradients differently, which read as a faint line.
+- **Layout "Edge"** (`nhome\edge.rs`): the top right panel is as wide as the strip's things were in the frame before
+  (`strip_l`), so a changed width asks for one more draw (`again`, `nhome.rs`). Its colour (`panel_col`) is shared with the themes' taskbar tint.
 - **Games page** (`load_library` in `nhome\data.rs`): GET `/library` = every installed Steam game with Steam's own
   `LastPlayed` and `SizeOnDisk` from its appmanifest, plus Roblox's newest log time. Play = POST `/library/play/<appid>`,
   right-click = `/library/where/<appid>`; both only accept appids from the last `/library` scan. Other Home games use `/go`.
@@ -105,7 +111,7 @@ snake_case twin there.
 - Edit mode: dragging a top/left edge measures where the far edge landed and shifts by the difference, so boxes the
   layout anchors at the bottom (the music bar) shrink in place. A click selects the button/tile, not its text.
   Undo/redo (Ctrl+Z / Ctrl+Y, `neditor.rs`): any new code that changes `settings.styles`, `decor` or `fontAll` must go through the editor's undo (every save sends all three).
-- **Queue covers** (`qcovers` extra): one of the three things in duskscape. that go online (`README.md` lists them). `queue_cover` in `hub\system.rs` sends a song's
+- **Queue covers** (`qcovers` extra): one of the four things in duskscape. that go online (`README.md` lists them). `queue_cover` in `hub\system.rs` sends a song's
   title and first artist to Deezer's public search. Keep it its own off-by-default switch, and say so wherever it is offered.
   The menu's covers are fetched when the queue is read (`Msg::QueueCovers`, `preload` in `npop.rs`), not at the click: three at a
   time, only new songs. With a queue style other than the Up next line nothing reads the queue before the click, so nothing is ready.

@@ -1,12 +1,15 @@
 // ---- What the main screen asks the hub for, what it does with each answer, and the pictures it makes ready before drawing (a part of nhome.rs) ----
 use super::*;
 
+fn placed_apps(s: &J) -> Vec<String> { s.get("decor").arr().iter().filter(|d| d.get("t").str() == "app").map(|d| d.get("app").str().to_string()).collect() }
 impl Home {
     pub fn load_look(&self) { for (what, path) in [("settings", "/settings"), ("home", "/home.json")] { self.ask(what, path.into()); } }
     pub fn load_sound(&self) { for (what, path) in [("audio", "/audio?fresh"), ("mic", "/mic?fresh")] { self.ask(what, path.into()); } } // (each ask reads the devices in the hub, a few ms: at start, when a sound menu opens and when you come back to duskscape.; fresh: a headset just plugged in is in it)
     pub fn load_song(&self) { self.ask("media", "/media".into()); }
     // what the main screen tells the rest of duskscape.exe and the hub (the taskbar, keys, Game mode, the sliding taskbar,
     // /live for the taskbars and backdrops); only changes
+    // which side the taskbar is on and whether it hides by itself (monitors.rs); None: no settings yet
+    pub fn bar_side(&self) -> Option<(u8, u8, bool)> { (self.s != J::Null).then(|| (crate::side_of(&self.s), crate::size_of_bar(&self.s), self.has("barhide"))) } // (which side, which size, does it hide)
     pub(super) fn send_prefs(&mut self) {
         if self.s == J::Null { return; }
         if std::mem::take(&mut self.prefs_dirty) { self.send_game_prefs(); }   // (only when the settings were reloaded or the page changed)
@@ -92,7 +95,7 @@ impl Home {
                 if self.editor.font_all(&self.s) { self.fonts = None; let _ = self.proxy.send_event(Msg::Repaint); } // (Edit look: one font for everything)
                 // style or tile size changed: remake fonts, icons and glows; only the colour changed (a new song's album
                 // colour): just the glows in that colour (remaking every icon on each song was a hitch)
-                let key = format!("{}|{}|{}|{}", self.s.get("style").str(), self.s.get("nav").str(), self.s.get("tileSize").str(), self.layout()) + self.s.get("homeGames").str() + if self.lib_icons() { "" } else { "|covers" } + if self.beta("big") { "|big" } else { "" } + if self.beta("gamecards") { "|cards" } else { "" };
+                let key = format!("{}|{}|{}|{}", self.s.get("style").str(), self.s.get("nav").str(), self.s.get("tileSize").str(), self.s.get("layout").str()) + self.s.get("homeGames").str() + if self.lib_icons() { "" } else { "|covers" } + if self.beta("big") { "|big" } else { "" } + if self.beta("gamecards") { "|cards" } else { "" } + &if self.s.get("layout").str() == "edge" { placed_apps(&self.s).join("|") } else { String::new() };
                 let tint = self.s.get("liveAccent").str().to_string() + self.s.get("accent").str();
                 // (the album background's detail or brightness: only that picture again - remaking every icon and font on each
                 // step of the slider made the whole screen flash)
@@ -118,7 +121,7 @@ impl Home {
                 self.home = h; self.lib_cache.replace(None);
             }
             w if w.starts_with("w:") => { self.wg.on_net(&w[2..], body); self.window.request_redraw(); }
-            w if w.starts_with("h:") => { if self.sheet.on_net(&w[2..], body) { self.window.request_redraw(); } }
+            w if w.starts_with("h:") => { if self.sheet.on_net(&w[2..], body) { self.window.request_redraw(); } if self.game && w.starts_with("h:ended:") { self.ask("h:mem", "/memory".into()); } } // (a game on the other monitor: the list is not read by itself then, so once after End task)
             "u:done" => { self.on_net("settings", body.clone()); let a = self.setup.on_net("done", body); self.run_search(a); } // (the setup finished: the hub answers with the settings)
             w if w.starts_with("u:") => { let a = self.setup.on_net(&w[2..], body); self.run_search(a); }
             w if w.starts_with("n:") => { let a = self.scan.on_net(&w[2..], body); self.run_search(a); }
@@ -160,14 +163,16 @@ impl Home {
                 // time. Under 1s off, the song still playing, the bar keeps its own steady count; more is a real skip and is taken)
                 let ran = self.song.get("pos").num() + self.song_at.elapsed().as_secs_f64();
                 let m = if !new_song && !resumed && m.get("playing").truthy() && (m.get("pos").num() - ran).abs() < 1.0 { m.set("pos", J::Num(ran)) } else { m };
+                let was = self.song.get("title").str().to_string();
                 self.song = m; self.song_at = Instant::now();
                 if self.has("queue") && self.queue_style() == "line" {
                     if new_song {
                         // the song that was "next" is the one playing now: on to the one after it in the list already here, so the
                         // line never names the playing song while Spotify is asked
                         if let Some(i) = self.queue_list.iter().position(|q| same_song(&q.0, self.song.get("title").str())) { self.queue_list.drain(..=i); self.queue_old.0.clear(); self.set_next(); }
-                        // (not in it: you jumped to another song, and that list is not what comes next any more)
-                        else { let l = std::mem::take(&mut self.queue_list); if !l.is_empty() { self.queue_old.0 = l; } self.queue_old.1 = Instant::now(); self.set_next(); }
+                        // (not in it: you jumped to another song, and that list is not what comes next any more; not so when it is the song already
+                        // showing under Windows' spelling of it: one picked in the queue was named, and taken off the list, by Spotify's)
+                        else if !same_song(&was, self.song.get("title").str()) { let l = std::mem::take(&mut self.queue_list); if !l.is_empty() { self.queue_old.0 = l; } self.queue_old.1 = Instant::now(); self.set_next(); }
                         // (what is next now; asked again a few times, as Spotify's own queue catches up a moment after the song changes)
                         self.queue_tries = 4; self.peek_queue(0); // (each answer asks again, 4 times over 20 seconds: a list was read, but it may still be the old one)
                     } else if resumed { self.peek_queue(0); } // (playing again: Spotify's queue may have changed meanwhile)
@@ -175,6 +180,7 @@ impl Home {
                     if !self.spotify_song() && !self.queue_next.is_empty() { self.queue_next.clear(); self.queue_list.clear(); } // (another player's song: Spotify's queue is not what comes next)
                 }
             }
+            w if w.starts_with("lyrics:") => { if w[7..] == format!("{}:{}", self.ly.again, self.ly.key) { self.lyrics_in(&body); } return; } // (a slow answer from before the song or its length changed is dropped)
             "qmenu" => { // the queue read for its menu (queue.js openQueue): the songs, or why there are none
                 let q = j();
                 if self.menu_late() {
@@ -232,7 +238,7 @@ impl Home {
             w if w.starts_with("art:") && (w[4..] != self.song.get("art").num().to_string() || gfx::size_of(&body).is_none()) => {} // (no picture came, or half of one, or a late answer for an older song: asked again at the next song check)
             w if w.starts_with("art:") => { // a new cover: its pictures are made on a helper thread (decoding and blurring here held the screen up to 70ms, a hitch in anything moving), then "artready:" shows it
                 let k = self.window.scale_factor() as f32; let kz = k * if self.beta("big") { 1.2 } else { 1.0 };
-                let sizes = [(self.np_cover * kz).round() as u32, (44.0 * k).round() as u32, (400.0 * k).round() as u32];
+                let sizes = [(self.np_cover * kz).round() as u32, (44.0 * k).round() as u32, { let (w, h) = self.css(k); (self.media_side(w, h) * k).round() as u32 }];
                 let (np, sg, br) = (self.beta("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num());
                 let (proxy, v) = (self.proxy.clone(), w[4..].to_string());
                 std::thread::spawn(move || {
@@ -247,6 +253,8 @@ impl Home {
                 if v != self.song.get("art").num().to_string() { return; } // (skipped meanwhile: an older song's cover must not replace this one's)
                 self.art_px = px; crate::nrings::set_cover(colour); self.song_fade(0.5); crate::anim::set("cover.in", 0.0); self.cover_raw = body; self.cover_px = None; self.cover = None; self.media_cover = None; self.dock_cover = None; self.dock_glow = None; self.glow = None; self.cover_v = v.to_string(); self.send_live(); if !self.window.is_visible() { let _ = self.proxy.send_event(crate::Msg::LiveArt(self.cover_v.clone(), vec![], None)); } } // (told at once; the taskbars are told by prepare, on the frame this window draws it, or now if it draws nothing)
             "stats" => { let s = j(); if s != J::Null { crate::npieces::stats_in(&s); self.stats = s; } }
+            "mon:menu" => self.open_menu(Menu::Desk), // another monitor's background, right-clicked (nbg.rs)
+            "newfolder" => if body.is_empty() { self.toast = Some(("Couldn't make a folder on the desktop".into(), Instant::now())); }
             w if w.starts_with("mon:") => { // a click on a piece on another monitor (nbg.rs)
                 use crate::nwidgets::Hit as W;
                 match w[4..].split_once('#') { Some(("tick", n)) => { self.wg.click(W::Tick(n.parse().unwrap_or(usize::MAX))); } Some(("remove", n)) => { self.wg.click(W::Remove(n.parse().unwrap_or(usize::MAX))); } _ => { let a = w[4..].to_string(); self.thing(&a); } }
@@ -254,7 +262,8 @@ impl Home {
             }
             "bin" => { let b = j(); if b != J::Null { self.bin = b; } }
             "temp" => { let t = j(); if t != J::Null { self.temp = t; } }
-            w if w.starts_with("qnext:") => { if w[6..] == self.next_pic.0 { self.next_pic.1 = if gfx::size_of(&body).is_some() { body } else { vec![] }; self.next_pic.2 = None; } }
+            w if w.starts_with("qnext:") => { if w[6..] == self.next_pic.0 { self.next_pic.1 = if gfx::size_of(&body).is_some() { body } else { vec![] }; self.next_pic.2 = None;
+                if self.next_pic.1.is_empty() && self.next_late.0 < 4 { self.next_late = (self.next_late.0 + 1, Some(Instant::now() + Duration::from_secs(5 << self.next_late.0))); } } } // (no answer, or Deezer said "slow down": asked again after 5, 10, 20 and 40 seconds. It used to stay without a cover until the next song)
             w if w.starts_with("qafter:") => { if w[7..] == self.after_pic.0 && gfx::size_of(&body).is_some() { self.after_pic.1 = body; } }
             w if w.starts_with("hcov:") => { let sz = gfx::size_of(&body).map(|(a, b)| (a as f32, b as f32)); self.hd.covers.insert(w[5..].to_string(), Some(match sz { Some(sz) => (body, sz), None => (vec![], (0.0, 0.0)) })); }
             "restored" => { // a backup was put back (the hub already told every window to look again): the notes and to-dos are read again too
@@ -329,7 +338,7 @@ impl Home {
         let key = next.as_ref().map(|(t, a)| format!("{t}{a}")).unwrap_or_default();
         if key == self.next_pic.0 { return; }
         let ready = if !key.is_empty() && self.after_pic.0 == key { std::mem::take(&mut self.after_pic.1) } else { vec![] }; // (fetched one song early: shows the moment the list moves up)
-        self.next_pic = (key.clone(), ready, None);
+        self.next_pic = (key.clone(), ready, None); self.next_late = (0, None);
         if let Some((t, a)) = next.filter(|_| self.next_pic.1.is_empty()) { self.ask(&format!("qnext:{key}"), crate::npop::cover_path(&t, &a)); }
         // ...and the song after it, ahead of time
         let after = self.queue_list.get(1).filter(|_| !key.is_empty()).cloned();
@@ -380,19 +389,20 @@ impl Home {
         if let Some(c) = self.again.take() { if c != self.np_cover { self.np_cover = c; self.cover = None; self.cover_shadow = None; self.cover_glow = None; } }
         if self.grain.is_none() { self.grain = gfx::bitmap(rt, &gfx::grain_tile(), 1.0); }
         let games: Vec<String> = self.home.get("games").arr().iter().map(|a| a.get("id").str().to_string()).collect();
-        let app_side = match self.s.get("tileSize").str() { "s" => 40.0, "m" => 48.0, _ => 56.0 };
+        let full_side = match self.s.get("tileSize").str() { "s" => 40.0, "m" => 48.0, _ => 56.0 }; let edge_side = if self.layout() == "edge" { edge::edge_side(&self.s) } else { full_side };
+        let placed = placed_apps(&self.s); // (an app placed in Edit look is drawn bigger from the same picture: not made small for Edge)
         let hot = match self.hover { Some(Hit::App(i)) => Some(self.home.get("apps").at(i).get("id").str().to_string()), Some(Hit::Game(i)) => Some(self.home.get("games").at(i).get("id").str().to_string()), _ => None }; // (the glow is built only for the hovered icon, when first needed)
         let ids: Vec<String> = self.icon_bytes.keys().filter(|id| !self.icons.contains_key(*id) || hot.as_deref() == Some(id.as_str()) && !self.hover_glows.contains_key(*id)).cloned().collect();
         let kz = k * if self.beta("big") { 1.2 } else { 1.0 }; // (Beta "big": Home drawn 1.2 times as big)
-        let covers = !self.home_icons(); // (game pictures on Home: Covers)
+        let covers = !self.home_icons() && !self.edgy(); // (game pictures on Home: Covers)
         let cards = covers && self.beta("gamecards"); // (look switch "Matching cards for games without cover art")
         let minimal_cards = cards && self.layout() == "minimal"; // (those cards are big there: a bigger icon)
         if cards { for id in &games { if !self.hd.tints.contains_key(id) { if let Some(b) = self.icon_bytes.get(id) { // the card's colour: its icon's strongest (none: a grey icon)
             let c = gfx::decode(b, Some((32, 32)), None).and_then(|p| gfx::cover_colour(&p)); self.hd.tints.insert(id.clone(), c); } } } }
         if self.next_pic.2.is_none() && !self.next_pic.1.is_empty() { let n = (22.0 * kz).round() as u32; self.next_pic.2 = gfx::decode_cover(&self.next_pic.1, n, n).and_then(|p| gfx::bitmap(rt, &p, kz)); }
         for id in ids {
-            let k = kz;
-            let side = ((if games.contains(&id) { if covers && minimal_cards { 96.0 } else if covers { 52.0 } else if matches!(self.layout(), "stage" | "headline") { app_side } else if self.layout() == "split" { 48.0 } else { 40.0 } } else { app_side }) * k).round() as u32;
+            let k = kz; let app_side = if placed.contains(&id) { full_side } else { edge_side };
+            let side = ((if games.contains(&id) { if covers && minimal_cards { 96.0 } else if covers { 52.0 } else if matches!(self.layout(), "stage" | "headline") || self.edgy() { app_side } else if self.layout() == "split" { 48.0 } else { 40.0 } } else { app_side }) * k).round() as u32;
             if !self.icons.contains_key(&id) {
                 let made = gfx::decode(&self.icon_bytes[&id], Some((side, side)), None).map(|p| {
                     // filter: drop-shadow(0 6px 10px rgba(0,0,0,.45))
@@ -437,15 +447,32 @@ impl Home {
             }
         }
         if self.lib != J::Null {
-            let w = self.css(k).0;
+            let (w, h) = self.css(k);
             let (_, _, _, cw) = Self::games_grid(w, false);
             let (pw, ph) = ((cw * k).round() as u32, (cw * 1.5 * k).round() as u32);
             let list = self.lib_games();
-            if self.lib_icons() { // the Icons view: each game's icon at 60% of its square with a drop shadow (0 6px 14px .45); no icon: its cover, square
+            let (icons_view, rec) = (self.lib_icons(), Self::recent(&list));
+            // Only the pictures one screen shows are always ready (every one of a big library took a lot of memory all day); on the Games
+            // page the others follow once nothing moves, a few each frame, and are let go again once it is left
+            let (_, _, cols, gw) = Self::games_grid(w, icons_view);
+            let row = (if icons_view { gw + 14.0 } else { gw * 1.5 + 22.0 } + 8.0 + lu(19.6) + 2.0 + lu(16.8)).max(60.0); // (a row as games.rs draws it)
+            let open = self.page == "games";
+            let first = if open { ((self.games_scroll.min(self.games_max) - 373.0).max(0.0) / row) as usize * cols } else { 0 }; // (373: the most there is above the first row)
+            let last = first + ((h / row) as usize + 3) * cols;
+            let near = move |i: usize| (first..last).contains(&i) || Some(i) == rec;
+            let t0 = Instant::now();
+            let calm = open && !crate::anim::active(crate::anim::HOME); // (not while the page opens or scrolls: a cover takes longer than a frame at 270 Hz)
+            let more = move || calm && t0.elapsed() < Duration::from_millis(4);
+            if !open && self.game_bmps.len().max(self.game_thumbs.len()) > last + 1 {
+                let keep: std::collections::HashSet<&str> = list.iter().enumerate().filter(|(i, _)| near(*i)).map(|(_, g)| g.id.as_str()).collect();
+                self.game_bmps.retain(|id, _| keep.contains(id.as_str())); self.game_thumbs.retain(|id, _| keep.contains(id.as_str()));
+                self.game_icons.retain(|id, _| keep.contains(id.as_str())); self.game_tints.retain(|id, _| keep.contains(id.as_str()));
+            }
+            if icons_view { // the Icons view: each game's icon at 60% of its square with a drop shadow (0 6px 14px .45); no icon: its cover, square
                 let (_, _, _, iw) = Self::games_grid(w, true);
                 let s = ((iw * 0.6 * k).round() as u32).max(1);
-                for g in list.iter() {
-                    if self.game_thumbs.contains_key(&g.id) { continue; }
+                for (gi, g) in list.iter().enumerate() {
+                    if self.game_thumbs.contains_key(&g.id) || !near(gi) && !more() { continue; }
                     let made = if let Some(bytes) = self.icon_bytes.get(&g.icon).filter(|b| !b.is_empty()) {
                         gfx::decode(bytes, Some((s, s)), None).and_then(|p| { let (sh, pad) = gfx::drop_shadow(&p, 14.0 * k, rgba(0, 0, 0, 0.45)); gfx::bitmap(rt, &p, k).map(|b| (b, gfx::bitmap(rt, &sh, k).map(|x| (x, pad as f32 / k)))) })
                     } else if let Some(b) = self.game_pics.get(&g.id) {
@@ -462,9 +489,8 @@ impl Home {
                     self.thumb_glow = Some((g.id.clone(), made));
                 }
             }
-            let (icons_view, rec) = (self.lib_icons(), Self::recent(&list));
             for (gi, g) in list.iter().enumerate() {
-                if icons_view && Some(gi) != rec { continue; } // (the Icons view draws a cover only for "Jump back in")
+                if icons_view && Some(gi) != rec || !near(gi) && !more() { continue; } // (the Icons view draws a cover only for "Jump back in")
                 if !self.game_bmps.contains_key(&g.id) { if let Some(b) = self.game_pics.get(&g.id) {
                     let bmp = if b.is_empty() { None } else { gfx::decode_cover(b, pw, ph).and_then(|p| gfx::bitmap(rt, &p, k)) };
                     self.game_bmps.insert(g.id.clone(), bmp);
@@ -478,6 +504,7 @@ impl Home {
                     }
                 }
             }
+            self.more_pics = open && !self.behind && list.len() > last - first && !more(); // (tick asks for the next frame: a redraw asked for here, while drawing, is lost. Some may be left to make: another frame, until they are, so scrolling later has none to wait for)
             // "Jump back in": the last played game's cover, blurred and darkened behind it
             if let Some(r) = Self::recent(&list).map(|i| &list[i]) {
                 if self.hero_blur.as_ref().map_or(true, |h| h.0 != r.id) && self.game_pics.contains_key(&r.id) {
@@ -507,8 +534,9 @@ impl Home {
                 self.dock_shadow = Some((dw, gfx::bitmap(rt, &sh, k).map(|b| (b, pad as f32 / k))));
             }
         }
-        { // the Music page's cover: 400px, radius 22, its shadow (Beta nowplaying: 0 30px 90px .7, else 0 10px 30px .6)
-            let n = (400.0 * k).round() as u32;
+        { // the Music page's cover (media_side), radius 22, its shadow (Beta nowplaying: 0 30px 90px .7, else 0 10px 30px .6)
+            let (w, h) = self.css(k); let n = (self.media_side(w, h) * k).round() as u32;
+            if self.media_n != n { self.media_n = n; self.media_cover = None; self.media_shadow = None; } // (another layout or screen: another size)
             if self.media_cover.is_none() && !self.cover_raw.is_empty() { self.media_cover = self.art_take(2, n).or_else(|| gfx::decode_cover(&self.cover_raw, n, n)).and_then(|p| gfx::bitmap(rt, &p, k)); }
             if self.media_shadow.is_none() {
                 let (blur, a) = if self.beta("nowplaying") { (90.0, 0.7) } else { (30.0, 0.6) };

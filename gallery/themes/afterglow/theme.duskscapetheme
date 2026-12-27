@@ -1,0 +1,40 @@
+{
+ "duskscapeTheme": 1,
+ "name": "Afterglow",
+ "author": "suhlair",
+ "style": "solid",
+ "tileSize": "m",
+ "nav": "dots",
+ "clock24": false,
+ "hiddenSections": [
+  "games",
+  "sound",
+  "folders"
+ ],
+ "looks": [
+  "noline",
+  
+  "artcolor"
+ ],
+ "wallMotion": "",
+ "wallBeat": "",
+ "wallDust": "",
+ "wallRings": "",
+ "wallDim": 0,
+ "styles": {
+  "bigclock": {
+   "color": "#ffffff"
+  },
+  "bigdate": {
+   "color": "#ffffff"
+  }
+ },
+ "decor": [],
+ "accent": "#f5f5f6",
+ "bg": "#000000",
+ "layout": "focus",
+ "barLook": "clear",
+ "wallpaper": "",
+ "wallInk": "edge",
+ "wallInkCols": "cover"
+}

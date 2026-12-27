@@ -21,12 +21,12 @@ impl Frame {
     pub fn forget(&mut self) { self.shadow = None; }
     // the page behind blurred and dimmed (backdrop-filter blur(10px), #000000c0), then the card (.wz: 860 wide, its
     // content `ch` high plus its padding, at most the window less 24 each side, centred; the accent edge, 0 30px 90px #000)
-    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, ch: f32, acc: D2D1_COLOR_F) -> D2D_RECT_F {
+    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, pad: f32, ch: f32, acc: D2D1_COLOR_F) -> D2D_RECT_F { // (pad: what the taskbar covers at the bottom)
         gfx::backdrop_blur(rt, rect(0.0, 0.0, w, h), 10.0);
         gfx::fill(rt, rect(0.0, 0.0, w, h), 0.0, hex("#000000c0", 1.0));
         let k = gfx::scale_of(rt);
-        let (cw, ch) = (860.0f32.min(w - 48.0), (ch + 58.0).min(h - 48.0));
-        let card = gfx::snap(rect((w - cw) / 2.0, (h - ch) / 2.0, cw, ch), k);
+        let (cw, ch) = (860.0f32.min(w - 48.0), (ch + 58.0).min(h - pad - 48.0));
+        let card = gfx::snap(rect((w - cw) / 2.0, (h - pad - ch) / 2.0, cw, ch), k);
         let key = ((cw * k) as u32, (ch * k) as u32);
         if self.shadow.as_ref().map_or(true, |s| s.0 != key) {
             let (px, pad) = gfx::box_shadow(key.0, key.1, 22.0 * k, 45.0 * k, rgba(0, 0, 0, 1.0));
@@ -124,7 +124,7 @@ impl Setup {
 
     // ---- drawing, over the whole window; `now`: the accent saved ----
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, acc: D2D1_COLOR_F, now: &str, pill: (D2D1_COLOR_F, D2D1_COLOR_F)) {
+    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, pad: f32, acc: D2D1_COLOR_F, now: &str, pill: (D2D1_COLOR_F, D2D1_COLOR_F)) {
         if !self.open { return; }
         if gfx::fonts_stale("setup", 0) { self.fonts = None; }   // (Edit look's "one font for everything")
         if self.fonts.is_none() {
@@ -154,7 +154,7 @@ impl Setup {
         }
         let sec = 10.0 + 12.0 + h2h + 10.0;
         let content = lu(37.4) + 10.0 + ph + gh.iter().map(|x| sec + x).sum::<f32>() + sec + 34.0 + 10.0 + (lu(22.4) + 10.0) * 3.0 + lu(40.4);
-        let card = self.frame.draw(rt, w, h, content, acc);
+        let card = self.frame.draw(rt, w, h, pad, content, acc);
         self.spots.push((card, Hit::Card));
         let body = rect(card.left + 1.0, card.top + 1.0, card.right - card.left - 2.0, card.bottom - card.top - 2.0);
         self.scroll_max = (content + 56.0 - (body.bottom - body.top)).max(0.0).floor(); // (whole pixels: the card is snapped to them)

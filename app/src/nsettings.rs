@@ -125,8 +125,9 @@ impl Settings {
         let picks = |list: &[(&str, &str)], on: &dyn Fn(&str) -> bool| list.iter().map(|(v, l)| (v.to_string(), l.to_string(), on(v))).collect::<Vec<_>>();
         match id {
             "widgets" => {
-                let mut w = vec![Block::Picks("widgets", picks(&[("weather", "Weather"), ("todo", "To-do"), ("calendar", "Calendar"), ("stats", "PC stats")], &|v| has("widgets", v)))];
-                if has("widgets", "stats") { w.push(Block::P("In PC stats")); w.push(Block::Picks("statlines", picks(&[("net", "Network"), ("gpu", "GPU"), ("cores", "CPU cores"), ("disk", "Disk"), ("uptime", "Uptime"), ("battery", "Battery")], &|v| has("statLines", v)))); }
+                let panels = crate::nhome::panels(s);
+                let mut w = vec![if panels { Block::P("The Edge and Picture layouts have no widgets. Weather, to-do and calendar can be added in Edit look.") } else { Block::Picks("widgets", picks(&[("weather", "Weather"), ("todo", "To-do"), ("calendar", "Calendar"), ("stats", "PC stats")], &|v| has("widgets", v))) }];
+                if !panels && has("widgets", "stats") { w.push(Block::P("In PC stats")); w.push(Block::Picks("statlines", picks(&[("net", "Network"), ("gpu", "GPU"), ("cores", "CPU cores"), ("disk", "Disk"), ("uptime", "Uptime"), ("battery", "Battery")], &|v| has("statLines", v)))); }
                 if has("widgets", "weather") || s.get("decor").arr().iter().any(|d| d.get("t").str() == "weather") {
                     w.push(Block::P("Weather for (looked up online)"));
                     w.push(Block::City(s.get("weatherCity").str().to_string()));
@@ -137,7 +138,7 @@ impl Settings {
             }
             // (layout Empty: Home ignores this list then; the other pages' music bar does not)
             "sections" => if s.get("layout").str() == "blank" { vec![Block::P("The Empty layout gets its parts in Edit look, under Add. This one is for the other pages."), Block::Picks("sections", picks(&[("music", "Music bar")], &|v| !has("hiddenSections", v)))] }
-                else { vec![Block::P("Show on Home"), Block::Picks("sections", picks(&[("games", "Games"), ("music", "Music"), ("sound", "Sound"), ("folders", "Folders")], &|v| !has("hiddenSections", v)))] },
+                else { vec![Block::P("Show on Home"), Block::Picks("sections", picks(if crate::nhome::panels(s) { &[("games", "Games"), ("music", "Music"), ("folders", "Folders")] } else { &[("games", "Games"), ("music", "Music"), ("sound", "Sound"), ("folders", "Folders")] }, &|v| !has("hiddenSections", v)))] },
             "apps" => vec![Block::Tiles(0), Block::Wide("addapp", "Add an app\u{2026}".into())],
             "games" => vec![Block::Tiles(1)],
             "folders" => vec![Block::P("The first one is the button at the bottom of Home."), Block::Tiles(2), Block::Wide("addfolder", "Add a folder\u{2026}".into())],

@@ -28,15 +28,34 @@ const LENS: usize = 40; // the circle's heights, each shown twice, on opposite s
 
 pub fn on(s: &J, other: bool) -> bool { !s.get("wallRings").str().is_empty() && !(other && !s.get("wallOther").str().is_empty()) }
 
-// The rings go as fast as the visualizer's bars stand high, beside how high they stood in the last seconds (a loud song's stand high all the time, a quiet one's
+// The music rings: a slow flow, and one clear push outward on each drum hit. Only about 140 to 210 Hz counts (bands 12 to 17 of 64): the knock of a kick or a snare shows there, a bass note
+// between two beats mostly does not. (Tried on nine songs: with every band counted, a loud song pushed all the time and its beat got lost.)
+#[derive(Default)]
+pub struct Kick { was: [f32; 6], heard: bool, usual: f32, most: f32, mask: f32, level: f32, since: f32, lull: f32, pub jump: f32 }
+const FAST: f32 = 1.7; const PUNCH: f32 = 4.0; // a part with no drums (lull) moves as the bars do: rings a second at their highest, and on top of it right after they jump up
+impl Kick {
+    // rings a second
+    pub fn step(&mut self, bars: &[f32], dt: f32) -> f32 {
+        let ease = |k: f32| 1.0 - (-dt * k).exp(); let loud = bars.iter().map(|b| b.min(1.5)).sum::<f32>() / bars.len().max(1) as f32;
+        let low = bars.get(12..18).unwrap_or(&[0.0; 6]); if !self.heard { self.heard = true; self.was.copy_from_slice(low); }
+        let rose = low.iter().zip(&self.was).map(|(b, w)| (b - w).max(0.0)).sum::<f32>() / 6.0; for (w, b) in self.was.iter_mut().zip(low) { *w += (b - *w) * ease(10.0); }
+        let over = (rose - self.usual).max(0.0); self.usual += (rose - self.usual) * ease(0.7); // (a rumbling bass line lifts this: only what stands out of it counts)
+        self.most = (self.most * (-dt * 0.4).exp()).max(over).max(0.08); self.mask *= (-dt * 1.3).exp(); // (most: the hardest hit of the last seconds. mask: a hit hides the smaller ones right after it)
+        let t = if over > self.mask { ((over / self.most - 0.4) / 0.25).clamp(0.0, 1.0) } else { 0.0 }; self.mask = self.mask.max(over);
+        self.jump = (self.jump * (-dt * 14.0).exp()).max(t * t * (3.0 - 2.0 * t)); // (small bumps nothing, a real hit all of it)
+        self.since = if t > 0.5 { 0.0 } else { self.since + dt }; let quiet = self.since > 3.0; self.lull += (quiet as u8 as f32 - self.lull) * ease(if quiet { 0.7 } else { 8.0 });
+        self.level += ((loud / 0.3).min(1.0) - self.level) * ease(2.0);
+        0.06 + 0.24 * self.level + 5.2 * self.jump
+    }
+}
+
+// For the ink and the cover's glitch: as fast as the visualizer's bars stand high, beside how high they stood in the last seconds (a loud song's stand high all the time, a quiet one's
 // never: against themselves, both speed up and slow down). Only a speed: up or down, the way is always outward.
 #[derive(Default)]
-struct Bars { lo: f32, hi: f32, v: f32, was: Vec<f32>, usual: f32, most: f32, jump: f32, since: f32, busy: f32 }
-const FAST: f32 = 1.7; // rings a second at the bars' highest, in a song with one or two jumps a second (a busier one flows faster, a slower one slower: `pace`)
-const PUNCH: f32 = 4.0; // and on top of it right after the bars jump up: each big jump sends them about 0.45 of the gap between two
+pub struct Bars { lo: f32, hi: f32, v: f32, was: Vec<f32>, usual: f32, most: f32, pub jump: f32, since: f32, busy: f32 }
 impl Bars {
     // 0 (still) to 1
-    fn step(&mut self, bars: &[f32], dt: f32) -> f32 {
+    pub fn step(&mut self, bars: &[f32], dt: f32) -> f32 {
         let now = bars.iter().map(|b| b.min(1.5)).sum::<f32>() / bars.len().max(1) as f32;
         let to = |a: f32, up: f32, down: f32| a + (now - a) * (dt * if now > a { up } else { down }).min(1.0);
         (self.lo, self.hi) = (to(self.lo, 0.4, 6.0), to(self.hi, 6.0, 0.25));
@@ -57,7 +76,7 @@ impl Bars {
         self.jump = (self.jump * (-dt * 9.0).exp()).max(size);
         self.v
     }
-    fn pace(&self) -> f32 { (0.45 + 0.33 * self.busy).clamp(0.6, 1.6) }
+    pub fn pace(&self) -> f32 { (0.45 + 0.33 * self.busy).clamp(0.6, 1.6) }
 }
 
 // the backgrounds drawn on the graphics card (silk, chrome; the moving ink, nink.rs): nothing else shows. The circle of bars stands on top of any background
@@ -68,9 +87,9 @@ pub fn circle(s: &J) -> bool { s.get("wallRings").str() == "bars" }
 // the circle's bars: up at once with their own part of the sound, down at a steady speed (from the top in about 0.6 s), as the sound bars' do. levels: about 0..1, past 1 in loud songs: room is kept for that, so their hits still show
 fn stand(lens: &mut [f32; LENS], now: &[f32], dt: f32) { for (i, l) in lens.iter_mut().enumerate() { *l = (now.get(i).copied().unwrap_or(0.0) / 1.4).min(1.0).max(*l - 1.6 * dt).max(0.0); } }
 
-pub struct Rings { lens: [f32; LENS], bars: Bars, pub low: Option<std::rc::Rc<crate::nwall::Cut>>, beat: f32, run: f32, time: f64, flow: f32, cols: Option<[[f32; 4]; 3]>, gpu: Option<Gpu>, bad: bool,
+pub struct Rings { lens: [f32; LENS], kick: Kick, bars: Bars, pub low: Option<std::rc::Rc<crate::nwall::Cut>>, beat: f32, run: f32, time: f64, flow: f32, cols: Option<[[f32; 4]; 3]>, gpu: Option<Gpu>, bad: bool,
     pub at: Option<[f32; 4]>, pub ride: bool, mid: Option<[f32; 4]>, centre: bool } // at: where the rings should come from, as parts of the screen (the album cover's place, told by Home and the Music page; None: the middle), and how far from there the circle of bars stands and how long its bars get, as parts of its height; ride: that place is itself flying in, so they move with it, no glide; mid: where they do now, gliding there; centre: the circle in the middle of the screen instead (look switch "barsmid")
-impl Default for Rings { fn default() -> Self { Rings { lens: [0.0; LENS], bars: Bars::default(), low: None, beat: 0.0, run: 0.0, time: 6.0, flow: 0.0, cols: None, gpu: None, bad: false, at: None, ride: false, mid: None, centre: false } } }
+impl Default for Rings { fn default() -> Self { Rings { lens: [0.0; LENS], kick: Kick::default(), bars: Bars::default(), low: None, beat: 0.0, run: 0.0, time: 6.0, flow: 0.0, cols: None, gpu: None, bad: false, at: None, ride: false, mid: None, centre: false } } }
 impl Rings {
     // still changing (`playing`: a song plays): the next frame is wanted
     pub fn moving(&self, s: &J, playing: bool) -> bool { playing || s.get("wallRingIdle").str() == "drift" && !circle(s) || self.run > 0.0 || self.gliding() || self.cols.is_some_and(|c| c != goal(s)) }
@@ -85,9 +104,9 @@ impl Rings {
     fn step(&mut self, s: &J, dt: f32, playing: bool) {
         self.centre = circle(s) && s.get("beta").has_str("barsmid");
         if circle(s) { stand(&mut self.lens, &if playing { crate::media::levels(LENS, true) } else { vec![] }, dt); }
-        let fast = if circle(s) { 0.0 } else if playing { self.bars.step(&crate::media::levels(64, false), dt) } else { self.bars.v = 0.0; self.bars.jump = 0.0; 0.0 };
+        let fast = if circle(s) { 0.0 } else if playing { let l = crate::media::levels(64, false); let v = self.bars.step(&l, dt); self.kick.step(&l, dt) + self.kick.lull * (FAST * self.bars.pace() * v + PUNCH * self.bars.jump) } else { self.kick.jump = 0.0; self.bars.v = 0.0; self.bars.jump = 0.0; 0.0 };
         // (how thick the lines are: up over two or three frames, so the eye sees them swell)
-        let now = self.bars.jump.max(0.3 * fast);
+        let now = (0.45 * self.kick.jump).max(self.kick.lull * self.bars.jump.max(0.3 * self.bars.v)); // (0.45: much thicker lines flash over the whole screen)
         self.beat += (now - self.beat) * (dt * if now > self.beat { 80.0 } else { 20.0 }).min(1.0);
         let to = if playing { 1.0 } else { 0.0 };
         self.run += (to - self.run) * (dt * if playing { 8.0 } else { 1.6 }).min(1.0); // (going again at once: a skip pauses the music for a moment)
@@ -96,15 +115,15 @@ impl Rings {
         let drift = if s.get("wallRingIdle").str() == "drift" { 0.3 * (1.0 - self.run) } else { 0.0 };
         self.time = (self.time + (dt * (0.15 * self.run + drift)) as f64) % 100_000.0; // (f64: after a day or two an f32 is too coarse for one frame's step, and the bending stopped)
         let was = self.flow;
-        self.flow = (self.flow + dt * (0.02 * self.run + 0.28 * drift + FAST * self.bars.pace() * fast + PUNCH * self.bars.jump)) % 1000.0;
+        self.flow = (self.flow + dt * (0.02 * self.run + 0.28 * drift + fast)) % 1000.0;
         // the circle turns as the vinyl record does, once in 15 seconds, and slows to a stop with the music (look switch "barsspin")
         if circle(s) { self.flow = if s.get("beta").has_str("barsspin") { (was + dt * self.run / 15.0) % 1.0 } else { 0.0 }; }
         // the place they come from: there at once the first time (and with no time passing: a snapshot, a paused battery), else a glide of about half a second
         let to = self.place().unwrap_or(MIDDLE);
         self.mid = match self.mid { Some(m) if dt > 0.0 && !self.ride => { let g = |a: f32, b: f32| { let v = a + (b - a) * (dt * 7.0).min(1.0); if (v - b).abs() < 0.0005 { b } else { v } }; Some(std::array::from_fn(|i| g(m[i], to[i]))) } _ => self.place() };
-        let goal = goal(s); // (a new song: its colour over about a second)
+        let goal = goal(s); // (a new song: its colour over about a second; at once with no time passing, a paused battery)
         let c = self.cols.get_or_insert(goal);
-        for (a, b) in c.iter_mut().flatten().zip(goal.iter().flatten()) { *a += (b - *a) * (dt * 3.0).min(1.0); if (*a - b).abs() < 0.004 { *a = *b; } }
+        for (a, b) in c.iter_mut().flatten().zip(goal.iter().flatten()) { *a += (b - *a) * if dt > 0.0 { (dt * 3.0).min(1.0) } else { 1.0 }; if (*a - b).abs() < 0.004 { *a = *b; } }
     }
     // this frame's picture; None: the graphics card can't (the picture or video shows instead)
     pub fn frame(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), dt: f32, playing: bool, cut: bool) -> Option<ID2D1Bitmap> { // (cut: its lowest rows kept in `low`, for the taskbar)
@@ -114,12 +133,12 @@ impl Rings {
         let sc = ((px.1 as f32 / 1.5).clamp(720.0, 1440.0) / px.1.max(1) as f32).min(1.0); // (two thirds of the screen's lines, 720 to 1440, then stretched: looks the same, at under half the work)
         let size = (((px.0 as f32 * sc) as u32).max(1), ((px.1 as f32 * sc) as u32).max(1));
         if self.bad { return None; }
-        if self.gpu.as_ref().map_or(true, |g| g.size != size || g.clear != circle(s)) { self.gpu = unsafe { Gpu::new(rt, size, 0, circle(s), false) }; self.bad = self.gpu.is_none(); }
+        if self.gpu.as_ref().map_or(true, |g| g.size != size || g.clear != circle(s)) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), circle(s), false) }; self.bad = self.gpu.is_none(); }
         let ([mx, my, round, long], (w, h)) = (self.mid.unwrap_or(MIDDLE), (size.0 as f32, size.1 as f32));
         let c = Consts { mid: [(2.0 * mx - 1.0) * w / w.min(h), (1.0 - 2.0 * my) * h / w.min(h)], round: 2.0 * round * h / w.min(h), long: 2.0 * long * h / w.min(h), bars: self.lens, size: [size.0 as f32, size.1 as f32], time: self.time as f32, flow: self.flow, beat: self.beat, chrome: match s.get("wallRings").str() { "chrome" => 1.0, "bars" => 2.0, _ => 0.0 },
             lines: (s.get("wallRingShape").str() == "lines") as u8 as f32, glow: s.get("beta").has_str("ringglow") as u8 as f32, cols: self.cols? };
         let t0 = std::time::Instant::now(); let b = unsafe { self.gpu.as_ref()?.draw(&c) }; crate::prof("background: music rings", t0);
-        self.low = (cut && b.is_some()).then(|| std::rc::Rc::new(crate::nwall::Cut::rings(c, size.0, size.1, 0.85)));
+        self.low = (cut && b.is_some()).then(|| std::rc::Rc::new(crate::nwall::Cut::rings(c, size.0, size.1, 0.8)));
         if b.is_none() { self.gpu = None; } // (the graphics card was reset: made again next frame)
         b
     }
@@ -188,30 +207,30 @@ fn known(ink: bool) -> Option<()> {
     done[ink as usize] = true; KNOWN.set(done); Some(())
 }
 
-// the rings' picture for one window, from row `y0` down (the taskbar's: only the lowest rows)
-pub struct Gpu { pub size: (u32, u32), y0: u32, clear: bool, ink: bool, pic: ID2D1BitmapRenderTarget, dc: ID2D1DeviceContext, fx: ID2D1Effect }
+// the rings' picture for one window: `at` of it (the taskbar's: only the part next to it)
+pub struct Gpu { pub size: (u32, u32), at: crate::nwall::Band, clear: bool, ink: bool, pic: ID2D1BitmapRenderTarget, dc: ID2D1DeviceContext, fx: ID2D1Effect }
 impl Gpu {
-    pub unsafe fn new(rt: &ID2D1RenderTarget, size: (u32, u32), y0: u32, clear: bool, ink: bool) -> Option<Gpu> {
+    pub unsafe fn new(rt: &ID2D1RenderTarget, size: (u32, u32), at: crate::nwall::Band, clear: bool, ink: bool) -> Option<Gpu> {
         known(ink)?;
-        let (w, h) = (size.0, size.1 - y0);
+        let (w, h) = (at.2, at.3);
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: if clear { D2D1_ALPHA_MODE_PREMULTIPLIED } else { D2D1_ALPHA_MODE_IGNORE } }; // (clear: see-through but for what is drawn, the circle of bars)
         let pic = rt.CreateCompatibleRenderTarget(Some(&D2D_SIZE_F { width: w as f32, height: h as f32 }), Some(&D2D_SIZE_U { width: w, height: h }), Some(&format), D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok()?;
         let dc: ID2D1DeviceContext = pic.cast().ok()?;
         let fx = dc.CreateEffect(if ink { &INK_EFFECT } else { &EFFECT }).ok()?;
-        Some(Gpu { size, y0, clear, ink, pic, dc, fx })
+        Some(Gpu { size, at, clear, ink, pic, dc, fx })
     }
     pub unsafe fn draw(&self, c: &Consts) -> Option<ID2D1Bitmap> {
         self.fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes()).ok()?;
         self.dc.BeginDraw(); if self.clear { self.dc.Clear(None); }
-        self.dc.DrawImage(&self.fx.GetOutput().ok()?, Some(&crate::gfx::v2(0.0, -(self.y0 as f32))), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        self.dc.DrawImage(&self.fx.GetOutput().ok()?, Some(&crate::gfx::v2(-(self.at.0 as f32), -(self.at.1 as f32))), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         self.dc.EndDraw(None, None).ok()?;
         self.pic.GetBitmap().ok()
     }
 }
-// the same frame's rows from `y0` down, for another window (the taskbar)
-pub fn rows(gpu: &mut Option<Gpu>, rt: &ID2D1RenderTarget, c: &Consts, y0: u32) -> Option<ID2D1Bitmap> {
+// the same frame's `at`, for another window (the taskbar)
+pub fn rows(gpu: &mut Option<Gpu>, rt: &ID2D1RenderTarget, c: &Consts, at: crate::nwall::Band) -> Option<ID2D1Bitmap> {
     let (size, ink) = ((c.size[0] as u32, c.size[1] as u32), c.chrome > 2.5);
-    if gpu.as_ref().map_or(true, |g| g.size != size || g.y0 != y0 || g.ink != ink) { *gpu = unsafe { Gpu::new(rt, size, y0, false, ink) }; }
+    if gpu.as_ref().map_or(true, |g| g.size != size || g.at != at || g.ink != ink) { *gpu = unsafe { Gpu::new(rt, size, at, false, ink) }; }
     let b = unsafe { gpu.as_ref()?.draw(c) }; if b.is_none() { *gpu = None; } b
 }
 
@@ -260,32 +279,40 @@ mod tests {
     // a quick song flows faster than a slow one that is just as loud
     #[test]
     fn a_quick_song_flows_faster() {
-        let far = |every: usize| { let (mut b, mut far) = (Bars::default(), 0.0f32); for i in 0..2400 { let l = 0.3 + 0.5 * (-((i % every) as f32) / 12.0).exp(); let v = b.step(&[l; 64], 1.0 / 120.0); if i >= 1200 { far += (FAST * b.pace() * v + PUNCH * b.jump) / 1200.0; } } far };
+        let far = |every: usize| { let (mut b, mut far) = (Kick::default(), 0.0f32); for i in 0..2400 { let l = 0.3 + 0.5 * (-((i % every) as f32) / 12.0).exp(); let v = b.step(&[l; 64], 1.0 / 120.0); if i >= 1200 { far += v / 1200.0; } } far };
         let (slow, quick) = (far(100), far(40)); assert!(quick > 1.5 * slow && quick < 3.0, "{slow} {quick}"); // (72 and 180 a minute)
     }
-    // from a kick, clap or ding starting in the sound to the rings having gone a tenth of a gap further for it: soon enough to look like the same moment
+    // from a kick or clap starting in the sound to the rings having gone a tenth of a gap further for it: soon enough to look like the same moment
     #[test]
     fn hits_show_at_once() {
         let (tau, rate) = (std::f32::consts::TAU, 48000.0f32);
-        for (name, kind) in [("kick", 0), ("clap", 1), ("ding", 2)] {
-            let run = |hit: bool| { let (mut b, mut ring, mut seed, mut far, mut out) = (Bars::default(), vec![0.0f32; 2048], 1u32, 0.0f32, vec![]);
+        for (name, kind) in [("kick", 0), ("clap", 1)] {
+            let run = |hit: bool| { let (mut b, mut ring, mut seed, mut far, mut out) = (Kick::default(), vec![0.0f32; 2048], 1u32, 0.0f32, vec![]);
                 for i in 0..(5.0 * rate) as usize {
                     let t = i as f32 / rate; seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; let nz = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
-                    let one = |k: f32| match kind { 0 => 0.6 * (-k * 14.0).exp() * (tau * 60.0 * k).sin(), 1 => 0.3 * (-k * 20.0).exp() * nz, _ => 0.15 * (-k * 6.0).exp() * ((tau * 1320.0 * k).sin() + 0.5 * (tau * 2640.0 * k).sin()) };
+                    let one = |k: f32| if kind == 0 { 0.6 * (-k * 14.0).exp() * (tau * 60.0 * k).sin() } else { 0.3 * (-k * 20.0).exp() * nz };
                     let k = (t % 1.0) as f32; let on = t < 4.0 || hit;
                     ring[i % 2048] = 0.05 * (tau * 110.0 * t).sin() + if on { one(k) } else { 0.0 };
-                    if i % 400 == 399 { let f = b.step(&crate::media::bands(&ring, (i + 1) % 2048, rate, 64, false), 1.0 / 120.0); far += (FAST * b.pace() * f + PUNCH * b.jump) / 120.0; if t >= 4.0 { out.push(((t - 4.0) * 1000.0, far)); } }
+                    if i % 400 == 399 { far += b.step(&crate::media::bands(&ring, (i + 1) % 2048, rate, 64, false), 1.0 / 120.0) / 120.0; if t >= 4.0 { out.push(((t - 4.0) * 1000.0, far)); } }
                 } out };
             let (with, without) = (run(true), run(false));
             let ms = with.iter().zip(&without).find(|(a, b)| a.1 - b.1 > 0.1).map_or(999.0, |(a, _)| a.0); println!("{name}: shows after {ms:.0} ms");
-            assert!(ms < 45.0, "{name}: {ms} ms");
+            assert!(ms < if kind == 0 { 45.0 } else { 65.0 }, /* (a clap has little in the low bands: a frame later) */ "{name}: {ms} ms");
         }
+    }
+    // loud all the time, with a bass note between the beats: one push on each kick, next to nothing between (it pushed all the time once)
+    #[test]
+    fn a_loud_song_pushes_on_its_beat() {
+        for fps in [30, 60] { let beat = fps / 2; let (mut k, mut on, mut off) = (Kick::default(), 0.0f32, 0.0f32);
+            for i in 0..fps * 20 { let at = |from: usize| (-(((i + beat - from) % beat) as f32) / (fps as f32 * 0.08)).exp(); let mut b = [0.8f32; 64]; for x in &mut b[0..12] { *x += 0.4 * at(0) + 0.4 * at(beat / 2); } for x in &mut b[12..18] { *x += 0.4 * at(0) + 0.12 * at(beat / 2); }
+                let v = k.step(&b, 1.0 / fps as f32); if i > fps * 5 { if i % beat == 0 { on += v; } else if i % beat == beat / 2 { off += v; } } }
+            assert!(on > 6.0 * off && k.lull < 0.01, "{fps}: {on} {off}"); for _ in 0..fps * 8 { k.step(&[0.5; 64], 1.0 / fps as f32); } assert!(k.lull > 0.9); } // (the drums stop: the bars take over)
     }
     // needs DUSKSCAPE_WAV, a 16-bit stereo 48 kHz file: how fast the rings go with it, in rings a second
     #[test] #[ignore]
     fn wav_bars() {
-        let b = std::fs::read(std::env::var("DUSKSCAPE_WAV").unwrap()).unwrap(); let (mut s, mut ring, mut v) = (Bars::default(), vec![0.0f32; 2048], vec![]); let (mut hits, mut was) = (0, false);
-        for (i, f) in b[44..].chunks_exact(4).enumerate() { let x = |k: usize| i16::from_le_bytes([f[k], f[k + 1]]) as f32 / 65536.0; ring[i % 2048] = x(0) + x(2); if i % 400 == 399 { let f = s.step(&crate::media::bands(&ring, (i + 1) % 2048, 48000.0, 64, false), 1.0 / 120.0); v.push(FAST * s.pace() * f + PUNCH * s.jump); if s.since == 0.0 && !was { hits += 1; } was = s.since == 0.0; if v.len() % 1200 == 0 { println!("mean: pace {:.2}, {:.1} jumps a second", s.pace(), hits as f32 / 10.0); hits = 0; } } }
+        let b = std::fs::read(std::env::var("DUSKSCAPE_WAV").unwrap()).unwrap(); let (mut s, mut ring, mut v) = (Kick::default(), vec![0.0f32; 2048], vec![]); let (mut hits, mut was) = (0, false);
+        for (i, f) in b[44..].chunks_exact(4).enumerate() { let x = |k: usize| i16::from_le_bytes([f[k], f[k + 1]]) as f32 / 65536.0; ring[i % 2048] = x(0) + x(2); if i % 400 == 399 { v.push(s.step(&crate::media::bands(&ring, (i + 1) % 2048, 48000.0, 64, false), 1.0 / 120.0)); if s.jump > 0.5 && !was { hits += 1; } was = s.jump > 0.5; if v.len() % 1200 == 0 { println!("{:.1} hits a second", hits as f32 / 10.0); hits = 0; } } }
         for c in v.chunks(1200) { let mut o = c.to_vec(); o.sort_by(f32::total_cmp); let (mut ups, mut low) = (0, 9.0f32); for x in c { if *x > low + 0.4 { ups += 1; low = 9.0; } low = low.min(*x); if low == 9.0 { low = *x; } } println!("mean {:.2} slow {:.2} fast {:.2} speed-ups {ups}", c.iter().sum::<f32>() / c.len() as f32, o[c.len() / 10], o[c.len() * 9 / 10]); }
     }
     #[test]
@@ -323,6 +350,12 @@ mod tests {
         for _ in 0..400 { r.step(&s, 1.0 / 60.0, false); } let f = r.flow; r.step(&s, 1.0, false); assert!(r.mid == Some(MIDDLE) && r.flow == f && !r.gliding());
         for _ in 0..400 { r.step(&with(""), 1.0 / 60.0, false); } assert!(r.mid == r.at && r.flow == 0.0);
         let v = vivid([0.5, 0.35, 0.3, 1.0]); assert!(v[0] == 1.0 && v[1] > v[2] && v[2] < 0.35, "{v:?}"); let g = vivid([0.78, 0.78, 0.82, 1.0]); assert!(g[0] > 0.9, "{g:?}");
+    }
+    // standing still on battery: another choice's colours are there at once
+    #[test]
+    fn the_colours_change_with_no_time_passing() {
+        let (silk, chrome, mut r) = (J::parse(r#"{"wallRings":"silk"}"#), J::parse(r#"{"wallRings":"chrome"}"#), Rings::default());
+        r.step(&silk, 0.0, false); r.step(&chrome, 0.0, false); assert!(r.cols == Some(goal(&chrome)) && goal(&silk) != goal(&chrome));
     }
     // Minimal's cover flying in from above: the circle is where the cover is at once, not on its way there from the last page's place; then it glides again
     #[test]

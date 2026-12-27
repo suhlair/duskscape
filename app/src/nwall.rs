@@ -9,7 +9,7 @@ use crate::json::J;
 use crate::{net, Msg};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -56,6 +56,7 @@ pub fn battery() -> (bool, bool) {
         let v = ms().max(1) | if has { 1 << 62 } else { 0 } | if has && b[0] == 0 { 1 << 63 } else { 0 }; POWER.store(v, Relaxed); v };
     (v & 1 << 62 != 0, v & 1 << 63 != 0)
 }
+static FLICK: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)]; // that frame is only for the letters that swap (nascii.rs): eight a second need no fine timer, and what is between them may draw alone
 static PACE: AtomicU64 = AtomicU64::new(0); // the music rings' screen refreshes per frame (the low 4 bits), and when a screen last drew them (ms, above)
 // how many refreshes the event loop waits for before their next frame; 0: they are not moving anywhere (or are covered: nothing drew them lately)
 pub fn pace() -> u32 { let p = PACE.load(Relaxed); if ms().saturating_sub(p >> 4) < 200 { (p & 15) as u32 } else { 0 } }
@@ -78,7 +79,7 @@ pub fn listen() { BEAT_AT.store(ms(), Relaxed); } // (a visualizer on another mo
 fn soonest(due: [u64; 2], now: u64) -> Option<u64> { due.into_iter().filter(|d| *d != 0 && now < d + 100).min() }
 fn due_ms() -> Option<u64> { soonest([DUE[0].load(Relaxed), DUE[1].load(Relaxed)], ms()) }
 pub fn due() -> Option<Instant> { due_ms().map(|d| { let now = ms(); Instant::now() + Duration::from_millis(d.saturating_sub(now)) }) }
-pub fn live() -> bool { SLOTS.iter().any(|s| s.running.load(Relaxed) && ms().saturating_sub(s.wanted_at.load(Relaxed)) < 700) || due_ms().is_some() }
+pub fn live() -> bool { SLOTS.iter().any(|s| s.running.load(Relaxed) && ms().saturating_sub(s.wanted_at.load(Relaxed)) < 700) || (0..2).any(|i| !FLICK[i].load(Relaxed) && soonest([DUE[i].load(Relaxed), 0], ms()).is_some()) }
 static FAILED: AtomicBool = AtomicBool::new(false); // Home shows "Couldn't play that video" once for it
 fn fail(slot: usize, path: &str) { *SLOTS[slot].bad.lock().unwrap() = path.to_string(); FAILED.store(true, Relaxed); }
 pub fn failed() -> bool { FAILED.swap(false, Relaxed) }
@@ -106,7 +107,8 @@ const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 fn play(slot: usize) {
     let sl = &SLOTS[slot];
     unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-    let mf = unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.is_ok(); // (without it a GIF still plays, and a video fails to open and is said so once)
+    let mut mf = false;
+    let (mut tape, mut taping, mut gap) = (None::<Loop>, true, 0i64); // the loop being kept, whether this video may be, and the time between its last two frames shown
     let mut cur: Option<(Src, Want)> = None;
     let mut idle: Option<Instant> = None;
     let mut again = false; // the last read failed and the video was opened again
@@ -125,34 +127,54 @@ fn play(slot: usize) {
         if idle.take().is_some() { ts0 = -1; } // (its clock starts again from the frame it stopped on)
         if cur.as_ref().map_or(true, |c| c.1 != want) {
             if *sl.bad.lock().unwrap() == want.0 { std::thread::sleep(Duration::from_millis(500)); continue; }
-            cur = if is_gif(&want.0) { unsafe { Gif::open(&want.0) }.map(Src::Gif) } else { unsafe { open(&want, true).or_else(|| open(&want, false)) }.map(Src::Mf) }.map(|r| (r, want.clone())); ts0 = -1;
+            drop(cur.take()); (tape, taping, gap) = (None, true, 0); let speed = SPEED.load(Relaxed).clamp(25, 400) as u64;
+            let kept = LOOPS[slot].lock().unwrap().take().filter(|l| l.want == want && (l.thin == 0 || l.thin == speed) && l.file == stamp(&want.0));
+            if kept.is_none() && !mf && !is_gif(&want.0) { mf = unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.is_ok(); } // (without it a video fails to open and is said so once)
+            cur = if let (Some(l), Some(wic)) = (kept, unsafe { pictures() }) { *LOOPS[slot].lock().unwrap() = Some(l.clone()); spoke = speed; Some(Src::Loop(l, 0, wic)) } else if is_gif(&want.0) { unsafe { Gif::open(&want.0) }.map(Src::Gif) } else { unsafe { open(&want, true).or_else(|| open(&want, false)) }.map(Src::Mf) }.map(|r| (r, want.clone())); ts0 = -1;
             sl.single.store(false, Relaxed);
             { let mut at = sl.at.lock().unwrap(); if at.0 != want.0 { *at = (want.0.clone(), 0); } // (the same file again: on from the frame shown last, or from the start where Windows can't)
-              if let (Some((Src::Mf(rd), _)), true) = (&cur, at.1 > 0) { let _ = unsafe { rd.r.SetCurrentPosition(&GUID::zeroed(), &position(at.1)) }; } }
+              if let (Some((Src::Mf(rd), _)), true) = (&cur, at.1 > 0) { let _ = unsafe { rd.r.SetCurrentPosition(&GUID::zeroed(), &position(at.1)) }; }
+              if let Some((Src::Loop(l, i, _), _)) = cur.as_mut() { *i = l.frames.iter().position(|f| f.1 >= at.1).unwrap_or(0); }
+              if at.1 == 0 { if let Some((Src::Mf(rd), _)) = &cur { tape = Some(Loop { want: want.clone(), thin: 0, file: stamp(&want.0), w: rd.w, h: rd.h, frames: vec![] }); } } }
             if cur.is_none() { fail(slot, &want.0); continue; } // (not a video Windows can play: not tried again until another file is chosen)
         }
         let speed = SPEED.load(Relaxed).clamp(25, 400) as u64; // (percent: Settings > Background > Speed)
-        if speed != spoke { spoke = speed; ts0 = -1; } // (a new speed: the clock starts again from this frame)
+        if speed != spoke { spoke = speed; ts0 = -1; tape = None; if matches!(&cur, Some((Src::Loop(l, ..), _)) if l.thin != 0) { cur = None; continue; } } // (a new speed: the clock starts again from this frame)
         if let Some((Src::Gif(g), _)) = cur.as_mut() { // a GIF: each frame shown for its own time (Media Foundation can't read GIFs; WIC can)
             if sl.single.load(Relaxed) { std::thread::sleep(Duration::from_millis(250)); continue; } // (a still GIF was redrawn 10 times a second, all day)
             let one = g.n <= 1;
-            let Some((delay, w, h)) = unsafe { g.next(&mut back) }.map(|d| (d, g.w, g.h)) else { cur = None; fail(slot, &want.0); continue };
+            let (least, t) = (if want.3 == 0 { Duration::ZERO } else { Duration::from_secs(1) / want.3 }, Instant::now());
+            let mut all = unsafe { g.next(&mut back) }; let mut n = 1; while let (true, Some(d)) = (n < g.n, all) { if d * 100 / speed as u32 >= least { break; } all = unsafe { g.next(&mut back) }.map(|x| d + x); n += 1; } // (speeded up past the frames a second chosen: some are passed over)
+            let Some((delay, w, h)) = all.map(|d| (d, g.w, g.h)) else { cur = None; fail(slot, &want.0); continue };
             sl.single.store(one, Relaxed);
             show(slot, &mut back, w, h);
-            rest(sl, &want, Instant::now() + delay * 100 / speed as u32);
+            rest(sl, &want, t + delay * 100 / speed as u32);
             continue;
+        }
+        if let Some((Src::Loop(l, i, wic), _)) = cur.as_mut() {
+            let (l, t) = (l.clone(), Instant::now()); let f = &l.frames[*i];
+            if unsafe { unpack(wic, &f.0, l.w, l.h, &mut back) }.is_none() { cur = None; *LOOPS[slot].lock().unwrap() = None; std::thread::sleep(Duration::from_millis(200)); continue; } // (read from the file again)
+            show(slot, &mut back, l.w, l.h); sl.at.lock().unwrap().1 = f.1;
+            let least = if want.3 == 0 { 0 } else { 10_000_000 / want.3 as u64 }; let mut long = 0; // (speeded up past the frames a second chosen: some are passed over)
+            for _ in 0..l.frames.len() { long += l.frames[*i].2.max(0) as u64 * 100 / speed; *i = (*i + 1) % l.frames.len(); if long >= least { break; } }
+            rest(sl, &want, t + Duration::from_nanos(long * 100)); continue;
         }
         let Some((Src::Mf(rd), _)) = cur.as_mut() else { continue };
         let (mut flags, mut ts, mut sample) = (0u32, 0i64, None::<IMFSample>);
         if unsafe { rd.r.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)) }.is_err() { // (one failed read, as after sleep or a graphics reset: opened again where it was; failing there again, from its start; then given up)
-            cur = None; let mut at = sl.at.lock().unwrap(); let (last, stuck) = (at.1, (at.1 - broke).abs() < 10_000_000); broke = last;
+            cur = None; tape = None; let mut at = sl.at.lock().unwrap(); let (last, stuck) = (at.1, (at.1 - broke).abs() < 10_000_000); broke = last;
             if std::mem::replace(&mut again, true) && last == 0 { fail(slot, &want.0); } else if stuck { at.1 = 0; }
             continue;
         }
         again = false;
         if flags & (MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0) as u32 != 0 { if let Some((w, h)) = unsafe { frame_size(&rd.r) } { (rd.w, rd.h) = (w, h); } } // (joined clips: the picture's size changed partway)
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { // looped: the last frame has its time first (a one-frame video would be read flat out); one that can't go back to its start, or gave no frame, is given up
-            std::thread::sleep(Duration::from_millis(if want.3 == 0 { 33 } else { 1000 / want.3 as u64 }));
+            rest(sl, &want, Instant::now() + if gap > 0 { Duration::from_nanos(gap.min(20_000_000) as u64 * 100 * 100 / speed) } else { Duration::from_millis(33) }); // (the last frame shows as long as the one before it did: it was gone at once, a hitch at every turn)
+            if let (Some(mut l), Some(wic)) = (tape.take().filter(|l| shown && l.frames.len() > 1), unsafe { pictures() }) { // (all of it kept: the player is closed)
+                l.frames.last_mut().unwrap().2 = gap; let l = std::sync::Arc::new(l); *LOOPS[slot].lock().unwrap() = Some(l.clone());
+                cur = Some((Src::Loop(l, 0, wic), want.clone())); if std::mem::take(&mut mf) { unsafe { let _ = MFShutdown(); } } continue;
+            }
+            if taping { tape = Some(Loop { want: want.clone(), thin: 0, file: stamp(&want.0), w: rd.w, h: rd.h, frames: vec![] }); }
             let resumed = std::mem::take(&mut sl.at.lock().unwrap().1) > 0; // (opened again at its very end: no frame came, yet it plays)
             if unsafe { rd.r.SetCurrentPosition(&GUID::zeroed(), &position(0)) }.is_err() || !std::mem::take(&mut shown) && !resumed { cur = None; fail(slot, &want.0); }
             ts0 = -1; continue;
@@ -160,16 +182,23 @@ fn play(slot: usize) {
         let Some(sample) = sample else { continue };
         let step = if want.3 == 0 { 0 } else { 10_000_000 * speed as i64 / 100 / want.3 as i64 }; // (100ns of the video's own time between frames shown: faster, more of it each second)
         if ts0 < 0 { (t0, ts0, next) = (Instant::now(), ts, ts); }
-        if ts < next { continue; } // more frames than asked for: this one is skipped
+        if ts < next { if let Some(l) = tape.as_mut() { l.thin = speed; } continue; } // more frames than asked for: this one is skipped
         next = if next + step > ts { next + step } else { ts + step };
         // shown at its own time in the video (at the speed chosen): wait for it; far behind (the PC was busy), the clock moves on rather than racing
         let real = |ts: i64| Duration::from_nanos(((ts - ts0).max(0) as u64) * 100 * 100 / speed);
         let at = t0 + real(ts);
         let now = Instant::now();
-        if at > now { if !rest(sl, &want, at) { continue; } } else if now - at > Duration::from_millis(400) { t0 = now - real(ts); }
+        if at > now { if !rest(sl, &want, at) { tape = None; continue; } } else if now - at > Duration::from_millis(400) { t0 = now - real(ts); }
         let (w, h) = (rd.w, rd.h);
-        if !unsafe { copy_out(&sample, w, h, &mut back) } { continue; }
-        show(slot, &mut back, w, h); shown = true; sl.at.lock().unwrap().1 = ts;
+        if !unsafe { copy_out(&sample, w, h, &mut back) } { tape = None; continue; }
+        { let last = std::mem::replace(&mut sl.at.lock().unwrap().1, ts); if shown && ts > last { gap = ts - last; } }
+        if let Some(l) = tape.as_mut() {
+            if let Some(f) = l.frames.last_mut() { f.2 = ts - f.1; }
+            let calm = l.frames.is_empty() || gap > 0 && w as i64 * h as i64 * 10_000_000 / gap <= LOOP_RATE;
+            let jpg = if calm && (w, h) == (l.w, l.h) { unsafe { pictures().and_then(|p| pack(&p, &back, w, h)) } } else { None };
+            match jpg { Some(j) if l.frames.iter().map(|f| f.0.len()).sum::<usize>() + j.len() <= LOOP_BYTES => l.frames.push((j, ts, 0)), _ => { tape = None; taping = false; } } // (too long or too quick: played as any video)
+        }
+        show(slot, &mut back, w, h); shown = true;
     }
     drop(cur);
     { let mut f = sl.frame.lock().unwrap(); f.px = Vec::new(); f.w = 0; f.h = 0; f.seq += 1; } // (its memory back)
@@ -187,7 +216,34 @@ fn show(slot: usize, back: &mut Vec<u8>, w: u32, h: u32) {
     { let mut f = sl.frame.lock().unwrap(); std::mem::swap(&mut f.px, back); f.w = w; f.h = h; f.seq += 1; }
     if !sl.posted.swap(true, Relaxed) { if let Some(p) = PROXY.lock().unwrap().as_ref() { let _ = p.send_event(Msg::WallFrame(slot)); } }
 }
-enum Src { Mf(Reader), Gif(Gif) }
+enum Src { Mf(Reader), Gif(Gif), Loop(std::sync::Arc<Loop>, usize, windows::Win32::Graphics::Imaging::IWICImagingFactory) }
+// A short, calm video (a GIF saved as one, say) read once: its frames kept as JPEGs, a few MB, and Windows' video player closed, which alone takes about 70 MB of RAM.
+// Kept while covered too, so coming back needs no player either; let go when another background is chosen (Wall::tick).
+struct Loop { want: Want, thin: u64, file: (u64, u64), w: u32, h: u32, frames: Vec<(Vec<u8>, i64, i64)> } // (a frame: its JPEG, its time in the video and how long it shows, 100ns)
+static LOOPS: [Mutex<Option<std::sync::Arc<Loop>>>; 2] = [Mutex::new(None), Mutex::new(None)];
+const LOOP_BYTES: usize = 12 << 20;
+const LOOP_RATE: i64 = 35_000_000; // pixels a second at most (16 frames of 1920x1080): unpacking more would cost more processor than the player does
+fn stamp(path: &str) -> (u64, u64) { std::fs::metadata(path).map_or((0, 0), |m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64))) } // (the same name saved again is another video)
+unsafe fn pictures() -> Option<windows::Win32::Graphics::Imaging::IWICImagingFactory> { windows::Win32::System::Com::CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).ok() }
+unsafe fn pack(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, px: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    use windows::Win32::{Graphics::Imaging::*, System::{Com::{StructuredStorage::PROPBAG2, STREAM_SEEK_CUR, STREAM_SEEK_SET}, Variant::VARIANT}};
+    let src = wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, w * 4, px).ok()?;
+    let conv = wic.CreateFormatConverter().ok()?; conv.Initialize(&src, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    let out = windows::Win32::UI::Shell::SHCreateMemStream(None)?;
+    let enc = wic.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).ok()?; enc.Initialize(&out, WICBitmapEncoderNoCache).ok()?;
+    let (mut f, mut bag) = (None, None); enc.CreateNewFrame(&mut f, &mut bag).ok()?; let (f, bag) = (f?, bag?);
+    let mut name = crate::wide("ImageQuality"); let _ = bag.Write(1, &PROPBAG2 { pstrName: windows::core::PWSTR(name.as_mut_ptr()), ..Default::default() }, &VARIANT::from(0.96f32));
+    f.Initialize(&bag).ok()?; f.WriteSource(&conv, std::ptr::null()).ok()?; f.Commit().ok()?; enc.Commit().ok()?;
+    let mut n = 0u64; out.Seek(0, STREAM_SEEK_CUR, Some(&mut n)).ok()?; if n == 0 { return None; } out.Seek(0, STREAM_SEEK_SET, None).ok()?;
+    let (mut b, mut got) = (vec![0u8; n as usize], 0u32); (out.Read(b.as_mut_ptr() as _, n as u32, Some(&mut got)).is_ok() && got as u64 == n).then_some(b)
+}
+unsafe fn unpack(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, jpg: &[u8], w: u32, h: u32, out: &mut Vec<u8>) -> Option<()> {
+    use windows::Win32::Graphics::Imaging::*;
+    let s = wic.CreateStream().ok()?; s.InitializeFromMemory(jpg).ok()?;
+    let f = wic.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
+    let conv = wic.CreateFormatConverter().ok()?; conv.Initialize(&f, &GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    out.resize((w * h * 4) as usize, 0); conv.CopyPixels(std::ptr::null(), w * 4, out).ok()
+}
 fn is_gif(p: &str) -> bool { p.to_lowercase().ends_with(".gif") }
 // An animated GIF, read a frame at a time with WIC and laid onto one picture as GIFs say (each frame is a patch at an offset;
 // after it shows, its patch stays, is cleared, or the picture goes back to before it). Kept at the GIF's own size: drawn center/cover.
@@ -282,6 +338,7 @@ unsafe fn open(want: &Want, hw: bool) -> Option<Reader> {
     if hw && dev.is_none() { return None; }
     let mut at = None; MFCreateAttributes(&mut at, 4).ok()?; let at: IMFAttributes = at?;
     at.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).ok()?;
+    at.SetUINT32(&MF_LOW_LATENCY, 1).ok()?; // (no stock of frames decoded ahead: 30 MB of RAM less at 1920x1080)
     if let Some(d) = &dev { at.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, d).ok()?; at.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).ok()?; }
     let path = crate::wide(&want.0);
     let r = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), &at).ok()?;
@@ -340,20 +397,29 @@ unsafe fn copy_out(s: &IMFSample, w: u32, h: u32, out: &mut Vec<u8>) -> bool {
 // The taskbar is a window of its own with a drawing surface of its own, which can't show pictures of another's. So the screen above it draws its
 // background as tall as the whole monitor, keeps the lowest rows of what it drew, and the taskbar draws those: nothing is decoded or worked out twice.
 // the lowest rows of a picture of w x `of` pixels: from row y0 down
-pub struct Cut { w: u32, of: u32, y0: u32, px: Vec<u8>, solid: bool, rings: Option<crate::nrings::Consts> } // (solid: a frame with nothing see-through; its fourth byte means nothing. rings: no pixels but how to draw them again, on the graphics card)
+// (or, with the taskbar on another side, the rows or columns there: `band`)
+pub struct Cut { w: u32, of: u32, at: Band, px: Vec<u8>, solid: bool, rings: Option<crate::nrings::Consts> } // (solid: a frame with nothing see-through; its fourth byte means nothing. rings: no pixels but how to draw them again, on the graphics card)
+pub type Band = (u32, u32, u32, u32); // left, top, width, height
+// the part of a w x h picture next to the taskbar: from `from` of the way there to its edge
+fn band(w: u32, h: u32, from: f32) -> Band {
+    let (x, y) = (((w as f32 * from) as u32).min(w.saturating_sub(1)), ((h as f32 * from) as u32).min(h.saturating_sub(1)));
+    match crate::edge() { 1 => (0, 0, w, h - y), 2 => (0, 0, w - x, h), 3 => (x, 0, w - x, h), _ => (0, y, w, h - y) }
+}
 impl Cut { pub fn of(px: &[u8], pitch: usize, w: u32, h: u32, from: f32) -> Cut {
-    let (y0, row) = (((h as f32 * from) as u32).min(h.saturating_sub(1)), w as usize * 4);
-    let mut out = Vec::with_capacity(row * (h - y0) as usize);
-    for y in y0 as usize..h as usize { out.extend_from_slice(&px[y * pitch..y * pitch + row]); }
-    Cut { w, of: h, y0, px: out, solid: true, rings: None }
+    let at = band(w, h, from); let (x, row) = (at.0 as usize * 4, at.2 as usize * 4);
+    let mut out = Vec::with_capacity(row * at.3 as usize);
+    for y in at.1 as usize..(at.1 + at.3) as usize { out.extend_from_slice(&px[y * pitch + x..y * pitch + x + row]); }
+    Cut { w, of: h, at, px: out, solid: true, rings: None }
 }
 // (from an even row: the graphics card compares neighbouring pixels in twos, and the taskbar must pair the same ones)
-pub fn rings(c: crate::nrings::Consts, w: u32, h: u32, from: f32) -> Cut { Cut { w, of: h, y0: ((h as f32 * from) as u32).min(h.saturating_sub(1)) & !1, px: vec![], solid: true, rings: Some(c) } } }
+pub fn rings(c: crate::nrings::Consts, w: u32, h: u32, from: f32) -> Cut { let (x, y, bw, bh) = band(w, h, from); Cut { w, of: h, at: (x & !1, y & !1, bw + (x & 1), bh + (y & 1)), px: vec![], solid: true, rings: Some(c) } } }
 // what one screen shows now: its height, the pictures (each: its rows, where the whole of it lies, its scale and shift), black under them, the beat
 struct Shown { n: u64, h: f32, black: bool, sky: bool, beat: f32, parts: Vec<(Rc<Cut>, D2D_RECT_F, (f32, f32, f32))> }
 thread_local! { static SHOWN: RefCell<HashMap<usize, Shown>> = RefCell::new(HashMap::new()); } // (by monitor; every window draws on the one thread)
 // Particles > Stars with no picture, video or rings behind them: a dark sky, no album glow
 pub fn sky(s: &J, other: bool) -> bool { s.get("wallDust").str() == "stars" && !(other && s.get("wallOther").str() == "none") && !crate::nrings::ground(s, other) && video(s, other).is_none() && Wall::wanted(s, other).is_none() }
+// The soft glow in the song's colour, at the right, over the background. Not over one you chose drawn in letters: it tinted them, and they changed colour with every song
+pub fn tinted(s: &J, other: bool) -> bool { !crate::nrings::ground(s, other) && !sky(s, other) && !(crate::nascii::on(s) && (video(s, other).is_some() || Wall::wanted(s, other).is_some() || !other && !s.get("wallLayers").arr().is_empty())) }
 fn drifts(s: &J) -> bool { !matches!(s.get("wallDust").str(), "" | "stars") } // (the stars stand still: drawn once, they cost nothing)
 // The taskbar shows this screen's background through itself: with Normal over the music rings, a picture, layers or stars (a video or slideshow: a
 // plain bar), and with Clear, Blurred or Frosted over anything but the album's glow, which the taskbar draws by itself
@@ -373,36 +439,36 @@ pub fn forget_shown() { SHOWN.with(|m| m.borrow_mut().clear()); } // (the monito
 #[derive(Default)]
 pub struct Under { bits: Vec<(Rc<Cut>, ID2D1Bitmap)>, rings: Option<crate::nrings::Gpu>, stars: Option<ID2D1Bitmap>, pub seen: u64 } // the taskbar's own copies, and the frame they are of
 impl Under {
-    // the background from `left` above the monitor's lower edge down; false: that screen has shown nothing yet
-    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, left: f32, s: &J, other: bool, monitor: usize) -> bool { SHOWN.with(|m| {
+    // the background of a screen `w` wide, as seen by a window that starts at `at` on it; false: that screen has shown nothing yet
+    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, at: (f32, f32), s: &J, other: bool, monitor: usize) -> bool { SHOWN.with(|m| {
         let m = m.borrow(); let Some(sh) = m.get(&monitor).filter(|s| !s.parts.is_empty() || s.sky) else { return false };
-        let up = sh.h - left;
-        let shift = |sc: f32, dx: f32, dy: f32| unsafe { rt.SetTransform(&gfx::Matrix3x2 { M11: sc, M12: 0.0, M21: 0.0, M22: sc, M31: w / 2.0 * (1.0 - sc) + dx, M32: sh.h / 2.0 * (1.0 - sc) + dy - up }) };
+        let z = crate::bar_zoom(); // (a Large bar's own units are bigger than the screen's, which `w`, `at` and what was kept are in)
+        let shift = |sc: f32, dx: f32, dy: f32| unsafe { rt.SetTransform(&gfx::Matrix3x2 { M11: sc / z, M12: 0.0, M21: 0.0, M22: sc / z, M31: (w / 2.0 * (1.0 - sc) + dx - at.0) / z, M32: (sh.h / 2.0 * (1.0 - sc) + dy - at.1) / z }) };
         let all = rect(0.0, 0.0, w, sh.h);
         shift(1.0, 0.0, 0.0);
         if sh.black { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); }
         self.bits.truncate(sh.parts.len()); if !sh.parts.iter().any(|p| p.0.rings.is_some()) { self.rings = None; }
         for (i, (c, to, (sc, dx, dy))) in sh.parts.iter().enumerate() {
-            let rows = c.of - c.y0;
             if !self.bits.get(i).is_some_and(|b| Rc::ptr_eq(&b.0, c)) {
-                let fits = self.bits.get(i).is_some_and(|b| b.0.w == c.w && b.0.of - b.0.y0 == rows && b.0.solid == c.solid);
+                let fits = self.bits.get(i).is_some_and(|b| (b.0.at.2, b.0.at.3) == (c.at.2, c.at.3) && b.0.solid == c.solid);
                 if let Some(r) = &c.rings {
-                    let Some(b) = crate::nrings::rows(&mut self.rings, rt, r, c.y0) else { self.bits.truncate(i); break };
+                    let Some(b) = crate::nrings::rows(&mut self.rings, rt, r, c.at) else { self.bits.truncate(i); break };
                     if i < self.bits.len() { self.bits[i] = (c.clone(), b); } else { self.bits.push((c.clone(), b)); }
                 }
-                else if fits && unsafe { self.bits[i].1.CopyFromMemory(None, c.px.as_ptr() as _, c.w * 4) }.is_ok() { self.bits[i].0 = c.clone(); }
+                else if fits && unsafe { self.bits[i].1.CopyFromMemory(None, c.px.as_ptr() as _, c.at.2 * 4) }.is_ok() { self.bits[i].0 = c.clone(); }
                 else {
                     let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: if c.solid { D2D1_ALPHA_MODE_IGNORE } else { D2D1_ALPHA_MODE_PREMULTIPLIED } }, dpiX: 96.0, dpiY: 96.0 };
-                    let Ok(b) = (unsafe { rt.CreateBitmap(D2D_SIZE_U { width: c.w, height: rows }, Some(c.px.as_ptr() as _), c.w * 4, &props) }) else { self.bits.truncate(i); break };
+                    let Ok(b) = (unsafe { rt.CreateBitmap(D2D_SIZE_U { width: c.at.2, height: c.at.3 }, Some(c.px.as_ptr() as _), c.at.2 * 4, &props) }) else { self.bits.truncate(i); break };
                     if i < self.bits.len() { self.bits[i] = (c.clone(), b); } else { self.bits.push((c.clone(), b)); }
                 }
             }
             shift(*sc, *dx, *dy);
-            gfx::draw(rt, &self.bits[i].1, D2D_RECT_F { top: to.top + (to.bottom - to.top) * c.y0 as f32 / c.of as f32, ..*to }, 1.0);
+            let (zx, zy) = ((to.right - to.left) / c.w as f32, (to.bottom - to.top) / c.of as f32);
+            gfx::draw(rt, &self.bits[i].1, rect(to.left + c.at.0 as f32 * zx, to.top + c.at.1 as f32 * zy, c.at.2 as f32 * zx, c.at.3 as f32 * zy), 1.0);
         }
         shift(1.0, 0.0, 0.0);
         gfx::fill(rt, all, 0.0, rgba(0, 0, 0, s.get("wallDim").num() as f32 / 100.0));
-        if !crate::nrings::ground(s, other) && !sky(s, other) && !gfx::solid(s) { gfx::radial(rt, all, 0.82 * w, 0.52 * sh.h, 0.6 * w, 0.75 * sh.h, D2D1_COLOR_F { a: 0.42, ..gfx::accent(s) }, 0.7); } // (as Home and the backdrops)
+        if tinted(s, other) && !gfx::solid(s) { gfx::radial(rt, all, 0.82 * w, 0.52 * sh.h, 0.6 * w, 0.75 * sh.h, D2D1_COLOR_F { a: 0.42, ..gfx::accent(s) }, 0.7); } // (as Home and the backdrops)
         over(rt, w, sh.h, s, sh.beat); stars(rt, &mut self.stars, w, sh.h, s);
         unsafe { rt.SetTransform(&gfx::Matrix3x2::identity()); }
         self.seen = sh.n; true
@@ -410,16 +476,29 @@ impl Under {
 }
 
 // ---------- one screen's background ----------
+// One copy on the graphics card for every monitor that shows the same picture or video (a second one cost 8 MB at 1920x1080): its name, the bitmap,
+// and the video frame last put in it. Each window draws it through a bitmap of its own (CreateSharedBitmap); gone when the last window lets go.
+struct One { key: String, bmp: ID2D1Bitmap, seq: std::cell::Cell<u64> }
+thread_local! { static ONES: RefCell<Vec<Weak<One>>> = const { RefCell::new(vec![]) }; }
+fn one(rt: &ID2D1RenderTarget, key: String, make: impl FnOnce() -> Option<ID2D1Bitmap>) -> Option<(ID2D1Bitmap, Rc<One>)> {
+    let had = ONES.with(|o| { let mut o = o.borrow_mut(); o.retain(|w| w.strong_count() > 0); o.iter().filter_map(Weak::upgrade).find(|x| x.key == key) });
+    if let Some(x) = had { let mut b = None; if unsafe { rt.CreateSharedBitmap(&ID2D1Bitmap::IID, x.bmp.as_raw() as *mut _, None, &mut b) }.is_ok() { if let Some(b) = b { return Some((b, x)); } } } // (refused, as on another graphics card: a copy of its own)
+    let bmp = make()?; let x = Rc::new(One { key, bmp: bmp.clone(), seq: Default::default() });
+    ONES.with(|o| o.borrow_mut().push(Rc::downgrade(&x))); Some((bmp, x))
+}
 #[derive(Default)]
 pub struct Wall {
-    key: String, bytes: Vec<u8>, pic: Option<ID2D1Bitmap>, // the picture (or slide) now: its name, its file, made at the screen's size
-    vid: Option<(ID2D1Bitmap, u64, u32, u32)>, // the video's frame as last copied: the bitmap, the frame's number, its size
+    key: String, bytes: Vec<u8>, pic: Option<(ID2D1Bitmap, Rc<One>)>, // the picture (or slide) now: its name, its file, made at the screen's size
+    vid: Option<(ID2D1Bitmap, u64, u32, u32, Rc<One>)>, // the video's frame as last copied: the bitmap, the frame's number, its size, the copy the monitors share
     tilt: (f32, f32), beat: f32, drawn: Option<Instant>, hour: u16,
     fit: String, // the wallFit the picture was made for (Fill: cropped to the screen; the others: whole)
     pub rings: crate::nrings::Rings, // the music rings (wallRings), instead of the picture or video; or the circle of bars on top of it
-    ink: crate::nink::Ink, // the moving ink (wallInk), instead of the picture or video too
+    rain: crate::nrain::Rain, // the rain on the glass (wallDust "rain")
+    pub plain: bool, // no letters here now (the Music page, wallAsciiMusic)
+    ascii: crate::nascii::Ascii, // the background in letters (wallAscii)
+    pub ink: crate::nink::Ink, // the moving ink (wallInk), instead of the picture or video too
     circle: Option<ID2D1Bitmap>, stars: Option<ID2D1Bitmap>, // this frame's circle of bars, drawn last (`front`); the little stars (Particles > Stars)
-    bar: bool, pic_low: Option<Rc<Cut>>, vid_low: Option<Rc<Cut>>, // the taskbar carries this background on: the lowest rows of the picture and of the video's frame
+    bar: Option<u8>, pic_low: Option<Rc<Cut>>, vid_low: Option<Rc<Cut>>, // the taskbar carries this background on: the lowest rows of the picture and of the video's frame
     layers: Vec<(String, Vec<u8>, Option<ID2D1Bitmap>, Option<Rc<Cut>>)>, layers_key: String, // parallax layers (wallLayers, files in data\decor): each its name, bytes, and as drawn (made at the screen's size)
 }
 fn on(s: &J, k: &str) -> bool { !s.get(k).str().is_empty() }
@@ -476,11 +555,13 @@ impl Wall {
             self.layers = want.iter().map(|f| self.layers.iter().position(|l| l.0 == *f).map_or_else(|| (f.to_string(), vec![], None, None), |i| self.layers[i].clone())).collect();
             for l in self.layers.iter().filter(|l| l.1.is_empty()) { net::ask(proxy, id, &format!("wall/L:{}", l.0), format!("/decor/{}", l.0), false, 0); }
         }
+        if !other { for (i, l) in LOOPS.iter().enumerate() { let mut l = l.lock().unwrap(); if l.is_some() && !shows(s, false, i) && !shows(s, true, i) { *l = None; } } } // (another background: the kept loop is let go)
         if s.get("beta").has_str("walltime") && local_hour() != self.hour { redraw = true; }
         let moving = !still(s) && self.moves(s, other, on(s, "wallBeat") && PLAYING.load(Relaxed), s.get("wallMotion").str() == "mouse" && self.tilt != tilt_goal(hwnd));
         let rings = crate::nrings::on(s, other);
         if rings && !still(s) && self.rings.moving(s, PLAYING.load(Relaxed)) && self.drawn.map_or(true, |t| t.elapsed() >= self.rings.period(PLAYING.load(Relaxed))) { redraw = true; }
         if self.vid.is_some() && video(s, other).is_none() { redraw = true; } // (the video ended or would not play: its last frame goes)
+        if crate::nascii::moves(s) && !self.plain && !still(s) && self.drawn.map_or(true, |t| t.elapsed() >= crate::nascii::PERIOD) { redraw = true; }
         let video_on = !crate::nrings::ground(s, other) && self.paced(s, other) && !still(s);
         if moving && !video_on && self.drawn.map_or(true, |t| t.elapsed() >= period(s)) { redraw = true; } // (with a video, its frames pace the drawing)
         let wait = if moving && gif(s, other) { period(s) * 2 } else { Duration::from_millis(400) }; // (a GIF may bring few frames: what moves over it does not wait for them)
@@ -499,18 +580,24 @@ impl Wall {
         }
         self.bytes = body; self.pic = None; true
     }
-    pub fn forget(&mut self) { self.rings.forget(); self.ink.forget(); self.circle = None; self.stars = None; self.pic = None; self.vid = None; for l in &mut self.layers { l.2 = None; } } // (a new drawing surface: bitmaps are made again)
+    // standing still on battery, the light round the cover was drawn where the cover was a frame ago: one more frame puts it right
+    pub fn late(&self, s: &J) -> bool { still(s) && crate::nink::on(s, false) && crate::nink::edge(s) && self.ink.late() }
+    pub fn forget(&mut self) {
+        let mine: Vec<*const One> = self.pic.iter().map(|p| Rc::as_ptr(&p.1)).chain(self.vid.iter().map(|v| Rc::as_ptr(&v.4))).collect(); ONES.with(|o| o.borrow_mut().retain(|w| !mine.contains(&w.as_ptr()))); // (its surface may be lost, and these with it: nobody takes them over. Another window's copy stays, or a window's first drawing would end the sharing)
+        self.rings.forget(); self.ink.forget(); self.rain = Default::default(); self.ascii = Default::default(); self.circle = None; self.stars = None; self.pic = None; self.vid = None; for l in &mut self.layers { l.2 = None; } } // (a new drawing surface: bitmaps are made again)
     // Under everything: the picture or video, moved as chosen, darkened a little so what is on it stays readable.
     // True when something was drawn (the album's glow is then left out: the background you chose is the background).
     // h: the window's height, or the whole monitor's when the taskbar carries it on (`bar_sees`): then its lowest rows are kept for the bar on `monitor`
     pub fn under(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, s: &J, px: (u32, u32), other: bool, hwnd: isize, monitor: usize) -> bool {
-        let bar = bar_sees(s, other);
-        if bar != self.bar { self.bar = bar; self.pic = None; self.vid = None; (self.pic_low, self.vid_low) = (None, None); for l in &mut self.layers { l.2 = None; l.3 = None; } }
+        let bar = bar_sees(s, other); let seen = bar.then(crate::edge); // (and from which side)
+        if seen != self.bar { self.bar = seen; self.pic = None; self.vid = None; (self.pic_low, self.vid_low) = (None, None); for l in &mut self.layers { l.2 = None; l.3 = None; } }
         let dt = self.drawn.map_or(0.0, |t| t.elapsed().as_secs_f32().min(0.2));
         self.drawn = Some(Instant::now()); self.hour = local_hour();
         // the beat: bass, risen at once, falling back over ~0.4s (only while music plays)
+        if crate::nrain::on(s) { crate::nrain::step(monitor, PLAYING.load(Relaxed), still(s)); }
+        crate::nascii::step(s, PLAYING.load(Relaxed), still(s));
         let held = still(s); // (on battery, as chosen: nothing moves, the video stops on the frame it shows)
-        SPEED.store((s.get("wallSpeed").str().parse::<f32>().unwrap_or(1.0) * 100.0).round() as u64, Relaxed);
+        if !other { SPEED.store((s.get("wallSpeed").str().parse::<f32>().unwrap_or(1.0) * 100.0).round() as u64, Relaxed); } // (the main screen says: while its slider is dragged the others still have the old one)
         let beat_on = on(s, "wallBeat") && PLAYING.load(Relaxed) && !held;
         if beat_on { BEAT_AT.store(ms(), Relaxed); let sp = crate::media::spectrum(16); let b = sp.iter().take(3).fold(0.0f32, |a, v| a.max(*v)); self.beat = if b > self.beat { b } else { (self.beat - dt * 2.5).max(b) }; } else { self.beat = 0.0; }
         // how it moves: a scale about the middle and a shift
@@ -523,31 +610,32 @@ impl Wall {
             _ => (1.0, 0.0, 0.0),
         };
         if matches!(s.get("wallBeat").str(), "zoom" | "both") { sc *= 1.0 + 0.03 * self.beat; }
+        if crate::nink::on(s, other) && crate::nink::edge(s) { sc = 1.0; } // (the edge light sits on the screen's edges and round the cover: never zoomed or moved)
         if sc == 1.0 { (dx, dy) = (0.0, 0.0); }
         let mut was = gfx::Matrix3x2::identity();
         unsafe { rt.GetTransform(&mut was); rt.SetTransform(&gfx::Matrix3x2 { M11: sc, M12: 0.0, M21: 0.0, M22: sc, M31: was.M31 + w / 2.0 * (1.0 - sc) + dx, M32: was.M32 + h / 2.0 * (1.0 - sc) + dy }); }
         let all = rect(0.0, 0.0, w, h);
         let fit = match s.get("wallFit").str() { f @ ("fit" | "stretch" | "centre") => f, _ => "fill" };
-        if fit != self.fit { self.fit = fit.to_string(); self.pic = None; }
+        if fit != self.fit { self.fit = fit.to_string(); self.pic = None; self.vid = None; }
         let k = px.0 as f32 / w.max(1.0);
         let playing = PLAYING.load(Relaxed) && !held;
         let rings = if crate::nrings::on(s, other) { if playing { BEAT_AT.store(ms(), Relaxed); } self.rings.frame(rt, s, px, if held { 0.0 } else { dt }, playing, bar && !crate::nrings::circle(s)) } else { self.rings = Default::default(); None }; // (off: its memory on the graphics card let go)
         let ringing = rings.is_some() && !held && self.rings.moving(s, playing);
         let rings = if crate::nrings::circle(s) { self.circle = rings; None } else { self.circle = None; rings };
         let ink = crate::nink::on(s, other); if !ink { self.ink = Default::default(); }
-        let rings = if ink { self.ink.frame(rt, s, px, if held { 0.0 } else { dt }, bar) } else { rings }; let low = if ink { &self.ink.low } else { &self.rings.low };
+        let rings = if ink { self.ink.frame(rt, s, px, if held { 0.0 } else { dt }, playing, bar) } else { rings }; let low = if ink { &self.ink.low } else { &self.rings.low };
         let vid = if rings.is_some() { None } else { video(s, other) };
         let paced = vid.is_some() && self.paced(s, other); // (a video: its frames pace the drawing, `tick`)
         let slow = paced && gif(s, other);
-        if rings.is_none() && fit != "fill" && (vid.is_some() || !self.bytes.is_empty()) { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); } // (the bars round a whole picture: black, as Windows does)
+        let black = rings.is_none() && fit != "fill" && (vid.is_some() || !self.bytes.is_empty()); if black { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); } // (the bars round a whole picture: black, as Windows does)
         let mut parts = vec![]; let mut keep = |c: &Option<Rc<Cut>>, to: D2D_RECT_F, m: (f32, f32, f32)| if let (true, Some(c)) = (bar, c) { parts.push((c.clone(), to, m)); };
         let drew = if let Some(b) = &rings { self.vid = None; gfx::draw(rt, b, all, 1.0); keep(low, all, (sc, dx, dy)); true } else if let Some((path, slot)) = vid {
-            let part = match s.get("wallSize").str() { "half" => 2, "quarter" => 1, _ => 4 }; // (from the setting: worked out from the width, two monitors could differ and open it again and again)
+            let part = match s.get("wallSize").str() { "half" => 2, "quarter" => 1, "full" | "" if !(crate::nascii::on(s) && (other || crate::nascii::on_music(s))) => 4, _ => 2 }; // (drawn in letters everywhere, half is all they can show: four looks at the picture across a letter) // (from the setting: worked out from the width, two monitors could differ and open it again and again)
             let (vw, vh) = (px.0 * part / 4, px.1 * part / 4);
             if !held || self.vid.is_none() { want(slot, &path, vw, vh, fps(s), part, !other); } // (paused with no frame yet, as when duskscape. starts on battery: one is fetched to stand still on)
-            self.frame(rt, slot);
+            self.frame(rt, slot, px);
             let vk = k * vw as f32 / px.0.max(1) as f32; // (a smaller video size: its pixels stand for bigger ones on screen)
-            if let Some((b, _, bw, bh)) = &self.vid { place(rt, b, *bw as f32, *bh as f32, all, fit, vk); keep(&self.vid_low, lands(*bw as f32, *bh as f32, all, fit, vk), (sc, dx, dy)); true } else { let d = self.picture(rt, px, all, k); if let Some(to) = d { keep(&self.pic_low, to, (sc, dx, dy)); } d.is_some() }
+            if let Some((b, _, bw, bh, _)) = &self.vid { place(rt, b, *bw as f32, *bh as f32, all, fit, vk); keep(&self.vid_low, lands(*bw as f32, *bh as f32, all, fit, vk), (sc, dx, dy)); true } else { let d = self.picture(rt, px, all, k); if let Some(to) = d { keep(&self.pic_low, to, (sc, dx, dy)); } d.is_some() }
         } else { self.vid = None; let d = self.picture(rt, px, all, k); if let Some(to) = d { keep(&self.pic_low, to, (sc, dx, dy)); } d.is_some() };
         // parallax: each layer over the last, moved further the nearer it is (with Motion off, all still and lined up)
         let sky = sky(s, other); let mut drew = drew || sky;
@@ -560,47 +648,59 @@ impl Wall {
             gfx::draw(rt, b, all, 1.0); drew = true; keep(&l.3, all, (ls, lx, ly));
         }
         unsafe { rt.SetTransform(&was); }
-        let black = rings.is_none() && !sky && fit != "fill";
         SHOWN.with(|m| { let mut m = m.borrow_mut(); if bar {
             let same = |o: &&Shown| !drifts(s) && (o.h, o.sky, o.black, o.beat) == (h, sky, black, self.beat) && o.parts.len() == parts.len() && o.parts.iter().zip(&parts).all(|(a, b)| Rc::ptr_eq(&a.0, &b.0) && a.1 == b.1 && a.2 == b.2); // (a still background: the screen drawn again for something on it must not draw the taskbar again each time)
             let n = m.get(&monitor).filter(same).map_or_else(|| FRAMES.fetch_add(1, Relaxed) + 1, |o| o.n); m.insert(monitor, Shown { n, h, sky, black, beat: self.beat, parts }); } else { m.remove(&monitor); } });
         if drew { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, s.get("wallDim").num() as f32 / 100.0)); } // (Settings > Background > Darkness, 38% unless changed)
         let moving = !held && self.moves(s, other, beat_on, self.tilt != goal);
-        let next = if ringing { self.rings.period(playing) } else if slow { period(s) * 2 } else { period(s) };
+        let moving = moving && (!paced || slow) || ringing; let flick = !moving && (!paced || slow) && crate::nascii::moves(s) && !self.plain && !held; // (letters that swap over something still: about eight frames a second do)
+        let next = if ringing { self.rings.period(playing) } else if flick { crate::nascii::PERIOD } else if slow { period(s) * 2 } else { period(s) };
         if ringing { PACE.store(ms() << 4 | self.rings.pace(playing).min(15) as u64, Relaxed); }
-        DUE[other as usize].store(if moving && (!paced || slow) || ringing { ms() + next.as_millis() as u64 } else { 0 }, Relaxed);
+        FLICK[other as usize].store(flick, Relaxed); DUE[other as usize].store(if moving || flick { ms() + next.as_millis() as u64 } else { 0 }, Relaxed);
         drew
     }
     // Over the background (under everything else): the beat's glow, the drifting specks, the time of day's tint; the stars
-    pub fn over(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, s: &J) { over(rt, w, h, s, self.beat); stars(rt, &mut self.stars, w, h, s); }
+    pub fn over(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, s: &J) {
+        over(rt, w, h, s, self.beat); stars(rt, &mut self.stars, w, h, s);
+    }
+    // the letters it is all drawn in, then the rain, over everything that is background (the Music page's big cover too)
+    pub fn rain(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, s: &J) {
+        if crate::nascii::on(s) && !self.plain { self.ascii.draw(rt, rect(0.0, 0.0, w, h), (0.0, 0.0), s, 1.0); } else { self.ascii = Default::default(); }
+        if crate::nrain::on(s) { self.rain.draw(rt, rect(0.0, 0.0, w, h), (0.0, 0.0), (w, h), crate::nrain::now()); } else { self.rain = Default::default(); } // (off: its program let go)
+    }
     // ...and over those (and the Music page's cover colours): the circle of bars, never darkened or moved with the background
     pub fn front(&self, rt: &ID2D1RenderTarget, w: f32, h: f32) { if let Some(b) = &self.circle { gfx::draw(rt, b, rect(0.0, 0.0, w, h), 1.0); } }
     // where the whole picture went (None: there is none)
     fn picture(&mut self, rt: &ID2D1RenderTarget, px: (u32, u32), all: D2D_RECT_F, k: f32) -> Option<D2D_RECT_F> {
-        let bar = self.bar; let low = |p: &gfx::Px| bar.then(|| Rc::new(Cut { solid: false, ..Cut::of(&p.px, p.w as usize * 4, p.w, p.h, 0.85) }));
+        let bar = self.bar.is_some(); let low = |p: &gfx::Px| bar.then(|| Rc::new(Cut { solid: false, ..Cut::of(&p.px, p.w as usize * 4, p.w, p.h, 0.8) }));
+        let name = |b: &[u8], fit: &str| { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); b.hash(&mut h); format!("pic {:x} {fit} {px:?} {k}", h.finish()) }; // (by its bytes: `key` already names the next one while that is on its way)
         if self.fit == "fill" {
-            if self.pic.is_none() && !self.bytes.is_empty() { let p = gfx::decode_cover(&self.bytes, px.0, px.1); self.pic_low = p.as_ref().and_then(low); self.pic = p.and_then(|p| gfx::bitmap(rt, &p, k)); }
-            gfx::draw(rt, self.pic.as_ref()?, all, 1.0); return Some(all);
+            if self.pic.is_none() && !self.bytes.is_empty() { let read = || gfx::decode_cover(&self.bytes, px.0, px.1); let p = if bar { read() } else { None }; self.pic_low = p.as_ref().and_then(low); self.pic = one(rt, name(&self.bytes, &self.fit), || p.or_else(read).and_then(|p| gfx::bitmap(rt, &p, k))); }
+            gfx::draw(rt, &self.pic.as_ref()?.0, all, 1.0); return Some(all);
         }
         // the whole picture, made no bigger than the screen (a huge photo would cost its full size in memory), one bitmap pixel = one DIP
         if self.pic.is_none() && !self.bytes.is_empty() {
             let at = if self.fit == "stretch" { Some(px) } else { gfx::size_of(&self.bytes).map(|(iw, ih)| { let sc = (px.0 as f32 / iw as f32).min(px.1 as f32 / ih as f32).min(1.0); (((iw as f32 * sc).round() as u32).max(1), ((ih as f32 * sc).round() as u32).max(1)) }) };
-            let p = at.and_then(|a| gfx::decode(&self.bytes, Some(a), None)); self.pic_low = p.as_ref().and_then(low); self.pic = p.and_then(|p| gfx::bitmap(rt, &p, 1.0));
+            let read = || at.and_then(|a| gfx::decode(&self.bytes, Some(a), None)); let p = if bar { read() } else { None }; self.pic_low = p.as_ref().and_then(low); self.pic = one(rt, name(&self.bytes, &self.fit), || p.or_else(read).and_then(|p| gfx::bitmap(rt, &p, 1.0)));
         }
-        let b = self.pic.as_ref()?;
+        let b = &self.pic.as_ref()?.0;
         let sz = unsafe { b.GetSize() };
         place(rt, b, sz.width, sz.height, all, &self.fit, k); Some(lands(sz.width, sz.height, all, &self.fit, k))
     }
-    // the newest decoded frame into this screen's bitmap (one copy per new frame)
-    fn frame(&mut self, rt: &ID2D1RenderTarget, slot: usize) {
+    // the newest decoded frame into the bitmap the monitors share (one copy per new frame)
+    fn frame(&mut self, rt: &ID2D1RenderTarget, slot: usize, px: (u32, u32)) {
         let f = SLOTS[slot].frame.lock().unwrap();
         if f.w == 0 || f.px.len() < (f.w * f.h * 4) as usize { return; }
+        let key = format!("vid {slot} {} {}", f.w, f.h); if self.vid.as_ref().is_some_and(|v| v.4.key != key) { self.vid = None; } // (the other video now: its frames must not go into the copy another monitor shows)
         if self.vid.as_ref().is_some_and(|v| v.1 == f.seq) { return; }
-        if !self.vid.as_ref().is_some_and(|v| v.2 == f.w && v.3 == f.h) {
+        if self.vid.is_none() {
             let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0, dpiY: 96.0 };
-            self.vid = unsafe { rt.CreateBitmap(D2D_SIZE_U { width: f.w, height: f.h }, None, 0, &props) }.ok().map(|b| (b, 0, f.w, f.h));
+            self.vid = one(rt, key, || unsafe { rt.CreateBitmap(D2D_SIZE_U { width: f.w, height: f.h }, None, 0, &props) }.ok()).map(|(b, x)| (b, 0, f.w, f.h, x));
         }
-        if let Some(v) = self.vid.as_mut() { if unsafe { v.0.CopyFromMemory(None, f.px.as_ptr() as _, f.w * 4) }.is_ok() { v.1 = f.seq; self.vid_low = self.bar.then(|| Rc::new(Cut::of(&f.px, f.w as usize * 4, f.w, f.h, 0.85))); } }
+        if let Some(v) = self.vid.as_mut() { if v.4.seq.get() == f.seq || unsafe { v.0.CopyFromMemory(None, f.px.as_ptr() as _, f.w * 4) }.is_ok() { v.1 = f.seq; v.4.seq.set(f.seq); // (another monitor may have put this frame in already)
+            // (Fill crops a video of another shape than the screen: the lowest rows seen are not the lowest it has)
+            let (a, b) = (f.w as f32 / f.h as f32, px.0 as f32 / px.1.max(1) as f32); let seen = if self.fit != "fill" { 1.0 } else if crate::edge() > 1 { (b / a).min(1.0) } else { (a / b).min(1.0) };
+            self.vid_low = self.bar.map(|_| Rc::new(Cut::of(&f.px, f.w as usize * 4, f.w, f.h, 0.5 + 0.3 * seen))); } }
     }
 }
 // Particles > Stars: small faint stars that stand still, one square of them (kept in `kept`) laid side by side
@@ -674,6 +774,20 @@ fn local_hour() -> u16 { crate::nhome::local_time().hour }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn letters_keep_the_backgrounds_own_colours() {
+        let t = |s: &str| tinted(&J::parse(s), false);
+        assert!(t(r#"{"wallpaper":"image/jpeg"}"#) && !t(r#"{"wallpaper":"image/jpeg","wallAscii":"still"}"#));
+        assert!(t(r#"{"wallAscii":"still"}"#)); // (with no background of your own the glow is all there is to draw)
+    }
+    #[test]
+    fn a_kept_frame_looks_the_same() { unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        let (w, h) = (64u32, 48u32); let px: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x * 4) as u8, (y * 5) as u8, 90, 255])).collect();
+        let (wic, mut out) = (pictures().unwrap(), vec![]); let j = pack(&wic, &px, w, h).unwrap(); assert!(j.len() < px.len() / 3, "{}", j.len());
+        unpack(&wic, &j, w, h, &mut out).unwrap(); assert_eq!(out.len(), px.len());
+        assert!(px.chunks(4).zip(out.chunks(4)).all(|(a, b)| (0..3).all(|i| a[i].abs_diff(b[i]) < 10)));
+    } }
     // the taskbar's strip is, pixel for pixel, the bottom of the background above it: rings, a picture filled, fitted and drifting, with a layer over it
     #[test]
     fn the_bar_carries_the_background_on() {
@@ -683,10 +797,11 @@ mod tests {
         let (bw, bh) = (400u32, 300u32); let mut bmp = b"BM".to_vec();
         for v in [54 + bw * bh * 4, 0, 54, 40, bw, bh] { bmp.extend(v.to_le_bytes()); } bmp.extend([1, 0, 32, 0]); for v in [0u32; 6] { bmp.extend(v.to_le_bytes()); }
         for y in 0..bh { for x in 0..bw { bmp.extend([(x * 255 / bw) as u8, (y * 255 / bh) as u8, ((x + y) / 4) as u8, 255]); } }
+        for side in 0..4u8 { crate::EDGE_TEST.set(side); let (bx, by, bw2, bh2) = [(0, h - bar, w, bar), (0, 0, w, bar), (0, 0, bar, h), (w - bar, 0, bar, h)][side as usize];
         for (i, set) in [r#""wallRings":"silk""#, r#""wallDust":"stars","barLook":"clear""#, r#""wallRings":"chrome","wallRingShape":"lines""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear","wallFit":"fit""#, r#""wallpaper":true,"wallLayers":["a"],"wallBeat":"zoom","barLook":"blur""#, r#""wallpaper":true,"wallFit":"stretch""#, r#""wallInk":"water""#, r#""wallInk":"bubble""#].iter().enumerate() {
             let s = J::parse(&format!(r##"{{"extras":["taskbar"],"accent":"#e8173f","wallDim":20,{set}}}"##));
             assert!(bar_sees(&s, false), "{i}");
-            let ((big, a), (small, b)) = (gfx::offscreen(w, h, 1.0).unwrap(), gfx::offscreen(w, bar, 1.0).unwrap());
+            let ((big, a), (small, b)) = (gfx::offscreen(w, h, 1.0).unwrap(), gfx::offscreen(bw2, bh2, 1.0).unwrap());
             let mut wall = Wall { bytes: bmp.clone(), layers: if set.contains("Layers") { vec![("a".into(), bmp.clone(), None, None)] } else { vec![] }, ..Default::default() };
             let mut under = Under::default();
             for _ in 0..2 { // (twice: the second time the taskbar only refreshes its copy)
@@ -696,21 +811,21 @@ mod tests {
                 if sky { wall.over(&a, w as f32, h as f32, &s); }
                 if !crate::nrings::ground(&s, false) && !sky { gfx::radial(&a, rect(0.0, 0.0, w as f32, h as f32), 0.82 * w as f32, 0.52 * h as f32, 0.6 * w as f32, 0.75 * h as f32, D2D1_COLOR_F { a: 0.42, ..gfx::accent(&s) }, 0.7); }
                 unsafe { a.EndDraw(None, None).unwrap(); b.BeginDraw(); b.Clear(None); }
-                assert!(under.draw(&b, w as f32, bar as f32, &s, false, 90 + i));
+                assert!(under.draw(&b, w as f32, (bx as f32, by as f32), &s, false, 90 + i));
                 unsafe { b.EndDraw(None, None).unwrap(); }
             }
             assert_eq!(under.seen, shown(90 + i));
             if set.contains("stretch") { wall.under(&a, w as f32, h as f32, &s, (w, h), false, 0, 90 + i); assert_eq!(under.seen, shown(90 + i)); } // (nothing moved: the taskbar is not drawn again)
-            let (mut pa, mut pb) = (vec![0u8; (w * h * 4) as usize], vec![0u8; (w * bar * 4) as usize]);
-            unsafe { big.CopyPixels(std::ptr::null(), w * 4, &mut pa).unwrap(); small.CopyPixels(std::ptr::null(), w * 4, &mut pb).unwrap(); }
-            let end = &pa[(w * (h - bar) * 4) as usize..]; assert!(end.chunks(4).any(|c| c[..3].iter().any(|v| *v > 20)), "{i}: nothing there");
-            let worst = end.iter().zip(&pb).map(|(a, b)| a.abs_diff(*b)).max().unwrap(); assert!(worst <= 4, "{i}: off by {worst}");
-        }
+            let (mut pa, mut pb) = (vec![0u8; (w * h * 4) as usize], vec![0u8; (bw2 * bh2 * 4) as usize]);
+            unsafe { big.CopyPixels(std::ptr::null(), w * 4, &mut pa).unwrap(); small.CopyPixels(std::ptr::null(), bw2 * 4, &mut pb).unwrap(); }
+            let end: Vec<u8> = (by..by + bh2).flat_map(|y| pa[((y * w + bx) * 4) as usize..((y * w + bx + bw2) * 4) as usize].to_vec()).collect(); assert!(side > 1 && set.contains("fit") || if set.contains("Ink") { &pa } else { &end }.chunks(4).any(|c| c[..3].iter().any(|v| *v > 20)), "side {side}, {i}: nothing there"); // (a fitted picture leaves the sides empty, and ink is not at every edge all the time)
+            let worst = end.iter().zip(&pb).map(|(a, b)| a.abs_diff(*b)).max().unwrap(); assert!(worst <= 4, "side {side}, {i}: off by {worst}");
+        } } crate::EDGE_TEST.set(0);
         // a picture, then a video's frame of the same size, whose fourth bytes mean nothing: drawn as on a new copy
         let (s, (small, b)) = (J::parse("{}"), gfx::offscreen(8, 4, 1.0).unwrap());
         let draw = |u: &mut Under, solid: bool, a: u8| { let c = Rc::new(Cut { solid, ..Cut::of(&[90, 60, 30, a].repeat(32), 32, 8, 4, 0.0) });
             SHOWN.with(|m| m.borrow_mut().insert(80, Shown { n: 1, h: 4.0, black: false, sky: false, beat: 0.0, parts: vec![(c, rect(0.0, 0.0, 8.0, 4.0), (1.0, 0.0, 0.0))] }));
-            let mut px = vec![0u8; 128]; unsafe { b.BeginDraw(); b.Clear(Some(&rgba(255, 255, 255, 1.0))); assert!(u.draw(&b, 8.0, 4.0, &s, false, 80)); b.EndDraw(None, None).unwrap(); small.CopyPixels(std::ptr::null(), 32, &mut px).unwrap(); } px };
+            let mut px = vec![0u8; 128]; unsafe { b.BeginDraw(); b.Clear(Some(&rgba(255, 255, 255, 1.0))); assert!(u.draw(&b, 8.0, (0.0, 0.0), &s, false, 80)); b.EndDraw(None, None).unwrap(); small.CopyPixels(std::ptr::null(), 32, &mut px).unwrap(); } px };
         let mut used = Under::default(); draw(&mut used, false, 255); assert_eq!(draw(&mut used, true, 0), draw(&mut Under::default(), true, 0));
         // the circle of bars leaves every background as it is; stars are a sky only where nothing else is
         let is = |t: &str| { let s = J::parse(t); (crate::nrings::on(&s, false), crate::nrings::ground(&s, false), sky(&s, false)) };

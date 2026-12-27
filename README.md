@@ -7,8 +7,8 @@
 A desktop for Windows 11 that moves with your music. It sits behind your windows, where the desktop normally is, and puts
 your music, games, apps and PC stats in one place, coloured by the album you are playing. Its own taskbar and search are there if you want them.
 
-Windows 11. Free. Everything stays on your PC: duskscape. goes online only for three things, all off until you switch
-them on: the weather on Home (the town you typed goes to Open-Meteo), album covers in Spotify's queue (song names go to Deezer) and
+Windows 11. Free. Everything stays on your PC: duskscape. goes online only for four things, all off until you switch
+them on: the weather on Home (the town you typed goes to Open-Meteo), album covers in Spotify's queue (song names go to Deezer), lyrics (the song's name and artist go to LRCLIB) and
 "Tell me when there's a new version" (it asks GitHub for the newest version's number when duskscape. starts, then once a day). It never downloads or installs an update by itself.
 
 ## What it does
@@ -25,22 +25,26 @@ them on: the weather on Home (the town you typed goes to Open-Meteo), album cove
   search index, with previews, "Run as administrator" and "Open file location". Right-click a result for the same.
 - **Taskbar** (optional): pinned and open apps as icons, live previews when you hover, right-click menu. The Windows
   taskbar is only hidden while duskscape.'s is on, and comes back by itself if duskscape. ever stops.
-- **Right-click the background** for the normal Windows desktop menu.
+  It can sit on any side of the screen, in three sizes.
+- **Right-click the background** for new folder, display settings, Personalize, Terminal, duskscape.'s settings and
+  Close duskscape. "Show more options" is Windows' own desktop menu (View, Sort by, New, what other programs add), in the same look.
 - **Second monitor**: shows the backdrop with a "Move duskscape. here" button.
 - **Edit look**: click anything on screen and change its colours, outline, roundness, size, font, or drag it somewhere
   else and stretch it. One thing at a time or a whole group.
 - **Your own widgets**: in Edit look, "+ Add" puts PC stats (ring, bar, number or graph), weather, a calendar, a to-do list
   or a music visualizer anywhere, on your other monitors too. Ctrl+click several things and "Save as widget" to keep them
   as one, or export them as a `.duskscapewidget` file for someone else. A widget is only data: it can't run anything.
-- **Layouts**: five arrangements of the Home page to pick from: Cover, Minimal, Stage, Headline, and Empty (you add the parts you want).
+- **Layouts**: eight arrangements of the Home page to pick from: Cover, Minimal, Stage, Headline, Focus, Edge, Picture, and Empty (you add the parts you want).
+- **Backgrounds**: a picture, slideshow, video or GIF of your own (with a speed slider), music rings, moving ink or rain on the glass,
+  and any of them drawn in small letters (ASCII).
 - **Style**: Mix (the album colour behind everything), Solid (one flat colour) and Neon.
-- **Themes**: pick one of 14 ready-made looks (each shown before it is used, and easy to undo), save your whole look as one file to share, or load someone else's.
+- **Themes**: pick one of 18 ready-made looks (each shown before it is used, and easy to undo), save your whole look as one file to share, or load someone else's.
 - **First-run setup**: on a fresh copy, duskscape. finds your own apps, Steam games and folders and lets you tick what you want.
 - **Look switches** (Customize), each next to what it changes: colours that follow the album cover, a full now-playing
   Music page, bigger text and tiles, high contrast. Fourteen colour themes, with "Back to my colours".
 - **PC tweaks** (an extra): Windows settings grouped by what you get (faster games, a quicker PC, fewer ads, more privacy, a
-  tidier Start menu and taskbar, quieter notifications, less clutter), with a search box, each in plain words with what it costs, an Undo on each and one "Undo everything duskscape. changed"; the few with
-  a real trade-off are folded away under More, beside optional removal of preinstalled apps; your tweaks saved to a file and loaded on another PC; and advice for your own parts (memory profile, BIOS, overclocking).
+  tidier Start menu and taskbar, quieter notifications, less clutter), with a search box, each in plain words with what it costs, each undone by switching it off, or all at once in "Save and undo"; the few with
+  a real trade-off are folded away under More in their group; optional removal of preinstalled apps; your tweaks saved to a file and loaded on another PC; and advice for your own parts (memory profile, BIOS, overclocking).
 - **Its own taskbar** in place of Windows', with the apps you have pinned (untick it in the first setup, or in Settings > Taskbar, to keep Windows' own).
 - **Extras**, all off until you switch them on in Settings: Windows key opens duskscape.'s search, number keys
   switch page, microphone picker, screenshot (a Home button and a search tab), clipboard in search, quick notes, close frozen apps, clear old temp files.
@@ -53,7 +57,7 @@ them on: the weather on Home (the town you typed goes to Open-Meteo), album cove
 
 duskscape.'s own taskbar takes the place of Windows' (with the apps you have pinned there) unless you untick it in the setup; switch it any time in Settings > Taskbar.
 
-- **Close it:** the power button in the top-right corner, then **Close duskscape.**
+- **Close it:** right-click the background, or the power button in the top-right corner, then **Close duskscape.**
 - **Update it:** open a newer duskscape-setup.exe. Your settings stay.
 - **Remove it:** Windows Settings > Apps > Installed apps > duskscape. > Uninstall. It asks whether to delete your settings too.
 
@@ -85,8 +89,8 @@ their own licences: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Made by 
 ## Known limits
 
 - Win+D ("show desktop") still hides duskscape.; it sits on top of the real desktop rather than replacing it.
-- The Windows-key extra listens for that one key. The listener is removed completely while a fullscreen game or video
-  is in front, so it is not present inside games. It never touches a game's files or memory.
+- The Windows-key extra listens for that one key. The listener is removed completely while Valorant or
+  League of Legends runs, or any game you set to "off" in its game profile; in other games it stays on. It never touches a game's files or memory.
 - "Pin" and "Unpin" on duskscape.'s taskbar only change duskscape.'s own list. Windows does not let apps edit its pin list.
 - The Spotify queue is read from the open Spotify app, which must be restarted once in a readable mode (duskscape. offers the
   button). It needs Spotify in English with its Queue panel open, and can break when Spotify changes its design.

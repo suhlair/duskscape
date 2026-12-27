@@ -84,7 +84,8 @@ fn jpg_size(f: &str) -> Option<(u32, u32)> {
     None
 }
 pub fn steam_cover(base: &str, appid: &str) -> Option<String> {
-    if let Some(c) = st().games.covers.get(appid).filter(|c| c.0.as_deref().map_or(c.1.elapsed().as_secs() < 300, exists)) { return c.0.clone(); }   // a found cover is looked up again if Steam moved or removed the file
+    let was = st().games.covers.get(appid).cloned();   // (looked for after the hub's lock is let go: the drive may be asleep)
+    if let Some(c) = was.filter(|c| c.0.as_deref().map_or(c.1.elapsed().as_secs() < 300, exists)) { return c.0; }   // a found cover is looked up again if Steam moved or removed the file
     let (dir, mut jpgs) = (join(&[base, "appcache", "librarycache", appid]), vec![]);
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();

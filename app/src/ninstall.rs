@@ -108,7 +108,7 @@ fn link_to(lnk: &str) -> Option<PathBuf> { unsafe {
     let mut b = [0u16; 1024]; l.GetPath(&mut b, std::ptr::null_mut(), 0).ok()?;
     Some(PathBuf::from(String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0)?])))
 } }
-fn make_link(lnk: &str, root: &Path) -> bool { (|| unsafe {
+pub(crate) fn make_link(lnk: &str, root: &Path) -> bool { (|| unsafe {
     use windows::Win32::{System::Com::*, UI::Shell::*};
     let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
     l.SetPath(&HSTRING::from(root.join(EXE).as_os_str()))?; l.SetWorkingDirectory(&HSTRING::from(root.as_os_str()))?;
@@ -126,13 +126,15 @@ fn reg_num(key: &str, name: &str, n: u32) { unsafe { RegSetKeyValueW(ME, crate::
 fn reg_gone(key: &str) { unsafe { RegDeleteTreeW(ME, crate::wide(key).as_ptr()); } }
 // Task Manager's own "disabled" mark for the Startup shortcut: it outlives the shortcut, and would keep a new one from starting
 const STARTUP_MARKS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
-fn startup_mark_gone() { unsafe { RegDeleteKeyValueW(ME, crate::wide(STARTUP_MARKS).as_ptr(), crate::wide("duskscape..lnk").as_ptr()); } }
+pub(crate) fn startup_mark_gone() { unsafe { RegDeleteKeyValueW(ME, crate::wide(STARTUP_MARKS).as_ptr(), crate::wide("duskscape..lnk").as_ptr()); } }
 
 // ...is it there? (its first byte is odd while the shortcut is switched off)
 fn startup_off() -> bool {
     let (mut b, mut n) = ([0u8; 64], 64u32);
     unsafe { util::RegGetValueW(ME, crate::wide(STARTUP_MARKS).as_ptr(), crate::wide("duskscape..lnk").as_ptr(), 8, std::ptr::null_mut(), b.as_mut_ptr() as _, &mut n) == 0 && b[0] & 1 == 1 } // (8: bytes only)
 }
+// does Windows open duskscape. at sign-in: the shortcut is there and not switched off in Task Manager (the "Start with Windows" switch: hub\routes.rs)
+pub(crate) fn starts() -> bool { util::exists(&crate::hub::startup_lnk()) && !startup_off() }
 fn is_duskscape(exe: &Path) -> bool { exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("duskscape.exe")) }
 
 // ---- a duskscape. that is running ----

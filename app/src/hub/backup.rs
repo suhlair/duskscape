@@ -2,7 +2,7 @@
 // Inside: every setting (settings.json: colours, tiles, order, hidden, pins, Edit-look styles, widgets...), your own list
 // of apps, games, folders and menus (config\apps.json), the notes, the to-do list, the game covers you chose, your
 // tiles' icons, the wallpaper, duskscape.'s own playtime count (data\playtime.json), and what Edit look added as files: the pictures in use
-// (data\decor) and your fonts (data\fonts). Not inside: a background video or slideshow (only where it is), pictures nothing uses, caches (other icons, Steam's
+// (data\decor) and your fonts (data\fonts). Not inside: your presets (data\presets), a background video or slideshow (only where it is), pictures nothing uses, caches (other icons, Steam's
 // art), the now-playing cover, logs, the tweaks' undo list, and nothing of Spotify's.
 // (Was hub\backup.js in the old Node hub; see the tag before-onehub.)
 use super::util::*;
@@ -46,10 +46,10 @@ pub fn make_from(h: &Snap) -> Option<J> {
     let (pics, fonts) = (files(data("decor"), look::pics_used(s), &look::decor_bytes_ok, 8 << 20, 60), files(data("fonts"), s.get("fonts").arr().iter().map(|f| f.get("file").str().to_string()).collect(), &look::font_bytes_ok, 10 << 20, 30));
     let mut used = (DECOR_TOTAL - room) / 3 * 4;   // (base64 is a third bigger than the files)
     // the wallpaper, and the other monitors' own picture ("Their own picture")
-    let mut wall_of = |key: &str, file: &str| if s.get(key).truthy() { std::fs::read(data(file)).ok().filter(|w| w.len() <= WALL_MAX && look::picture_sig(s.get(key).str()).is_some_and(|sig| w.starts_with(sig))).map(|w| { let t = b64(&w); used += t.len(); obj(vec![("type", s.get(key).clone()), ("data", J::Str(t))]) }) } else { None };
+    let mut wall_of = |key: &str, file: &str| if s.get(key).truthy() { std::fs::read(data(file)).ok().filter(|w| w.len() <= WALL_MAX && used + w.len().div_ceil(3) * 4 <= BACKUP_MAX - (8 << 20) && look::picture_sig(s.get(key).str()).is_some_and(|sig| w.starts_with(sig))).map(|w| { let t = b64(&w); used += t.len(); obj(vec![("type", s.get(key).clone()), ("data", J::Str(t))]) }) } else { None };
     let (wall, wall2) = (wall_of("wallpaper", "wallpaper.img"), wall_of("wallpaper2", "wallpaper2.img"));
-    let videos = format!("{}\\", data("videos"));   // (a theme's background video is duskscape.'s own file and never goes in: counted, or nobody would know)
-    left_out.set(left_out.get() + [s.get("wallpaper").truthy() && wall.is_none(), s.get("wallpaper2").truthy() && wall2.is_none(), s.get("wallVideo").str().starts_with(&videos), s.get("wallVideo2").str().starts_with(&videos)].into_iter().filter(|x| *x).count());
+    let own = |k: &str| ["videos", "presets"].iter().any(|d| s.get(k).str().starts_with(&format!("{}\\", data(d))));   // (a theme's background video is duskscape.'s own file and never goes in: counted, or nobody would know)
+    left_out.set(left_out.get() + [s.get("wallpaper").truthy() && wall.is_none(), s.get("wallpaper2").truthy() && wall2.is_none(), own("wallVideo"), own("wallVideo2")].into_iter().filter(|x| *x).count());
     let room_left = std::cell::Cell::new(BACKUP_MAX.saturating_sub((8 << 20) + used));   // (pictures that would push the file past what a restore takes are left out, and counted)
     let pictures = |dir: String, keep: &dyn Fn(&str) -> bool, ok: &dyn Fn(&[u8]) -> bool| {
         let mut out = J::Obj(vec![]);
@@ -190,7 +190,7 @@ pub fn apply(h: &mut Hub, c: Clean) -> Option<bool> {
     if !c.decor.is_empty() { let _ = std::fs::create_dir_all(data("decor")); }
     for (f, buf) in &c.decor { let p = join(&[&data("decor"), f]); if !exists(&p) { wrote &= write_safe(&p, buf); } }
     if !c.fonts.is_empty() {
-        let mut fonts: Vec<J> = h.settings.get("fonts").arr().iter().filter(|f| !c.fonts.iter().any(|n| n.get("name") == f.get("name"))).chain(c.fonts.iter()).take(30).cloned().collect();   // (a font of the same name is replaced, as POST /fonts/add does)
+        let mut fonts: Vec<J> = h.settings.get("fonts").arr().iter().filter(|f| !c.fonts.iter().any(|n| n.get("file") == f.get("file"))).chain(c.fonts.iter()).take(30).cloned().collect();   // (by file, as POST /fonts/add does: Regular and Bold have one name)
         fonts.retain(|f| c.font_files.iter().any(|x| x.0 == f.get("file").str()) || exists(&join(&[&data("fonts"), f.get("file").str()])));
         let _ = std::fs::create_dir_all(data("fonts"));
         for (f, buf) in &c.font_files { if fonts.iter().any(|x| x.get("file").str() == f) { wrote &= write_safe(&join(&[&data("fonts"), f]), buf); } }
@@ -324,7 +324,7 @@ mod tests {
         let (q, id) = (|s: &str| J::s(s).js(), |s: &str| md5_10(s.as_bytes()));
         let s = J::strict(&format!(r##"{{"accent":"#112233","bg":"#445566","hidden":["a"],"order":["b"],"pinned":[{{"id":"p-{}","name":"Test","appId":"T!A"}}],"folders":[{{"id":"u-{}","name":"F","run":{tmp}}}],"hiddenSections":["games"],"blankParts":["clock"],
             "clock24":true,"animations":"subtle","name":"Me","tileSize":"l","layout":"blank","style":"neon","neonPair":"gold","nav":"","queueStyle":"round","wallpaper":"image/png","wallpaperV":1,"wallpaper2":"image/png","wallpaper2V":1,"wallVideo2":{video},"slideDir2":{tmp},"wallOther":"own","wallVideo":{video},"wallFps":"60","wallSize":"half",
-            "wallFit":"fit","wallDim":20,"wallSpeed":"2","wallBattery":"pause","wallLayers":["0123456789.png"],"wallMotion":"drift","barLook":"blur","barTint":"#101820","barSearch":"clear","barSee":50,"slideDir":{tmp},"slideMins":"15","wallBeat":"glow","wallDust":"snow","wallInk":"water","wallInkCols":"cover","wallRings":"bars","wallRingShape":"bands","wallRingIdle":"drift","extras":["taskbar"],"beta":["big"],
+            "wallFit":"fit","wallDim":20,"wallAscii":"still","wallAsciiSize":14,"wallAsciiMusic":false,"wallSpeed":"1.35","wallBattery":"pause","wallLayers":["0123456789.png"],"wallMotion":"drift","barLook":"blur","barSide":"left","barSize":"s","barTint":"#101820","barSearch":"clear","barSee":50,"slideDir":{tmp},"slideMins":"15","wallBeat":"glow","wallDust":"snow","wallInk":"water","wallInkCols":"cover","wallRings":"bars","wallRingShape":"bands","wallRingIdle":"drift","extras":["taskbar"],"beta":["big"],
             "gamesView":"icons","monitor":1,"styles":{{"hero":{{"radius":5}}}},"games":[{{"id":"g-x","name":"X","run":"steam://rungameid/1"}}],"setupDone":true,"barPins":[{{"name":{},"exe":{}}}],"barHidden":["c:\\a.lnk"],"barOrder":["c:\\b.lnk"],"barOff":["music"],"barAuto":["games"],"gameClose":["a"],
             "gameProfiles":{{"x.exe":{{"name":"X","bar":"none","winkey":"on","close":["b"],"closeGlobal":false}}}},"widgets":["todo"],"statLines":["disk"],"weatherCity":"Lisbon","weatherUnit":"f","coverDetail":0.3,"coverBright":0.8,"homeGames":"covers","kbMode":"glow","kbBright":50,"decor":[{{"id":"a","t":"pic","page":"","x":1,"y":2,"w":30,"h":40,"file":"0123456789.png"}}],
             "myWidgets":[{{"name":"W","items":[{{"id":"a","t":"cal","page":"","x":1,"y":2,"w":30,"h":40}}]}}],"fonts":[{{"file":"0123456789.ttf","name":"Mine"}}],"fontAll":"Mine","favLayouts":["stage"],"favStyles":["solid"],"shuffle":"timed","shuffleMins":60,"updateCheck":true,"updateSkip":"1.2.3"}}"##,

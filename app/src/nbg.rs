@@ -76,7 +76,7 @@ impl Backdrop {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
                 let m = ((position.x / k) as f32, (position.y / k) as f32);
-                self.mouse = Some(m); self.search.mouse = Some(m);
+                let p = crate::pads(k as f32); self.mouse = Some(m); self.search.mouse = Some((m.0 - p[0], m.1 - p[1]));
                 let a = self.search.mouse_move(); self.run_search(a);
                 self.window.set_cursor_icon(if self.search.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
                 true
@@ -87,7 +87,7 @@ impl Backdrop {
                 let a = self.search.wheel(d); self.run_search(a); true
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                self.search.mouse = self.mouse; // (just opened, the mouse not moved since: it still had the place from the last time it was open)
+                let p = crate::pads(self.window.scale_factor() as f32); self.search.mouse = self.mouse.map(|m| (m.0 - p[0], m.1 - p[1])); // (just opened, the mouse not moved since: it still had the place from the last time it was open)
                 if *state == ElementState::Pressed { self.search.press(self.mods.shift_key()); } else { let a = self.search.release(&self.s); self.run_search(a); }
                 true
             }
@@ -123,7 +123,8 @@ impl Backdrop {
                     self.art_v = art.clone(); self.glow = None;
                     if same { self.window.request_redraw(); } else if art.is_empty() { self.art_bytes.clear(); self.window.request_redraw(); } else { net::ask(&self.proxy, self.id, &format!("art:{art}"), format!("/art?v={art}"), false, 0); }
                 }
-                let look = |s: &J| s.clone().set("liveView", J::Null).set("coverDetail", J::Null).set("coverBright", J::Null).set("liveAccent", if crate::nrings::flows(s, true) { J::Null } else { s.get("liveAccent").clone() }); // (the cover's detail and brightness: redrawn above, no fade; liveView is Home's page and music bar: a page change there is not a new look here; the cover has its own fade above)
+                let look = |s: &J| s.clone().set("liveView", J::Null).set("wallAsciiSize", J::Null).set("coverDetail", J::Null).set("coverBright", J::Null).set("liveAccent", if crate::nrings::flows(s, true) { J::Null } else { s.get("liveAccent").clone() }); // (the cover's detail and brightness: redrawn above, no fade; liveView is Home's page and music bar: a page change there is not a new look here; the cover has its own fade above)
+                if s.get("wallAsciiSize") != self.s.get("wallAsciiSize") { self.window.request_redraw(); } // (a slider too: no fade)
                 if self.s == J::Null || look(&s) != look(&self.s) { if self.s != J::Null { self.fade.ask(0.3); } self.owed = true; self.window.request_redraw(); } // (another look: it crossfades in)
                 self.s = s;
                 self.icons.retain(|_, i| !i.0.is_empty()); // (an icon whose answer came back empty is asked for again)
@@ -138,6 +139,8 @@ impl Backdrop {
         }
     }
     fn css(&self) -> (f32, f32, f32) { let k = self.window.scale_factor() as f32; (self.size_px.0 as f32 / k, self.size_px.1 as f32 / k, k) }
+    // the taskbar's room at the left, top and right, and what is left between
+    fn inner(&self) -> ([f32; 3], f32, f32) { let (w, h, k) = self.css(); let p = crate::pads(k); (p, w - p[0] - p[2], h - p[1]) }
     // the button: a small faint screen icon at top 12px, right 16px (only the icon reacts to the mouse); its words,
     // "Move duskscape. here", slide out to its left while it is hovered
     fn button(&mut self) -> Option<(D2D_RECT_F, D2D_RECT_F, Option<Line>)> {
@@ -147,9 +150,9 @@ impl Backdrop {
         let lh = f.ascent.round() + f.descent.round();
         let l = gfx::line(f, "Move duskscape. here", 1000.0, lh, 0.0);
         let tw = l.as_ref().map_or(0.0, |l| l.width);
-        let (w, _, _) = self.css();
-        let icon = rect(w - 16.0 - 34.0, 12.0, 34.0, 34.0);
-        Some((icon, rect(icon.left - 8.0 - (tw + 24.0), 12.0 + (34.0 - (lh + 12.0)) / 2.0, tw + 24.0, lh + 12.0), l))
+        let (p, w, _) = self.inner();
+        let icon = rect(p[0] + w - 16.0 - 34.0, p[1] + 12.0, 34.0, 34.0);
+        Some((icon, rect(icon.left - 8.0 - (tw + 24.0), icon.top + (34.0 - (lh + 12.0)) / 2.0, tw + 24.0, lh + 12.0), l))
     }
     pub fn on_window_event(&mut self, e: &WindowEvent) {
         if let WindowEvent::ModifiersChanged(m) = e { self.mods = *m; }
@@ -171,22 +174,28 @@ impl Backdrop {
                     }
                     self.down = false;
                 }
-                (ElementState::Released, MouseButton::Right) => { let _ = self.proxy.send_event(Msg::DeskMenu); }
+                (ElementState::Released, MouseButton::Right) => { let _ = self.proxy.send_event(Msg::Net(crate::nhome::ID, "mon:menu".into(), vec![])); } // (the main screen owns the menu; it opens at the mouse)
                 _ => {}
             },
+            WindowEvent::MouseWheel { delta, .. } => { // (over a to-do list: it scrolls in its box, as on Home)
+                let d = match delta { MouseScrollDelta::LineDelta(_, y) => *y * 100.0, MouseScrollDelta::PixelDelta(p) => p.y as f32, _ => 0.0 };
+                let over = self.mouse.is_some_and(|(x, y)| self.wg.spots.iter().any(|(r, h)| *h == crate::nwidgets::Hit::List && x >= r.left && x < r.right && y >= r.top && y < r.bottom));
+                if over && self.wg.wheel(d) { self.window.request_redraw(); }
+            }
             _ => {}
         }
     }
     fn piece_at(&self) -> Option<String> { let (x, y) = self.mouse?; self.does.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|d| d.1.clone()) }
     // The pieces of this monitor, placed on the main screen's size: grown or shrunk to this one, in its middle
-    fn pieces(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, acc: D2D1_COLOR_F) -> Vec<crate::nsearch::Action> {
-        self.does.clear();
+    fn pieces(&mut self, rt: &ID2D1RenderTarget, acc: D2D1_COLOR_F) -> Vec<crate::nsearch::Action> {
+        let (p, w, h) = self.inner();
+        self.does.clear(); self.wg.spots.clear();
         if !self.decor.has(&self.s, "mon", "") { return vec![]; }
         let (song, home, games) = crate::npieces::share(|s| { self.seen = s.v; (s.song.clone(), s.home, s.games.clone()) });
-        self.wg.copy(); self.wg.spots.clear(); self.spots.borrow_mut().clear();
+        self.wg.copy(); self.spots.borrow_mut().clear();
         self.minute = crate::nhome::local_time().minute;
         let z = if home.0 > 0.0 { (w / home.0).min(h / home.1) } else { 1.0 };
-        let (ox, oy) = if home.0 > 0.0 { ((w - home.0 * z) / 2.0, (h - home.1 * z) / 2.0) } else { (0.0, 0.0) };
+        let (ox, oy) = if home.0 > 0.0 { (p[0] + (w - home.0 * z) / 2.0, p[1] + (h - home.1 * z) / 2.0) } else { (p[0], p[1]) };
         let mut acts = vec![];
         for id in self.decor.list(&self.s).iter().filter(|d| d.get("page").str() == "mon" && d.get("t").str() == "app").map(|d| d.get("app").str().to_string()) {
             match self.icons.get_mut(&id) { // (its picture, asked for once)
@@ -204,7 +213,8 @@ impl Backdrop {
         unsafe { rt.SetTransform(&gfx::Matrix3x2::identity()); }
         use crate::nwidgets::Hit as W;
         let at = |r: &D2D_RECT_F| D2D_RECT_F { left: ox + r.left * z, right: ox + r.right * z, top: oy + r.top * z, bottom: oy + r.bottom * z };
-        self.does = self.decor.clicks.iter().map(|c| (at(&c.0), c.1.clone())).chain(self.wg.spots.iter().filter_map(|s| match s.1 { W::Tick(i) => Some((at(&s.0), format!("tick#{i}"))), W::Remove(i) => Some((at(&s.0), format!("remove#{i}"))), _ => None })).collect();
+        for s in &mut self.wg.spots { s.0 = at(&s.0); } // (where they are on this screen: the wheel looks here too)
+        self.does = self.decor.clicks.iter().map(|c| (at(&c.0), c.1.clone())).chain(self.wg.spots.iter().filter_map(|s| match s.1 { W::Tick(i) => Some((s.0, format!("tick#{i}"))), W::Remove(i) => Some((s.0, format!("remove#{i}"))), _ => None })).collect();
         if self.decor.has(&self.s, "mon", "stat") { crate::npieces::share(|s| s.seen = Some(std::time::Instant::now())); }
         acts
     }
@@ -232,7 +242,7 @@ impl Backdrop {
     pub fn paint(&mut self) {
         let (wpx, hpx) = self.size_px;
         let k = self.window.scale_factor() as f32;
-        if self.rt.as_ref().map_or(true, |r| r.1 != k) { self.rt = gfx::surface(self.hwnd, wpx, hpx, k).map(|t| (t, k)); self.wall.forget(); self.grain = None; self.glow = None; self.search.forget(); self.forget_pieces(); self.fade.reset(); }
+        if self.rt.as_ref().map_or(true, |r| r.1 != k) { self.rt = gfx::surface(self.hwnd, wpx, hpx, k).map(|t| (t, k)); self.wall.forget(); self.grain = None; self.glow = None; self.search.forget(); self.forget_pieces(); self.fade.reset(); crate::nhome::ATLAS.with(|a| a.borrow_mut().clear()); } // (the visualizer's columns too: a new surface can get a freed one's address)
         let Some((hrt, _)) = self.rt.clone() else { return };
         let owed = std::mem::take(&mut self.owed) && crate::nwall::bar_sees(&self.s, true);
         if !self.search.open && unsafe { hrt.CheckWindowState() }.0 & D2D1_WINDOW_STATE_OCCLUDED.0 != 0 { self.fade.reset(); self.covered = true; if !owed { return; } } else { self.covered = false; } // (the search: always drawn; so is a new picture, once: the taskbar carries on what was last drawn here)
@@ -258,11 +268,12 @@ impl Backdrop {
         let all = rect(0.0, 0.0, w, h);
         let acc = gfx::accent(&self.s);
         gfx::fill(rt, all, 0.0, gfx::back(&self.s));
-        if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, w, h, 0.0, gfx::second(&self.s)); } // (Neon: stars and two shards, as Home)
+        // (Neon: stars and two shards, as Home; over the height duskscape.'s taskbar draws them at, nbar.rs, or the lower shard broke where the two meet)
+        if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, w, if self.s.get("extras").has_str("taskbar") { h.max(fh - 1.0 / k) } else { h }, 0.0, gfx::second(&self.s)); }
         let tall = if crate::nwall::bar_sees(&self.s, true) { fh } else { h }; // (the taskbar carries it on)
         let walled = self.wall.under(rt, w, tall, &self.s, (self.size_px.0, (tall * k).round() as u32), true, self.hwnd, self.monitor); // (nwall.rs: the picture, slideshow or video you chose)
         if self.s != J::Null && !gfx::solid(&self.s) { // (Solid: the flat colour alone, as Home)
-            if !crate::nrings::ground(&self.s, true) && !crate::nwall::sky(&self.s, true) { gfx::radial(rt, all, 0.82 * w, 0.52 * fh, 0.6 * w, 0.75 * fh, D2D1_COLOR_F { a: 0.42, ..acc }, 0.7); }
+            if crate::nwall::tinted(&self.s, true) { gfx::radial(rt, all, 0.82 * w, 0.52 * fh, 0.6 * w, 0.75 * fh, D2D1_COLOR_F { a: 0.42, ..acc }, 0.7); }
             // the album glow and the dark layer over it, exactly as Home (looks.css)
             if !walled { // (a background you chose: no album glow over it)
             if self.glow.is_none() && !self.art_bytes.is_empty() { // softGlow(cover, the Music-page look), as nhome.rs
@@ -271,8 +282,8 @@ impl Backdrop {
                 if let Some(gl) = &self.glow { gfx::draw_smooth(rt, gl, rect(0.0, 0.0, w, fh), 1.0); } gfx::fill(rt, all, 0.0, hex("#0710137a", 1.0));
             }
         }
-        self.wall.over(rt, w, tall, &self.s); self.wall.front(rt, w, tall);
-        let piece_acts = self.pieces(rt, w, h, acc);
+        self.wall.over(rt, w, tall, &self.s); self.wall.rain(rt, w, tall, &self.s); self.wall.front(rt, w, tall);
+        let piece_acts = self.pieces(rt, acc);
         // the button: just a faint icon (30%); hovered (.15s) it gets its box and an accent edge, and its words fade in beside it
         let t = self.level();
         let sr = gfx::snap(r, k);
@@ -294,7 +305,9 @@ impl Backdrop {
         if self.search.open {
             let bg = if self.s == J::Null { hex("#0b0b0d", 1.0) } else { hex(self.s.get("bg").str(), 1.0) };
             self.search.caret_on = self.search.blink();
+            let (p, w, h) = self.inner(); gfx::BASE.set((p[0], p[1])); gfx::shift(rt, 0.0, 0.0);
             acts = self.search.draw(rt, w, h, 0.0, bg, acc, &self.s);
+            gfx::BASE.set((0.0, 0.0)); gfx::shift(rt, 0.0, 0.0);
         }
         self.fade.end(rt, ("bg.fade", self.id), all);
         let ok = gfx::end(rt);

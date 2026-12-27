@@ -67,7 +67,7 @@ impl Home {
         if self.hd.page != self.page { self.hd = HomeD { page: self.page.clone(), covers: std::mem::take(&mut self.hd.covers), cover_bmps: std::mem::take(&mut self.hd.cover_bmps), tints: std::mem::take(&mut self.hd.tints), ..HomeD::default() }; }
         let (sy, n0, e0) = (self.hd.at, hits.len(), ed_spots.borrow().len());
         { let (c, mut t) = (rect(0.0, 68.0, w, h - self.bottom_pad - 68.0), gfx::Matrix3x2::identity()); unsafe { rt.GetTransform(&mut t); } super::CLIP.with(|v| v.set(Some(D2D_RECT_F { left: c.left * t.M11 + t.M31, top: c.top * t.M22 + t.M32, right: c.right * t.M11 + t.M31, bottom: c.bottom * t.M22 + t.M32 }))); } // (the visualizer, drawn at the frame's end, stays inside it: nhome.rs bars_late)
-        unsafe { rt.PushAxisAlignedClip(&rect(0.0, 68.0, w, h - self.bottom_pad - 68.0), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); rt.SetTransform(&gfx::Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: 0.0, M32: pg_dy - sy }); }
+        unsafe { rt.PushAxisAlignedClip(&rect(0.0, 68.0, w, h - self.bottom_pad - 68.0), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); rt.SetTransform(&gfx::Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: gfx::BASE.get().0, M32: gfx::BASE.get().1 + pg_dy - sy }); }
         let (page_t, page_b) = (78.0 / z, (h - self.bottom_pad - 24.0) / z); // (the taskbar's room at the bottom, as the page's --barpad)
         let room = page_b - page_t;
         let home_w = ((w - 112.0) / z).min(1400.0);
@@ -180,7 +180,7 @@ impl Home {
             (true, true) => strip(cov_rows.iter().map(|r| r.2).sum::<f32>() + 6.0 * cov_rows.len().saturating_sub(1) as f32),
             (true, false) => hb + grid_h(games.len(), cols_c, 198.0, 12.0),
             _ if minimal => strip(rows_h(games.len(), 66.0)),
-            _ if wide => tile,
+            _ if wide => rows_h(games.len(), tile),
             _ if split => strip(rows_h(games.len(), 48.0 + 26.0)), // (Cover: the games as a close row of bare icons, no heading, no names)
             _ => hb + grid_h(games.len(), cols_g, 66.0, 12.0),
         };
@@ -193,9 +193,13 @@ impl Home {
         let fold_w = if self.off("folders") || folder.is_empty() { 0.0 } else { gfx::line(&f.body, &folder, 1000.0, lu(22.4), 0.0).map_or(0.0, |l| l.width + 56.0) };
         let icons_w = |n: usize| n as f32 * (tile + 6.0) - 6.0;
         // (games | apps in one row when they fit, else the games over the apps; covers are always a row of their own)
-        // shortcut: more apps than one line holds run past the edge, unlike the bar, which wraps; wrap them if anyone has that many
         let one_w = icons_w(games.len()) + 41.0 + icons_w(apps.len());
-        let one_row = show_games && !covers && one_w <= home_w - if head && fold_w > 0.0 { fold_w + 40.0 } else { 0.0 };
+        let line_w = home_w - if head && fold_w > 0.0 { fold_w + 40.0 } else { 0.0 }; // (Headline: the folder stands at the end of the apps' line)
+        let one_row = show_games && !covers && one_w <= line_w;
+        // (more than one line holds: they wrap, `games_n` and `apps_n` to a line)
+        let games_n = per(tile).min(games.len().max(1));
+        let apps_w = home_w - if head && fold_w > 0.0 { fold_w - 13.0 } else { 0.0 }; // (right up to the folder, from 13 left of the margin: apps that stood clear of it on one line stay there)
+        let apps_n = (((apps_w + 6.0) / (tile + 6.0)).floor() as usize).clamp(1, apps.len().max(1));
         let song_h = 48.0 * 0.7 + 14.0 + 30.0 + 28.0 + 23.0 + 22.0 + 52.0 + 10.0 + 24.0 + if np_line { 12.0 + 30.0 } else { 0.0 }; // (Stage: the song side, from the name's capitals down)
         let spread = |t: f32| -> (f32, Spread) {
             let mut s = Spread::default();
@@ -222,10 +226,10 @@ impl Home {
             if let Some(h) = wgt_h { s.widgets = y; y += h + 32.0; }
             let from = |wd: f32| if head { home_x - 13.0 } else { home_x + (home_w - wd) / 2.0 }; // (13: an icon's tile is that much wider on each side)
             if one_row { s.games = (from(one_w), y); s.apps = (s.games.0 + icons_w(games.len()) + 41.0, y); } else {
-                if show_games { s.games = (from(icons_w(games.len())), y); y += games_h - if covers { hb } else { 0.0 } + if covers { 20.0 } else { 0.0 }; }
-                s.apps = (from(icons_w(apps.len())), y);
+                if show_games { s.games = (from(icons_w(games_n)), y); y += games_h - if covers { hb } else { 0.0 } + if covers { 20.0 } else { 0.0 }; }
+                s.apps = (from(icons_w(apps_n)), y);
             }
-            y += tile;
+            y += apps.len().div_ceil(apps_n).max(1) as f32 * (tile + 6.0) - 6.0;
             if fold_w > 0.0 { if head { s.folder = (home_x + home_w - fold_w, y - (tile + fold_h) / 2.0); } else { s.folder = (home_x + (home_w - fold_w) / 2.0, y + 20.0); y += 20.0 + fold_h; } }
             (y - top, s)
         };
@@ -396,8 +400,10 @@ impl Home {
                 gfx::fill(rt, rect(big.left - 2.0, big.top - 2.0, big.right - big.left + 4.0, big.bottom - big.top + 4.0), CR + 2.0, ring);
                 big
             } else { cr };
+            if !self.glitch_cover(rt, cr) {
             gfx::fill(rt, cr, p_cov.st.rad(CR), hex("#1c1c21", 1.0));
             if let (Some(b), false) = (&self.cover, none) { gfx::draw_rounded(rt, b, cr, p_cov.st.rad(CR)); }
+            }
             p_cov.end(rt);
             }
             }
@@ -464,11 +470,12 @@ impl Home {
                 (true, "volume") => sizes.push((px + pw0 - 30.0 - if head { 220.0 } else { 0.0 }, 30.0, QUEUE, Hit::Queue)),
                 _ => {}
             }
+            if self.has("lyrics") { sizes.push((mid_x - 26.0 - 10.0 - 40.0 - 10.0 - 32.0, 32.0, lyrics::MICRO, Hit::Sing)); }
             let plain = self.queue_style() != "round"; // (the icon on its own: no circle until hovered)
             for (i, (x, d, icon, hit)) in sizes.iter().enumerate() {
                 let (x, d) = (*x, *d);
                 let up = lift(*hit);
-                let (st, _) = ed("musicbtn", &format!("#hero-np .ctl > button:nth-of-type({})", i + 1), ["Previous song", "Play or pause", "Next song", "Up next"][i.min(3)], rect(x, ry + (52.0 - d) / 2.0, d, d));
+                let (st, _) = ed("musicbtn", &format!("#hero-np .ctl > button:nth-of-type({})", if *hit == Hit::Sing { 5 } else { i + 1 }), if *hit == Hit::Sing { "Karaoke" } else { ["Previous song", "Play or pause", "Next song", "Up next"][i.min(3)] }, rect(x, ry + (52.0 - d) / 2.0, d, d));
                 let sc = begin(rt, &st, rect(x, ry + (52.0 - d) / 2.0, d, d));
                 let r = sn(rect(x, ry + (52.0 - d) / 2.0 + up, d, d));
                 hits.push((st.vis(rect(x, ry + (52.0 - d) / 2.0, d, d)), *hit));
@@ -476,7 +483,7 @@ impl Home {
                 // hovered: a faint glow in the album colour round it (music.css .ctl button:hover)
                 if on { let (cx, cy, g) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, d / 2.0 + 14.0); gfx::radial(rt, rect(cx - g, cy - g, 2.0 * g, 2.0 * g), cx, cy, g, g, D2D1_COLOR_F { a: if i == 1 { 0.55 } else { 0.4 }, ..acc }, 1.0); }
                 // play/pause: the album colour with a dark 2px rim (music.css); the others: faint glass circles, lighter when hovered
-                if *hit == Hit::Queue && plain {
+                if *hit == Hit::Queue && plain || *hit == Hit::Sing {
                     if on { gfx::fill(rt, r, d / 2.0, hex("#ffffff12", 1.0)); }
                     st.decor_r(rt, r, d / 2.0);
                     gfx::svg(rt, icon, x + (d - 18.0) / 2.0, ry + (52.0 - 18.0) / 2.0, 18.0, D2D1_COLOR_F { a: if on { 1.0 } else { 0.65 }, ..st.col(rgba(255, 255, 255, 1.0)) });
@@ -576,6 +583,7 @@ impl Home {
                 p_q.end(rt);
             }
             end(rt, sc_np);
+            if st_np.hidden() || st_hero.hidden() { hits.retain(|x| x.1 != Hit::Cover); } // (Cover and Stage: the cover goes with them but stands outside their boxes, so nhome.rs would leave its click area)
         }
         end(rt, sc_hero);
         // Output and Mic: "🔈 OUTPUT Headphones ▾", on a pill
@@ -661,8 +669,10 @@ impl Home {
             let (wh, n0) = (self.wg.hover, self.wg.spots.len());
             let p = part("widget", "#widgets", "Widgets", rect(lx, at[2], lw, wgt_h.unwrap_or(0.0)), 0.0);
             self.wg.draw(rt, lx, at[2], lw, &wgt_on, acc, wh, caret);
-            let (dx, dy) = (p.vis.left - lx, p.vis.top - at[2]); // (moved: its click areas go with it)
-            for (i, s) in self.wg.spots.iter().enumerate().skip(n0) { hits.push((D2D_RECT_F { left: s.0.left + dx, right: s.0.right + dx, top: s.0.top + dy, bottom: s.0.bottom + dy }, Hit::Widget(i))); }
+            let (mx, my) = ((p.vis.right - p.vis.left) / lw, (p.vis.bottom - p.vis.top) / wgt_h.unwrap_or(1.0).max(1.0));
+            let (dx, dy) = (p.vis.left - lx * mx, p.vis.top - at[2] * my); // (moved or resized: its click areas and the add box's caret go with it)
+            for (i, s) in self.wg.spots.iter().enumerate().skip(n0) { hits.push((D2D_RECT_F { left: s.0.left * mx + dx, right: s.0.right * mx + dx, top: s.0.top * my + dy, bottom: s.0.bottom * my + dy }, Hit::Widget(i))); }
+            if wgt_on.iter().any(|o| o == "todo") { self.wg.add_at = Some((dx * z, dy * z - sy, mx * z, my * z)); }
             p.end(rt);
         }
 
@@ -684,7 +694,7 @@ impl Home {
         let tiles = |hits: &mut Vec<(D2D_RECT_F, Hit)>, ids: &[String], side: f32, x0: f32, y: f32, game: bool, n: usize| {
             let t = side + 26.0;
             for (i, id) in ids.iter().enumerate() {
-                let line = i / n; let left = n - (ids.len() - line * n).min(n);
+                let line = i / n; let left = if head { 0 } else { n - (ids.len() - line * n).min(n) }; // (Headline: every line starts at the margin)
                 let (x, y) = (x0 + ((i % n) as f32 + left as f32 / 2.0) * (t + 6.0), y + line as f32 * (t + 6.0));
                 let hit = if game { Hit::Game(i) } else { Hit::App(i) };
                 let (g, el, name) = tile_of(game, i, id);
@@ -719,7 +729,7 @@ impl Home {
         let names = |key: &str| -> Vec<String> { self.home.get(key).arr().iter().map(|a| a.get("name").str().to_string()).collect() };
         let ay = at[3];
         if wide {
-            tiles(&mut hits, &apps, app_side, sd.apps.0, ay, false, apps.len().max(1));
+            tiles(&mut hits, &apps, app_side, sd.apps.0, ay, false, apps_n);
             if one_row && !apps.is_empty() { let p = part("divider", "#apps hr", "Divider", rect(sd.apps.0 - 24.0, ay + 13.0, 7.0, app_side), 0.0); gfx::fill(rt, sn(rect(sd.apps.0 - 21.0, ay + 17.0, 1.0, app_side - 8.0)), 0.0, p.st.col(edge)); p.end(rt); }
         }
         else if minimal { row(&mut hits, &apps, app_side, ay, false); }
@@ -791,7 +801,7 @@ impl Home {
                 let cw = cols_c as f32 * 144.0 - 12.0; let x0 = if head { home_x } else { gx + (gw - cw) / 2.0 }; let hb = if wide { 0.0 } else { hb };
                 if !wide { heading(x0, y, cw, "Games"); } // (over the covers left edge, not the grid's)
                 for i in 0..games.len() { ctile(&mut hits, i, rect(x0 + (i % cols_c) as f32 * 144.0, y + hb + (i / cols_c) as f32 * 210.0, 132.0, 198.0), true); }
-            } else if wide { tiles(&mut hits, &games, app_side, sd.games.0, y, true, games.len().max(1)); } else if minimal { row(&mut hits, &games, 40.0, y, true); } else if split { row(&mut hits, &games, 48.0, y, true); } else {
+            } else if wide { tiles(&mut hits, &games, app_side, sd.games.0, y, true, games_n); } else if minimal { row(&mut hits, &games, 40.0, y, true); } else if split { row(&mut hits, &games, 48.0, y, true); } else {
                 heading(gx, y, gw, "Games");
                 let nm = names("games");
                 for (i, id) in games.iter().enumerate() {
@@ -835,7 +845,7 @@ impl Home {
                 end(rt, sc);
             }
         }
-        unsafe { rt.SetTransform(&gfx::Matrix3x2::identity()); rt.PopAxisAlignedClip(); } super::CLIP.with(|v| v.set(None));
+        gfx::shift(rt, 0.0, 0.0); unsafe { rt.PopAxisAlignedClip(); } super::CLIP.with(|v| v.set(None));
         let onscreen = |r: D2D_RECT_F| D2D_RECT_F { left: r.left * z, top: r.top * z - sy, right: r.right * z, bottom: r.bottom * z - sy };
         crate::neditor::place_hits(&mut hits[n0..], &ed_spots.borrow()[e0..], onscreen); // (...each where it, or the thing it belongs to, is seen)
         clip_hits(&mut hits, n0, 68.0, h - self.bottom_pad);

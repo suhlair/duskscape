@@ -20,6 +20,12 @@ use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget, ID2
 #[derive(Clone, PartialEq)]
 pub struct Win { pub h: isize, pub t: String, pub p: String, pub a: bool, pub m: bool }
 struct Item { pin: Option<usize>, name: String, icon: String, wins: Vec<Win> }
+impl Item {
+    // the window a middle click or the menu acts on: the one in front, else the one used last, as a left click brings up (the list itself is in no useful order)
+    fn top(&self) -> Option<&Win> {
+        self.wins.iter().find(|w| w.a).or_else(|| { let t = crate::top_of(&self.wins.iter().map(|w| w.h).collect::<Vec<_>>()); self.wins.iter().find(|w| Some(w.h) == t) }).or(self.wins.first())
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Hit { Logo, Item(usize), Gap, Prev, Toggle, Next, Tray, Clock, Music, Net }
 type Pick = (String, Box<dyn Fn(&Bar)>); // a menu line and what it does
@@ -49,7 +55,7 @@ pub const NEXT: &str = "M16 5h2v14h-2zM6 5l9 7-9 7z";
 
 pub struct Bar {
     pub window: Window, pub hwnd: isize, pub monitor: usize, pub title: String,
-    proxy: EventLoopProxy<Msg>, size_px: (u32, u32), avail_px: f32,
+    proxy: EventLoopProxy<Msg>, size_px: (u32, u32), full: (f32, f32), at: (f32, f32), // its monitor's size, and where on it the bar is (screen pixels)
     rt: Option<(ID2D1HwndRenderTarget, f32)>,
     // what the hub said
     s: J, pins: Vec<(String, String)>, wins: Vec<Win>, song: J, menu: Vec<(String, String)>,
@@ -66,6 +72,7 @@ pub struct Bar {
     // the mouse
     mouse: Option<(f32, f32)>, hover: Option<Hit>, down: Option<(MouseButton, Option<Hit>, String)>, preview_at: Option<(Instant, i32, Vec<isize>)>,
     under: std::cell::RefCell<crate::nwall::Under>, // the background above carried on behind the bar (nwall.rs)
+    ascii: std::cell::RefCell<crate::nascii::Ascii>, ascii_at: std::cell::Cell<u64>, rain: std::cell::RefCell<crate::nrain::Rain>, rain_at: std::cell::Cell<u64>, // the rain on the bar, and which moment of its screen it shows (0: none here)
     fade: crate::anim::Fade, // a new song's glow, another look: the frame before crossfades into the new one (anim.rs)
     known: std::collections::HashSet<(String, usize)>, // the icons drawn last time: one not among them has just arrived and grows in
     drag: Option<(usize, f32, Option<usize>)>, // a pinned icon held down: which pin, where the press was, the slot it is over once it really moves
@@ -90,21 +97,22 @@ fn an_old_answer_does_not_bring_the_old_cover_back() {
 
 impl Bar {
     // the monitor's size changed: take the new size and make a new surface (a bar kept its old size and picture otherwise)
-    pub fn set_rect(&mut self, r: crate::Rect, avail: i32) {
-        self.size_px = ((r.r - r.l) as u32, (r.b - r.t) as u32); self.avail_px = avail as f32;
+    pub fn set_rect(&mut self, r: crate::Rect, f: crate::Rect) {
+        self.size_px = ((r.r - r.l) as u32, (r.b - r.t) as u32); self.full = ((f.r - f.l) as f32, (f.b - f.t) as f32); self.at = ((r.l - f.l) as f32, (r.t - f.t) as f32);
+        self.hover = None; self.mouse = None; self.drag = None; self.preview_at = None;
         self.rt = None; self.window.request_redraw();
     }
     // show: false = never put on screen (the snapshot check)
-    pub fn make(target: &EventLoopWindowTarget<Msg>, monitor: usize, r: crate::Rect, avail_px: i32, proxy: EventLoopProxy<Msg>, show: bool) -> Bar {
+    pub fn make(target: &EventLoopWindowTarget<Msg>, monitor: usize, r: crate::Rect, f: crate::Rect, proxy: EventLoopProxy<Msg>, show: bool) -> Bar {
         let title = format!("duskscape. bar {monitor}");
         let (window, hwnd) = native_window(target, &title, r, crate::Kind::Bar, show);
         let now = Instant::now();
         let bar = Bar {
-            window, hwnd, monitor, title, proxy, size_px: ((r.r - r.l) as u32, (r.b - r.t) as u32), avail_px: avail_px as f32, rt: None,
+            window, hwnd, monitor, title, proxy, size_px: ((r.r - r.l) as u32, (r.b - r.t) as u32), full: ((f.r - f.l) as f32, (f.b - f.t) as f32), at: ((r.l - f.l) as f32, (r.t - f.t) as f32), rt: None,
             s: J::Null, pins: vec![], wins: vec![], song: J::Null, menu: vec![], picks: vec![], online: true,
             icons: HashMap::new(), icon_bytes: HashMap::new(), asked: Default::default(), cover_v: String::new(), cover_raw: vec![], cover_pill: None, glows: HashMap::new(), next_cover: None, glow_px: vec![], told: None,
             grain: None, fonts: None,
-            mouse: None, hover: None, down: None, preview_at: None, under: Default::default(), fade: Default::default(), known: Default::default(), drag: None, logo_cache: None, logo_font: (String::new(), 0, 17.0), icon_scale_made: 1.0,
+            mouse: None, hover: None, down: None, preview_at: None, under: Default::default(), ascii: Default::default(), ascii_at: Default::default(), rain: Default::default(), rain_at: Default::default(), fade: Default::default(), known: Default::default(), drag: None, logo_cache: None, logo_font: (String::new(), 0, 17.0), icon_scale_made: 1.0,
             next_pins: now + Duration::from_secs(30), next_look: now + Duration::from_secs(30), next_song: now + Duration::from_secs(10), tint: None, searching: false, maxed: false, clock_seen: Default::default(), force: vec![], pin_launch: Default::default(),
         };
         bar.load_look(); bar.load_song(); bar.ask("pins", "/taskpins".into()); bar.ask("menus", "/menus".into());
@@ -151,7 +159,7 @@ impl Bar {
                 // pins added, taken away or moved somewhere else (Settings > Taskbar): read the list again
                 if self.s != J::Null && ["barPins", "barHidden", "barOrder"].iter().any(|k| s.get(k) != self.s.get(k)) { self.ask("pins", "/taskpins".into()); }
                 if (s.get("coverDetail") != self.s.get("coverDetail") || s.get("coverBright") != self.s.get("coverBright")) || s.get("beta").has_str("nowplaying") != self.beta("nowplaying") { self.glows.clear(); self.glow_px.clear(); self.next_cover = None; }
-                let look = |s: &J| s.clone().set("coverDetail", J::Null).set("coverBright", J::Null); // (the Background sliders: no fade, or each step faded from the last, a trail of after-images)
+                let look = |s: &J| s.clone().set("coverDetail", J::Null).set("coverBright", J::Null).set("wallAsciiSize", J::Null); // (the Background sliders: no fade, or each step faded from the last, a trail of after-images)
                 if self.s != J::Null && look(&s) != look(&self.s) { self.fade.ask(0.3); } // (another look, page or pin: it crossfades in)
                 self.s = s;
                 let sc = self.icon_scale();
@@ -271,14 +279,17 @@ impl Bar {
     }
 
     // ---- layout (CSS pixels) ----
-    fn css(&self) -> (f32, f32, f32) { let k = self.window.scale_factor() as f32; (self.size_px.0 as f32 / k, self.size_px.1 as f32 / k, k) }
+    // screen pixels to one of the bar's own: a Large bar is the Medium one drawn bigger
+    fn k(&self) -> f32 { self.window.scale_factor() as f32 * crate::bar_zoom() }
+    fn css(&self) -> (f32, f32, f32) { let k = self.k(); (self.size_px.0 as f32 / k, self.size_px.1 as f32 / k, k) }
     fn layout(&mut self, items: &[Item]) -> Option<Lay> {
         let (w, h, _) = self.css();
         self.ensure_fonts();
         if self.fonts.is_none() { return None; }   // (no font loadable: skip this frame)
+        if crate::edge() > 1 { return Some(self.layout_side(items, w, h)); }
         let short = h <= 40.0; // @media (max-height: 40px)
         let bh = (h - 6.0).min(40.0);
-        let mid = 1.0 + (h - 1.0) / 2.0; // flex centring inside the 1px top border
+        let mid = if crate::edge() == 1 { 0.0 } else { 1.0 } + (h - 1.0) / 2.0; // flex centring inside the 1px border (on the side facing the screen)
         let fonts = self.fonts.as_ref().unwrap();   // (layout() checked it above)
         // the logo: a button at left 12px, border 1, padding 0 10 0 2, "duskscape." 17px with -0.01em letter spacing
         let logo_size = self.logo_font.2;
@@ -300,6 +311,8 @@ impl Bar {
         let tray = if self.off("tray") { rect(clock.left - 2.0, mid, 0.0, 0.0) } else { rect(clock.left - 2.0 - 26.0, mid - 13.0, 26.0, 26.0) };
         let net = (!self.online && !self.off("wifi")).then(|| rect(tray.left - 4.0 - 24.0, mid - 12.0, 24.0, 24.0)); // no network: a crossed-out Wi-Fi icon before the "^"
         let right = net.map_or(tray.left, |n| n.left);
+        let n = items.len() as f32;
+        let start = if logo_line.is_some() { logo.right + 8.0 } else { 12.0 };
         let mut music = None;
         let title = self.song.get("title").str().to_string();
         if !title.is_empty() && self.live().get("song").num() == 0.0 && !self.off("music") {   // duskscape's screen above already shows the song (Home or its music bar)
@@ -309,6 +322,9 @@ impl Bar {
             let fixed = if art > 0.0 { art + 6.0 + 2.0 } else { 0.0 } + 4.0 + 2.0 + 26.0 * 3.0 + 4.0;
             let natural = gfx::width(&fonts.1, &title, 0.0).max(if show_artist { gfx::width(&fonts.2, &artist, 0.0) } else { 0.0 });
             let tw = natural.min(150.0).min(260.0 - fixed).max(0.0);
+            // (many icons on a narrow screen: the song's words give way, before the last icons are cut off)
+            let left = right - 6.0 - fixed - start - (n * 34.0 - 4.0);
+            let tw = if left >= tw { tw } else if left >= 20.0 { left } else { 0.0 };
             let total = fixed + tw;
             let mut x = right - 6.0 - total;
             let area = rect(x, mid - bh / 2.0, total, bh);
@@ -317,22 +333,48 @@ impl Bar {
             let (tx, ty) = (x, mid - th / 2.0);
             x += tw + 4.0 + 2.0;
             let b = [rect(x, mid - 13.0, 26.0, 26.0), rect(x + 28.0, mid - 13.0, 26.0, 26.0), rect(x + 56.0, mid - 13.0, 26.0, 26.0)];
-            let t1 = gfx::line(&fonts.1, &title, tw, 13.8, 0.0);
-            let t2 = if show_artist { gfx::line(&fonts.2, &artist, tw, 12.65, 0.0) } else { None };
+            let t1 = if tw > 0.0 { gfx::line(&fonts.1, &title, tw, 13.8, 0.0) } else { None };
+            let t2 = if show_artist && tw > 0.0 { gfx::line(&fonts.2, &artist, tw, 12.65, 0.0) } else { None };
             music = Some(MusicLay { area, art: art_r, tx, ty, title: t1, artist: t2, btns: b, playing: self.song.get("playing").truthy() });
         }
         // the icons, centred, in what the wider end (the duskscape. name; or the clock, "^", Wi-Fi, music pill) leaves on both sides
         // (Settings > Taskbar > Icons: Left: they start after the duskscape. name instead, and have all the room up to the right end)
-        let n = items.len() as f32;
         let rw = w - music.as_ref().map_or(right, |m| m.area.left);
-        let start = if logo_line.is_some() { logo.right + 8.0 } else { 12.0 };
-        let room = if self.off("centre") { w - rw - start } else { w - 2.0 * (rw + 12.0).max(start) }.max(0.0);
+        let mid_room = w - 2.0 * (rw + 12.0).max(start); let centred = !self.off("centre") && n * 34.0 - 4.0 <= mid_room; // (not even the smallest cells fit in the middle: from the left, or the last ones were cut off)
+        let room = if centred { mid_room } else { w - rw - start }.max(0.0);
         let iw = if n > 0.0 { ((room + 4.0) / n - 4.0).clamp(30.0, if short { 36.0 } else { 42.0 }) } else { 42.0 }; // too many icons: the cells shrink to 30 before the row clips
         let total = if n > 0.0 { n * iw + (n - 1.0) * 4.0 } else { 0.0 };
         let ww = total.min(room);
-        let left = if self.off("centre") { start } else { 12.0 + (w - 24.0 - ww) / 2.0 };
+        let left = if centred { 12.0 + (w - 24.0 - ww) / 2.0 } else { start };
         let cells = (0..items.len()).map(|i| rect(left + i as f32 * (iw + 4.0), mid - bh / 2.0, iw, bh)).collect();
-        Some(Lay { w, h, short, bh, logo, logo_line, logo_size, cells, wins: rect(left, 0.0, ww, h), net, tray, clock, time, date, music })
+        Some(Lay { w, h, tall: false, short, bh, logo, logo_line, logo_size, cells, wins: rect(left, 0.0, ww, h), net, tray, clock, time, date, music })
+    }
+    // at the left or right of the screen: icons only, one under the other; at the lower end the music buttons, the arrow and a small time (AM / PM under it), no duskscape. name
+    fn layout_side(&self, items: &[Item], w: f32, h: f32) -> Lay {
+        let fonts = self.fonts.as_ref().unwrap(); // (layout() checked it)
+        let short = w <= 40.0; // (as along the bottom)
+        let (mid, bh) = (if crate::edge() == 3 { 1.0 } else { 0.0 } + (w - 1.0) / 2.0, (w - 6.0).min(40.0));
+        let b = |y: f32, s: f32| rect(mid - s / 2.0, y, s, s);
+        let text = crate::nhome::clock_text(&crate::nhome::local_time(), self.s.get("clock24").truthy());
+        let (t, half) = text.split_once(' ').unwrap_or((&text, ""));
+        let (time, date) = if self.off("clock") { (None, None) } else { (gfx::line(if short { &fonts.2 } else { &fonts.1 }, t, 200.0, 13.8, 0.0), if half.is_empty() { None } else { gfx::line(&fonts.2, half, 200.0, 12.65, 0.0) }) };
+        let ch = if time.is_none() { 0.0 } else { 16.0 + 13.8 + if date.is_some() { 12.65 } else { 0.0 } };
+        let clock = if ch == 0.0 { rect(mid, h - 6.0, 0.0, 0.0) } else { rect(mid - bh / 2.0, h - 4.0 - ch, bh, ch) };
+        let tray = if self.off("tray") { rect(mid, clock.top - 2.0, 0.0, 0.0) } else { b(clock.top - 2.0 - 26.0, 26.0) };
+        let net = (!self.online && !self.off("wifi")).then(|| b(tray.top - 4.0 - 24.0, 24.0));
+        let mut end = net.map_or(tray.top, |n| n.top);
+        let mut music = None;
+        if !self.song.get("title").str().is_empty() && self.live().get("song").num() == 0.0 && !self.off("music") {
+            let y = end - 6.0 - 82.0; end = y;
+            music = Some(MusicLay { area: rect(mid - 13.0, y, 26.0, 82.0), art: None, tx: 0.0, ty: 0.0, title: None, artist: None, btns: [b(y, 26.0), b(y + 28.0, 26.0), b(y + 56.0, 26.0)], playing: self.song.get("playing").truthy() });
+        }
+        // the icons as along the bottom: in the middle of the screen while the lower end leaves room for that, else from the top
+        let (n, room) = (items.len() as f32, (end - 16.0).max(0.0));
+        let ih = if n > 0.0 { ((room + 4.0) / n - 4.0).clamp(30.0, if short { 36.0 } else { 40.0 }) } else { 40.0 };
+        let hh = (n * (ih + 4.0) - 4.0).clamp(0.0, room);
+        let top = if self.off("centre") { 8.0 } else { ((h - hh) / 2.0).min(end - 8.0 - hh).max(8.0) };
+        let cells = (0..items.len()).map(|i| rect(mid - bh / 2.0, top + i as f32 * (ih + 4.0), bh, ih)).collect();
+        Lay { w, h, tall: true, short, bh, logo: rect(mid, 0.0, 0.0, 0.0), logo_line: None, logo_size: 17.0, cells, wins: rect(0.0, top, w, hh), net, tray, clock, time, date, music }
     }
     fn ensure_fonts(&mut self) {
         // the logo's font as Edit look set it ("Taskbar duskscape. logo": font, text size, bold), else 17px Display, extra bold
@@ -365,18 +407,20 @@ impl Bar {
     fn icon_scale(&self) -> f32 { let z = self.part("baricon").get("zoom").num() as f32; if z > 0.0 { (z / 100.0).clamp(0.5, 1.6) } else { 1.0 } }
     fn hit(&self, lay: &Lay, x: f32, y: f32) -> Option<Hit> {
         let inside = |r: &D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        let tall = y >= 0.0 && y < lay.h; // the logo, icons and music buttons answer over the bar's whole height (the top edge too), not only their centred box
-        let across = |r: &D2D_RECT_F| tall && x >= r.left && x < r.right;
+        let (p, q, thick) = if lay.tall { (y, x, lay.w) } else { (x, y, lay.h) }; // along the bar, and across it
+        let tall = q >= 0.0 && q < thick; // the logo, icons and music buttons answer over the bar's whole height (the top edge too), not only their centred box
+        let across = |r: &D2D_RECT_F| { let (a, b) = lay.ends(r); tall && p >= a && p < b };
         if across(&lay.logo) { return Some(Hit::Logo); }
         // (the "^" and the clock too, and the last of them to the screen's corner: a mouse thrown there hits it)
         let (tray, clock) = (lay.tray.right > lay.tray.left, lay.clock.right > lay.clock.left);
-        if clock && tall && x >= lay.clock.left { return Some(Hit::Clock); }
-        if tray && tall && x >= lay.tray.left && (!clock || x < lay.tray.right) { return Some(Hit::Tray); }
+        if clock && tall && p >= lay.ends(&lay.clock).0 { return Some(Hit::Clock); }
+        if tray && tall && p >= lay.ends(&lay.tray).0 && (!clock || p < lay.ends(&lay.tray).1) { return Some(Hit::Tray); }
         if let Some(m) = &lay.music { for (i, b) in m.btns.iter().enumerate() { if across(b) { return Some([Hit::Prev, Hit::Toggle, Hit::Next][i]); } } if inside(&m.area) { return Some(Hit::Music); } }
         if lay.net.is_some_and(|n| inside(&n)) { return Some(Hit::Net); }
-        if x >= lay.wins.left && x < lay.wins.right {
-            for (i, c) in lay.cells.iter().enumerate() { if across(c) && c.left < lay.wins.right { return Some(Hit::Item(i)); } }
-            if y >= lay.logo.top && y < lay.logo.bottom { return Some(Hit::Gap); } // over the icon row, between icons (the old vertical range: the top and bottom edges stay empty)
+        let row = lay.ends(&lay.wins);
+        if p >= row.0 && p < row.1 {
+            for (i, c) in lay.cells.iter().enumerate() { if across(c) && lay.ends(c).0 < row.1 { return Some(Hit::Item(i)); } }
+            if if lay.tall { inside(&rect(4.0, 0.0, lay.w - 8.0, lay.h)) } else { y >= lay.logo.top && y < lay.logo.bottom } { return Some(Hit::Gap); } // over the icon row, between icons (the old vertical range: the top and bottom edges stay empty)
         }
         None
     }
@@ -385,15 +429,16 @@ impl Bar {
     pub fn on_window_event(&mut self, e: &WindowEvent) {
         match e {
             WindowEvent::CursorMoved { position, .. } => {
-                let k = self.window.scale_factor();
-                let x = (position.x / k) as f32;
-                self.mouse = Some((x, (position.y / k) as f32));
+                let k = self.k() as f64;
+                let m = ((position.x / k) as f32, (position.y / k) as f32);
+                let x = if crate::edge() > 1 { m.1 } else { m.0 }; // (along the bar)
+                self.mouse = Some(m);
                 if let Some((from, start, to)) = self.drag {
                     if to.is_some() || (x - start).abs() > 6.0 { // it really moves: follow the mouse from slot to slot
                         let items = self.items();
                         let Some(lay) = self.layout(&items) else { return };
-                        let step = lay.cells.get(1).map_or(46.0, |c| c.left - lay.cells[0].left);
-                        let slot = lay.cells.first().map_or(0.0, |c| ((x - c.left) / step).floor()).max(0.0) as usize;
+                        let step = lay.cells.get(1).map_or(46.0, |c| lay.ends(c).0 - lay.ends(&lay.cells[0]).0);
+                        let slot = lay.cells.first().map_or(0.0, |c| ((x - lay.ends(c).0) / step).floor()).max(0.0) as usize;
                         let slot = slot.min(self.pins.len().saturating_sub(1));
                         if to != Some(slot) { self.drag = Some((from, start, Some(slot))); self.preview_at = None; let _ = self.proxy.send_event(Msg::PreviewOff); self.redraw(); }
                         return;
@@ -408,7 +453,7 @@ impl Bar {
                 }
                 if self.mouse.is_none() { unsafe { // (the bar came up under a still mouse: no move told us where it is, and the click was lost)
                     let (mut p, mut r) = (crate::Point { x: 0, y: 0 }, crate::Rect::default()); crate::GetCursorPos(&mut p); crate::GetWindowRect(self.hwnd, &mut r);
-                    let k = self.window.scale_factor(); self.mouse = Some(((p.x - r.l) as f64 / k) as f32).zip(Some(((p.y - r.t) as f64 / k) as f32));
+                    let k = self.k() as f64; self.mouse = Some(((p.x - r.l) as f64 / k) as f32).zip(Some(((p.y - r.t) as f64 / k) as f32));
                 } }
                 let items = self.items();
                 let Some(lay) = self.layout(&items) else { return };
@@ -418,7 +463,7 @@ impl Bar {
                     ElementState::Pressed => {
                         self.down = Some((*button, at, id_of(at))); // (and which app: a window opening can shift the icons before the release)
                         if let (MouseButton::Left, Some(Hit::Item(i))) = (button, at) { crate::anim::set(("bar.press", self.monitor, i), 1.0); self.redraw(); }
-                        if let (MouseButton::Left, Some(Hit::Item(i)), Some(x)) = (button, at, self.mouse.map(|m| m.0)) {
+                        if let (MouseButton::Left, Some(Hit::Item(i)), Some(x)) = (button, at, self.mouse.map(|m| lay.along(m.0, m.1))) {
                             if items[i].pin.is_some() { self.drag = Some((i, x, None)); }
                         }
                     }
@@ -430,7 +475,7 @@ impl Bar {
                         match button {
                             MouseButton::Left if same => self.click(at, &items, &lay),
                             MouseButton::Middle if same && !self.off("midclose") => if let Some(Hit::Item(i)) = at { // middle click: close
-                                if let Some(w) = items[i].wins.iter().find(|w| w.a).or(items[i].wins.first()) { let _ = self.proxy.send_event(Msg::Close(w.h)); }
+                                if let Some(w) = items[i].top() { let _ = self.proxy.send_event(Msg::Close(w.h)); }
                             },
                             MouseButton::Right => self.context_menu(at, &items),
                             _ => {}
@@ -454,9 +499,8 @@ impl Bar {
         self.preview_at = None;
         match now {
             Some(Hit::Item(i)) if !items[i].wins.is_empty() && !self.off("previews") => {
-                let c = lay.cells[i];
                 let wait = if crate::nprev::UP.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { 200 }; // (110 felt like they jumped up when the mouse only crossed the bar, 450 and 300 felt laggy) previews already up: the next icon's come at once
-                self.preview_at = Some((Instant::now() + Duration::from_millis(wait), ((c.left + c.right) / 2.0).round() as i32, items[i].wins.iter().map(|w| w.h).collect()));
+                self.preview_at = Some((Instant::now() + Duration::from_millis(wait), lay.middle(i), items[i].wins.iter().map(|w| w.h).collect()));
             }
             _ if in_row(now) || in_row(was) => { let _ = self.proxy.send_event(Msg::PreviewOff); }
             _ => {}
@@ -474,8 +518,7 @@ impl Bar {
                 self.preview_at = None;
                 let it = &items[i];
                 if it.wins.len() > 1 && it.wins.iter().any(|w| w.a) { // several windows, one already in front: a picture of each right away, to pick another
-                    let c = lay.cells[i];
-                    let _ = self.proxy.send_event(Msg::Preview(self.title.clone(), ((c.left + c.right) / 2.0).round() as i32, it.wins.iter().map(|w| w.h).collect()));
+                    let _ = self.proxy.send_event(Msg::Preview(self.title.clone(), lay.middle(i), it.wins.iter().map(|w| w.h).collect()));
                     return;
                 }
                 let _ = self.proxy.send_event(Msg::PreviewOff);
@@ -510,7 +553,7 @@ impl Bar {
             Some(Hit::Clock) => {
                 let (c24, date) = (self.s.get("clock24").truthy(), !self.off("date"));
                 let mut v = vec![hide("Hide the clock", "clock"), pick(if c24 { "@- Use the 12-hour clock" } else { "@- Use the 24-hour clock" }, move |b: &Bar| b.save(format!("{{\"clock24\":{}}}", !c24)))];
-                if self.css().1 > 40.0 { v.push(pick(if date { "@- Hide the date" } else { "@- Show the date" }, move |b: &Bar| b.set_in("barOff", "date", date))); } // (a short bar has no room for it)
+                if crate::edge() < 2 && self.css().1 > 40.0 { v.push(pick(if date { "@- Hide the date" } else { "@- Show the date" }, move |b: &Bar| b.set_in("barOff", "date", date))); } // (a short bar, or one at the side, has no room for it)
                 v.push(pick("@info Open notifications", |b: &Bar| { let _ = b.proxy.send_event(Msg::Clock); }));
                 Some(v)
             }
@@ -526,7 +569,7 @@ impl Bar {
         }
         if let Some(Hit::Item(i)) = at {
             let it = &items[i];
-            let win = it.wins.iter().find(|w| w.a).or(it.wins.first()).cloned();
+            let win = it.top().cloned();
             let exe = it.wins.iter().map(|w| w.p.clone()).find(|p| !p.is_empty());
             let mut picks: Vec<(String, Box<dyn Fn(&Bar)>)> = vec![];
             // a browser (open or pinned): a new window, and a private one, as its own taskbar menu offers
@@ -581,7 +624,7 @@ impl Bar {
             labels.push("Close duskscape.".into()); picks.push(Box::new(|b: &Bar| b.post("quit", "/quit".into())));
             // what was hidden from the bar itself comes back from here (and from Settings > Taskbar)
             let mut back: Vec<Pick> = vec![];
-            if self.has("nobrand") { back.push(pick("@home Show the duskscape. name", |b: &Bar| b.set_in("extras", "nobrand", false))); }
+            if self.has("nobrand") && crate::edge() < 2 { back.push(pick("@home Show the duskscape. name", |b: &Bar| b.set_in("extras", "nobrand", false))); }
             for (id, label) in [("clock", "@home Show the clock"), ("music", "@home Show music controls"), ("tray", "@home Show the \"^\" button"), ("wifi", "@home Show the offline icon")] {
                 if self.off(id) { back.push(pick(label, move |b: &Bar| b.set_in("barOff", id, false))); }
             }
@@ -628,7 +671,7 @@ impl Bar {
     }
     fn other(&self) -> bool { crate::main_monitor(&self.s) != self.monitor }
     // the screen above drew a new frame of a background the bar carries on: drawn here in the same breath, so the two never part at the seam
-    pub fn follow(&mut self) { if crate::nwall::bar_sees(&self.s, self.other()) && crate::nwall::shown(self.monitor) != self.under.borrow().seen && unsafe { crate::IsWindowVisible(self.hwnd) } != 0 { self.paint(); } }
+    pub fn follow(&mut self) { let (r, a) = (self.rain_at.get(), self.ascii_at.get()); if (crate::nwall::bar_sees(&self.s, self.other()) && crate::nwall::shown(self.monitor) != self.under.borrow().seen || r != 0 && crate::nrain::said(self.monitor).is_some_and(|s| s.0 != r) || a != 0 && a != crate::nascii::turn(&self.s)) && unsafe { crate::IsWindowVisible(self.hwnd) } != 0 { self.paint(); } }
     // on screen again, and drawn at once as things are now: a hidden window draws nothing, so a crossfade asked for meanwhile was still waiting and began with the frame from before it went (the last song's colour)
     pub fn come_up(&mut self) { unsafe { crate::ShowWindow(self.hwnd, crate::SW_SHOWNA) }; self.fade.hold(); self.paint(); }
     pub fn next_wake(&self) -> Option<Instant> { self.preview_at.as_ref().map(|p| p.0) }
@@ -636,10 +679,10 @@ impl Bar {
     // ---- drawing ----
     pub fn paint(&mut self) {
         let (wpx, hpx) = self.size_px;
-        let k = self.window.scale_factor() as f32;
+        let k = self.k();
         if self.rt.as_ref().map_or(true, |r| r.1 != k) {
             self.rt = gfx::surface(self.hwnd, wpx, hpx, k).map(|t| (t, k));
-            self.icons.clear(); self.cover_pill = None; self.glows.clear(); self.grain = None; self.under.take(); self.fade.reset();
+            self.icons.clear(); self.cover_pill = None; self.glows.clear(); self.grain = None; self.under.take(); self.ascii.take(); self.rain.take(); self.fade.reset();
         }
         let Some((hrt, _)) = self.rt.clone() else { return };
         if unsafe { hrt.CheckWindowState() }.0 & D2D1_WINDOW_STATE_OCCLUDED.0 != 0 { self.fade.reset(); return; } // (covered: the kept frame is let go)
@@ -663,18 +706,18 @@ impl Bar {
         self.paint_back(rt, &lay);
         self.paint_front(rt, &items, &lay);
         // the faint grain over everything (as on Home), lined up with the screen above
-        if let Some(g) = &self.grain { gfx::tile(rt, g, rect(0.0, 0.0, lay.w, lay.h), -((self.avail_px / k).round() % 64.0), 0.02); }
+        if let Some(g) = &self.grain { gfx::tile(rt, g, rect(0.0, 0.0, lay.w, lay.h), -((self.at.1 / k).round() % 64.0), 0.02); }
         self.fade.end(rt, ("bar.fade", self.monitor), rect(0.0, 0.0, lay.w, lay.h));
         gfx::end(rt)
     }
     // For checking it against the old web taskbar without showing anything: draw it into a PNG file instead of the window.
     pub fn snapshot(&mut self, file: &str) -> bool {
         let (wpx, hpx) = self.size_px;
-        let k = self.window.scale_factor() as f32;
+        let k = self.k();
         let Some((bmp, rt)) = gfx::offscreen(wpx, hpx, k) else { return false };
         // (no screen above draws in a snapshot run: its music rings or picture are drawn once here, for the bar to carry on; a video or layers are not)
-        let (tall, seat) = (self.avail_px + hpx as f32, (self.monitor, self.other()));
-        if let (true, Some((_keep, up))) = (crate::nwall::bar_sees(&self.s, seat.1), gfx::offscreen(wpx, tall as u32, k)) { unsafe { up.BeginDraw(); } crate::nwall::Wall::with_picture(&self.s, seat.1).under(&up, wpx as f32 / k, tall / k, &self.s, (wpx, tall as u32), seat.1, self.hwnd, seat.0); gfx::end(&up); }
+        let ((fw, tall), seat) = (self.full, (self.monitor, self.other())); if crate::nrain::on(&self.s) { crate::nrain::step(seat.0, false, true); }
+        if let (true, Some((_keep, up))) = (crate::nwall::bar_sees(&self.s, seat.1), gfx::offscreen(fw as u32, tall as u32, k / crate::bar_zoom())) { let k = k / crate::bar_zoom(); unsafe { up.BeginDraw(); } crate::nwall::Wall::with_picture(&self.s, seat.1).under(&up, fw / k, tall / k, &self.s, (fw as u32, tall as u32), seat.1, self.hwnd, seat.0); gfx::end(&up); }
         self.icons.clear(); self.cover_pill = None; self.glows.clear(); self.grain = None;
         let ok = self.draw_all(&rt, k) && gfx::save_png(&bmp, file);
         self.icons.clear(); self.cover_pill = None; self.glows.clear(); self.grain = None;
@@ -749,13 +792,15 @@ impl Bar {
         let (w, h) = (lay.w, lay.h);
         let all = rect(0.0, 0.0, w, h);
         if let Some(c) = self.tint { gfx::fill(rt, all, 0.0, c); return; }
-        let hh = self.avail_px / self.window.scale_factor() as f32; // --H: the screen above the bar
-        let boxr = rect(0.0, h - (hh + h), w, hh + h);              // one tall picture: the screen above plus the bar
+        let k = self.k();
+        let (fw, fh, ax, ay) = (self.full.0 / k, self.full.1 / k, self.at.0 / k, self.at.1 / k);
+        let boxr = rect(-ax, -ay, fw, fh);              // one picture: the whole screen, the bar included, as the native Home and the backdrops measure it
+        let edge = |t: f32| match crate::edge() { 1 => rect(0.0, h - t, w, t), 2 => rect(w - t, 0.0, t, h), 3 => rect(0.0, 0.0, t, h), _ => rect(0.0, 0.0, w, t) }; // the bar's side facing the screen
         let bg = gfx::back(&self.s);
         let acc = self.accent();
         let glow = self.ambient() && !gfx::solid(&self.s); // (Solid: the flat colour alone, as Home)
         let own = crate::main_monitor(&self.s) != self.monitor && self.s.get("wallOther").str() == "own"; // (a bar on another monitor with its own background: that one's video or slideshow)
-        let moving_bg = crate::nrings::ground(&self.s, crate::main_monitor(&self.s) != self.monitor) || if own { !self.s.get("wallVideo2").str().is_empty() || !self.s.get("slideDir2").str().is_empty() } else { !self.s.get("wallVideo").str().is_empty() || !self.s.get("slideDir").str().is_empty() }; // (a video or slideshow behind: the bar stays plain, or it draws the old picture or glow as a seam under itself)
+        let plain = self.other() && self.s.get("wallOther").str() == "none"; let moving_bg = !plain && (crate::nrings::ground(&self.s, crate::main_monitor(&self.s) != self.monitor) || if own { !self.s.get("wallVideo2").str().is_empty() || !self.s.get("slideDir2").str().is_empty() } else { !self.s.get("wallVideo").str().is_empty() || !self.s.get("slideDir").str().is_empty() }); // (a video or slideshow behind: the bar stays plain, or it draws the old picture or glow as a seam under itself)
         // Settings > Background > Taskbar: As now (""), Clear, Blurred, Frosted, Solid; Solid too while a window is maximised, if asked
         // With the music rings, As now is no bar at all: only its icons, on the rings carried on from above
         // Normal over a picture, layers or stars: that background carried on from above, with nothing over it
@@ -763,17 +808,33 @@ impl Bar {
         let (rings, search, own_col) = (crate::nrings::ground(&self.s, self.other()), self.s.get("barSearch").str(), self.s.get("barTint").str());
         let base = if own_col.is_empty() { None } else { Some(hex(&format!("#{}", gfx::readable(&own_col[1..])), 1.0)) }; // (your own colour, dimmed until the white icons show on it)
         let look = if self.searching && !search.is_empty() { search } else { match self.s.get("barLook").str() { "" if !((rings || !matches!(search, "" | "solid") || !own_col.is_empty()) && self.maxed && self.beta("barmaxsolid")) => "", _ if self.maxed && self.beta("barmaxsolid") => "solid", l => l } };
+        // a Large bar is drawn zoomed: where it is on the screen above it, in that screen's own units
+        let z = crate::bar_zoom(); let at = crate::seat(self.hwnd, k / z).unwrap_or((ax * z, ay * z));
+        let neon = || if gfx::neon_style(&self.s) { // (Neon: its stars and shards go on under the bar)
+            unsafe { rt.SetTransform(&gfx::Matrix3x2 { M11: 1.0 / z, M12: 0.0, M21: 0.0, M22: 1.0 / z, M31: -at.0 / z, M32: -at.1 / z }) };
+            crate::neon::backdrop(rt, fw * z, fh * z - z / k, if self.other() { 0.0 } else { 68.0 + crate::pads(k / z)[1] }, gfx::second(&self.s));
+            unsafe { rt.SetTransform(&gfx::Matrix3x2::identity()) };
+        };
         let glass = || {
             if look == "blur" || look == "frost" { gfx::backdrop_blur(rt, all, if look == "frost" { 24.0 } else { 14.0 }); } // (only when the bar redraws: nothing while it is still)
-            if look == "frost" { gfx::fill(rt, all, 0.0, rgba(255, 255, 255, 0.07)); gfx::fill(rt, rect(0.0, 0.0, w, 1.0), 0.0, rgba(255, 255, 255, 0.12)); } // (acrylic: a milky layer and a light top edge)
-            if !look.is_empty() || base.is_some() { gfx::fill(rt, all, 0.0, D2D1_COLOR_F { a: (0.9 * (1.0 - self.s.get("barSee").num().clamp(0.0, 100.0) as f32 / 100.0)).max(if base.is_some() { 0.25 } else { 0.0 }), ..base.unwrap_or(rgba(12, 12, 15, 1.0)) }); } // See-through: 0% is nearly the solid bar (a colour of your own always shows a little)
+            if look == "frost" { gfx::fill(rt, all, 0.0, rgba(255, 255, 255, 0.07)); gfx::fill(rt, edge(1.0), 0.0, rgba(255, 255, 255, 0.12)); } // (acrylic: a milky layer and a light top edge)
+            if !look.is_empty() || base.is_some() { gfx::fill(rt, all, 0.0, D2D1_COLOR_F { a: (0.9 * (1.0 - self.s.get("barSee").num().clamp(0.0, 100.0) as f32 / 100.0)).max(if base.is_some() && look != "clear" { 0.25 } else { 0.0 }), ..base.unwrap_or(rgba(12, 12, 15, 1.0)) }); } // See-through: 0% is nearly the solid bar (a colour of your own always shows a little, but on Clear: there 100% is no bar at all)
         };
-        if sees && look != "solid" && (rings || !look.is_empty() || !moving_bg) && { gfx::fill(rt, all, 0.0, bg); let left = crate::from_top(self.hwnd, self.window.scale_factor() as f32).unwrap_or(h); self.under.borrow_mut().draw(rt, w, left, &self.s, self.other(), self.monitor) } { glass(); }
+        // the Music page's big blurred cover goes on under the bar (below): the rain is over it, else under the glass
+        let covered = self.clear() && !gfx::solid(&self.s) && look != "solid" && self.live().get("page").str() == "media" && self.beta("nowplaying") && !rings && !crate::nwall::sky(&self.s, self.other());
+        self.rain_at.set(0); self.ascii_at.set(0);
+        let rain = || { if crate::nascii::on(&self.s) && (self.live().get("page").str() != "media" || crate::nascii::on_music(&self.s)) { self.ascii_at.set(crate::nascii::turn(&self.s)); self.ascii.borrow_mut().draw(rt, all, (at.0 / z, at.1 / z), &self.s, z); } else { *self.ascii.borrow_mut() = Default::default(); } if crate::nrain::on(&self.s) { // (the same moment as the screen above it)
+            let said = crate::nrain::said(self.monitor); self.rain_at.set(said.map_or(u64::MAX, |s| s.0));
+            if let Some((_, say)) = said { self.rain.borrow_mut().draw(rt, all, (at.0 / z, at.1 / z), (fw, fh), say); }
+        } else { *self.rain.borrow_mut() = Default::default(); } }; // (off: its program let go)
+        if sees && look != "solid" && (rings || !look.is_empty() || !moving_bg) && { gfx::fill(rt, all, 0.0, bg); neon(); self.under.borrow_mut().draw(rt, fw * z, at, &self.s, self.other(), self.monitor) } {
+            if crate::nhome::dims(&self.s, self.live().get("page").str()) { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 0.5)); } // (as the page above it)
+            if !covered { rain(); } glass();
+        }
         else if self.ambient() && !moving_bg && look != "solid" {
-            gfx::fill(rt, all, 0.0, bg);
+            gfx::fill(rt, all, 0.0, bg); neon();
             if glow {
-                let fh = hh + h; // the whole screen, bar included, as the native Home and the backdrops measure it
-                let r = |rx: f32, ry: f32, cx: f32, cy: f32, mix: f32| gfx::radial(rt, all, cx * w, boxr.top + cy * fh, rx * w, ry * fh, D2D1_COLOR_F { a: mix, ..acc }, 0.7);
+                let r = |rx: f32, ry: f32, cx: f32, cy: f32, mix: f32| gfx::radial(rt, all, boxr.left + cx * fw, boxr.top + cy * fh, rx * fw, ry * fh, D2D1_COLOR_F { a: mix, ..acc }, 0.7);
                 r(0.6, 0.75, 0.82, 0.52, 0.42);
             }
             if glow && !sees { // (a background you chose, not drawn above yet: no album glow for that moment)
@@ -781,25 +842,28 @@ impl Bar {
                 if let Some(g) = self.glow_looks().first().and_then(|l| self.glows.get(l)) { gfx::draw_smooth(rt, g, boxr, 1.0); }
                 gfx::fill(rt, all, 0.0, hex("#0710137a", 1.0)); // (looks.css: 48% dark over the album glow)
             }
-            glass();
+            if !covered { rain(); } glass();
         } else {
             gfx::fill(rt, all, 0.0, base.unwrap_or(hex("#0c0c0f", 1.0)));
-            gfx::fill(rt, rect(0.0, 0.0, w, 1.0), 0.0, if base.is_some() { rgba(255, 255, 255, 0.12) } else { hex("#2b2b31", 1.0) });
+            if !crate::nhome::panels(&self.s) || self.other() { gfx::fill(rt, edge(1.0), 0.0, if base.is_some() { rgba(255, 255, 255, 0.12) } else { hex("#2b2b31", 1.0) }); } // (Edge: no line, the bar and the panels on it are one)
         }
         // #under (see-through bar only): the music bar's tint, or the Music page's big blurred cover just above
         if self.clear() && !gfx::solid(&self.s) && look != "solid" { // (Solid: no blurred cover under the bar either)
             let l = self.live();
             if l.get("page").str() == "media" && self.beta("nowplaying") && !crate::nrings::ground(&self.s, self.other()) && !crate::nwall::sky(&self.s, self.other()) { // (the music rings are on: the page has no such cover either)
                 // the same picture as the page's own (nhome.rs): over the whole screen where the bar slides away on this page, else over the part above the bar
-                let ph = if self.has("barhide") || self.s.get("barAuto").has_str("media") { hh + h } else { hh };
-                if let Some(g) = self.glows.get(&(190, 60)) { gfx::draw_smooth(rt, g, rect(-0.12 * w, -hh - 0.12 * ph, 1.24 * w, 1.24 * ph), 0.95); }
+                let slides = self.has("barhide") || self.s.get("barAuto").has_str("media");
+                let [l, t, r] = if slides { [0.0; 3] } else { let z = crate::bar_zoom(); crate::pads(k / z).map(|p| p / z) };
+                let (pw, ph) = (fw - l - r, if slides { fh } else if crate::edge() == 0 { ay } else { fh - t });
+                if let Some(g) = self.glows.get(&(190, 60)) { gfx::draw_smooth(rt, g, rect(l - ax - 0.12 * pw, t - ay - 0.12 * ph, 1.24 * pw, 1.24 * ph), 0.95); }
             }
+            if covered { rain(); }
         }
         // Edit look > Taskbar: its own background colour (as solid as "Solidness %") and top line (colour, thickness)
         if let Some(c) = self.part_color("bar", "bg") { gfx::fill(rt, all, 0.0, c); }
         let p = self.part("bar");
         let line_w = if p.get("borderW") != &J::Null { p.get("borderW").num() as f32 } else { 1.0 };
-        if let Some(c) = (!p.get("border").str().is_empty()).then(|| hex(p.get("border").str(), 1.0)) { gfx::fill(rt, rect(0.0, 0.0, w, line_w), 0.0, c); }
+        if let Some(c) = (!p.get("border").str().is_empty()).then(|| hex(p.get("border").str(), 1.0)) { gfx::fill(rt, edge(line_w), 0.0, c); }
     }
     fn paint_front(&self, rt: &ID2D1RenderTarget, items: &[Item], lay: &Lay) {
         let Some(fonts) = self.fonts.as_ref() else { return };
@@ -823,8 +887,8 @@ impl Bar {
         let keys = icon_keys(items);
         for (i, (it, c)) in items.iter().zip(&lay.cells).enumerate() {
             // (anim.rs) an app opened, shut or dragged: the others glide to their new places, a new one grows in. Clicks go by the real places at once
-            let left = crate::anim::slide(("bar.x", self.monitor, &keys[i]), c.left, 0.22);
-            let c = &D2D_RECT_F { left, right: left + c.right - c.left, ..*c };
+            let to = crate::anim::slide(("bar.x", self.monitor, &keys[i]), lay.ends(c).0, 0.22);
+            let c = &if lay.tall { D2D_RECT_F { top: to, bottom: to + c.bottom - c.top, ..*c } } else { D2D_RECT_F { left: to, right: to + c.right - c.left, ..*c } };
             let (born, grow) = { let t = crate::anim::to(("bar.in", self.monitor, &keys[i]), 1.0, 0.22); (t, if crate::anim::mode() == crate::anim::Mode::Full { 0.6 + 0.4 * t } else { 1.0 }) };
             let on = it.wins.iter().any(|w| w.a);
             let hov = self.fade(Hit::Item(i));
@@ -836,9 +900,10 @@ impl Bar {
             if let Some(b) = box_bg { gfx::fill(rt, sn(*c), radius, b); }
             gfx::fill(rt, sn(*c), radius, D2D1_COLOR_F { a: HOVER.a * bg, ..HOVER });
             if let Some(e) = box_edge { gfx::border(rt, sn(*c), radius, e); } else if on { gfx::border(rt, sn(*c), radius, hex("#ffffff1f", 1.0)); }
-            let shrink = ((c.right - c.left) / if lay.short { 36.0 } else { 42.0 }).min(1.0); // narrower cells (many icons): the art shrinks with them
+            let shrink = if lay.tall { (c.bottom - c.top) / if lay.short { 36.0 } else { 40.0 } } else { (c.right - c.left) / if lay.short { 36.0 } else { 42.0 } }.min(1.0); // narrower cells (many icons): the art shrinks with them
             let side = self.icon_side(lay) * shrink;
-            let (cx, cy) = (c.left + 1.0 + (c.right - c.left - 2.0) / 2.0, c.top + 1.0 + (c.bottom - c.top - 2.0) / 2.0 + dip - if lay.short { 1.0 } else { 0.0 });   // (a short bar: up one, so the running line has air under the bigger icon)
+            let up = if lay.short { 1.0 } else { 0.0 };
+            let (cx, cy) = (c.left + 1.0 + (c.right - c.left - 2.0) / 2.0 + match crate::edge() { 2 => up, 3 => -up, _ => 0.0 }, c.top + 1.0 + (c.bottom - c.top - 2.0) / 2.0 + dip - if lay.tall { 0.0 } else { up });   // (a short bar: up one, so the running line has air under the bigger icon)
             match self.icons.get(&it.icon).cloned().flatten() {
                 Some(b) => { let s = unsafe { b.GetSize() }; let (sw, sh) = (s.width * shrink * grow, s.height * shrink * grow); gfx::draw(rt, &b, sn(rect(cx - sw / 2.0, cy - sh / 2.0, sw, sh)), born); }
                 None if it.icon.is_empty() || self.icons.contains_key(&it.icon) => { // no icon: its first letter on a soft square
@@ -852,7 +917,8 @@ impl Bar {
             if !it.wins.is_empty() && !self.off("rundots") { // the short line underneath: open; wider for several windows; accent for the one in use
                 let lw = crate::anim::slide(("bar.line", key), if on { 22.0 } else if it.wins.len() > 1 { 14.0 } else { 8.0 }, 0.22);
                 let col = crate::anim::mix(hex("#ffffff73", 1.0), acc, on_t);
-                gfx::fill(rt, rect(cx - lw / 2.0, gfx::px(c.bottom - 1.0 - 2.0, k), lw, 2.0), 2.0, col);
+                let r = match crate::edge() { 2 => rect(gfx::px(c.left + 1.0, k), cy - lw / 2.0, 2.0, lw), 3 => rect(gfx::px(c.right - 1.0 - 2.0, k), cy - lw / 2.0, 2.0, lw), _ => rect(cx - lw / 2.0, gfx::px(c.bottom - 1.0 - 2.0, k), lw, 2.0) }; // (at the side of the screen: up and down beside the icon)
+                gfx::fill(rt, r, 2.0, col);
             }
         }
         unsafe { rt.PopAxisAlignedClip(); }
@@ -876,19 +942,26 @@ impl Bar {
         // "^": the background programs, as Windows' own taskbar has it
         if lay.tray.right > lay.tray.left {
             gfx::fill(rt, sn(lay.tray), 7.0, D2D1_COLOR_F { a: HOVER.a * self.fade(Hit::Tray), ..HOVER });
-            gfx::svg_stroke(rt, "M6 15l6-6 6 6", gfx::px(lay.tray.left + 6.0, k), gfx::px(lay.tray.top + 6.0, k), 14.0, 2.0, TEXT);
+            gfx::svg_stroke(rt, ["M6 15l6-6 6 6", "M6 9l6 6 6-6", "M9 6l6 6-6 6", "M15 6l-6 6 6 6"][crate::edge() as usize], // (points to where it opens)
+                 gfx::px(lay.tray.left + 6.0, k), gfx::px(lay.tray.top + 6.0, k), 14.0, 2.0, TEXT);
         }
         // the clock: the time, the date under it, and a small dot in the accent while notifications wait (only if Windows lets duskscape. read them)
         gfx::fill(rt, sn(lay.clock), 7.0, D2D1_COLOR_F { a: HOVER.a * self.fade(Hit::Clock), ..HOVER });
         let cm = (lay.clock.top + lay.clock.bottom) / 2.0;
         let th = 13.8 + if lay.date.is_some() { 12.65 } else { 0.0 };
-        if let Some(l) = &lay.time { gfx::text(rt, l, lay.clock.right - 8.0 - l.width, cm - th / 2.0, TEXT); }
-        if let Some(l) = &lay.date { gfx::text(rt, l, lay.clock.right - 8.0 - l.width, cm - th / 2.0 + 13.8, DIM); }
-        if crate::nnotify::count() > 0 && lay.time.is_some() && !self.off("dot") { gfx::circle(rt, lay.clock.left + 3.0, lay.clock.top + 6.0, 2.5, acc); }
+        let tx = |l: &Line| if lay.tall { (lay.clock.left + lay.clock.right - l.width) / 2.0 } else { lay.clock.right - 8.0 - l.width };
+        if let Some(l) = &lay.time { gfx::text(rt, l, tx(l), cm - th / 2.0, TEXT); }
+        if let Some(l) = &lay.date { gfx::text(rt, l, tx(l), cm - th / 2.0 + 13.8, DIM); }
+        if crate::nnotify::count() > 0 && lay.time.is_some() && !self.off("dot") { gfx::circle(rt, if lay.tall { lay.clock.right - 5.0 } else { lay.clock.left + 3.0 }, lay.clock.top + if lay.tall { 5.0 } else { 6.0 }, 2.5, acc); }
     }
 }
 
-struct Lay { w: f32, h: f32, short: bool, bh: f32, logo: D2D_RECT_F, logo_line: Option<Line>, logo_size: f32, cells: Vec<D2D_RECT_F>, wins: D2D_RECT_F, net: Option<D2D_RECT_F>, tray: D2D_RECT_F, clock: D2D_RECT_F, time: Option<Line>, date: Option<Line>, music: Option<MusicLay> }
+struct Lay { w: f32, h: f32, tall: bool, short: bool, bh: f32, logo: D2D_RECT_F, logo_line: Option<Line>, logo_size: f32, cells: Vec<D2D_RECT_F>, wins: D2D_RECT_F, net: Option<D2D_RECT_F>, tray: D2D_RECT_F, clock: D2D_RECT_F, time: Option<Line>, date: Option<Line>, music: Option<MusicLay> }
+impl Lay {
+    fn along(&self, x: f32, y: f32) -> f32 { if self.tall { y } else { x } } // a place along the bar (tall: at the left or right of the screen, its parts one under the other)
+    fn ends(&self, r: &D2D_RECT_F) -> (f32, f32) { if self.tall { (r.top, r.bottom) } else { (r.left, r.right) } }
+    fn middle(&self, i: usize) -> i32 { let (a, b) = self.ends(&self.cells[i]); ((a + b) / 2.0).round() as i32 }
+}
 struct MusicLay { area: D2D_RECT_F, art: Option<D2D_RECT_F>, tx: f32, ty: f32, title: Option<Line>, artist: Option<Line>, btns: [D2D_RECT_F; 3], playing: bool }
 
 // A borderless window for each of duskscape.'s windows (main screen, taskbar, backdrop, preview strip), with the window rules.
@@ -924,6 +997,7 @@ pub fn ease(t: f32) -> f32 { if crate::anim::mode_name() == "aniv2" { crate::ani
 fn pin_has(exe: &str, win: &str) -> bool {
     let (exe, win) = (exe.to_lowercase(), win.to_lowercase());
     let (dir, file) = exe.rsplit_once('\\').unwrap_or(("", exe.as_str()));
+    let dir = dir.rsplit_once('\\').filter(|d| d.1.starts_with("app-")).map_or(dir, |d| d.0); // (pinned while it ran from app-1.0.9: app-1.0.10 is that program too)
     let wfile = win.rsplit('\\').next().unwrap_or("");
     wfile == file && (dir.is_empty() || win.starts_with(&format!("{dir}\\")))
 }
@@ -941,6 +1015,7 @@ mod pin_tests {
         assert!(super::pin_has(r"C:\Program Files\Mozilla Firefox\firefox.exe", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
         assert!(!super::pin_has(r"C:\Program Files\Mozilla Firefox\firefox.exe", r"D:\Tor Browser\Browser\firefox.exe"));
         assert!(super::pin_has(r"C:\Users\a\AppData\Local\Discord\Discord.exe", r"C:\Users\a\AppData\Local\Discord\app-1.0.9\Discord.exe"));
+        assert!(super::pin_has(r"C:\Users\a\AppData\Local\Discord\app-1.0.9\Discord.exe", r"C:\Users\a\AppData\Local\Discord\app-1.0.10\Discord.exe"));
         assert!(super::pin_has("explorer.exe", r"C:\Windows\explorer.exe"));
     }
     #[test]

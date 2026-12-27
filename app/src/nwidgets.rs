@@ -50,7 +50,7 @@ pub struct Widgets {
     fonts: Option<Fonts>,
     pub spots: Vec<(D2D_RECT_F, Hit)>, // (emptied by the window at the start of each frame)
     pub hover: Option<Hit>, bare: bool, no_add: bool, // bare: a piece you placed yourself, without the glass; no_add: ...on another monitor, where nothing can be typed
-    add_at: Option<(f32, f32, f32)>, // the add box was last drawn in a placed piece: where that starts and how big it is
+    pub add_at: Option<(f32, f32, f32, f32)>, // where the cards the add box was last drawn in start on the window, and how big they are, across and down
 }
 impl Widgets {
     pub fn new() -> Widgets {
@@ -94,10 +94,10 @@ impl Widgets {
         self.draw(rt, 0.0, 0.0, CARD, &[kind.to_string()], acc, self.hover, caret);
         self.bare = false; unsafe { rt.SetTransform(&old); }
         for s in &mut self.spots[n..] { s.0 = D2D_RECT_F { left: ox + s.0.left * k, right: ox + s.0.right * k, top: oy + s.0.top * k, bottom: oy + s.0.bottom * k }; }
-        if kind == "todo" { self.add_at = Some((ox, oy, k)); }
+        if kind == "todo" { self.add_at = Some((ox, oy, k, k)); }
     }
-    // a point of the window as the add box in a placed piece sees it (None: it is not in one)
-    pub fn add_xy(&self, x: f32, y: f32) -> Option<(f32, f32)> { self.add_at.map(|(ox, oy, k)| ((x - ox) / k, (y - oy) / k)) }
+    // a point of the window as the add box sees it (no add box drawn: as it is)
+    pub fn add_xy(&self, x: f32, y: f32) -> (f32, f32) { self.add_at.map_or((x, y), |(ox, oy, kx, ky)| ((x - ox) / kx, (y - oy) / ky)) }
     fn save(&self) {
         self.tell();
         let body = format!("[{}]", self.todos.iter().map(|(t, d)| format!("{{\"t\":{},\"d\":{d}}}", crate::json_text(t))).collect::<Vec<_>>().join(","));
@@ -231,9 +231,9 @@ impl Widgets {
                             gfx::text(rt, &l, tx, ty, if *done { dim } else { text });
                             if *done { gfx::fill(rt, rect(tx, gfx::px(ty + l.baseline - 4.0, gfx::scale_of(rt)), l.width, 1.0), 0.0, dim); } // (text-decoration: line-through)
                         }
-                        // (the ✕ is there, unseen, while the row is not hovered: opacity 0 on the page)
+                        // (the ✕ is there, unseen, while the row is not hovered: opacity 0 on the page; another monitor knows no hover, so it always shows there)
                         let xr = rect(ix + 242.0 - 2.0 - xw, ry + (ROW - 16.8) / 2.0, xw, 16.8);
-                        if lit { centred(&f.d12, "\u{2715}", xr.left + xw / 2.0, xr.top, 16.8, if hover == Some(Hit::Remove(i)) { text } else { dim }); }
+                        if lit || self.no_add { centred(&f.d12, "\u{2715}", xr.left + xw / 2.0, xr.top, 16.8, if hover == Some(Hit::Remove(i)) { text } else { dim }); }
                         self.spots.push((vis(xr), Hit::Remove(i)));
                     }
                     unsafe { rt.PopAxisAlignedClip(); }

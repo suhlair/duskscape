@@ -45,8 +45,10 @@ pub fn snap(hwnd: isize, work: Rect, i: usize) {
     if i >= LAYOUTS.len() || !crate::answers(hwnd) { return; } // (not responding: moving it would wait for it, and freeze duskscape. too)
     unsafe {
         if crate::IsIconic(hwnd) != 0 { crate::ShowWindow(hwnd, 9); } // restore: a minimised or maximised window can't be placed
-        if crate::IsZoomed(hwnd) != 0 { crate::ShowWindow(hwnd, 9); }
-        let sizable = crate::GetWindowLongPtrW(hwnd, -16) & 0x0004_0000 != 0; // has a resize border
+        let zoomed = crate::IsZoomed(hwnd) != 0;
+        if zoomed { crate::ShowWindow(hwnd, 9); }
+        let style = crate::GetWindowLongPtrW(hwnd, -16);
+        let sizable = style & 0x0004_0000 != 0; // has a resize border
         // twice: moved onto a monitor with another scale, its borders change size, so measure and place it again there
         for _ in 0..2 {
             let (mut win, mut frame) = (Rect::default(), Rect::default());
@@ -55,7 +57,7 @@ pub fn snap(hwnd: isize, work: Rect, i: usize) {
             let o = outer(target(work, i, frame, sizable), win, frame);
             crate::SetWindowPos(hwnd, 0, o.l, o.t, o.r - o.l, o.b - o.t, 0x0004 | 0x0010); // keep its place in the stack | don't take focus
         }
-        if i == MAXIMISE { crate::ShowWindow(hwnd, 3); }
+        if i == MAXIMISE && (zoomed || sizable || style & 0x0001_0000 != 0) { crate::ShowWindow(hwnd, 3); } // (0x10000: has a maximise button; a fixed-size window is only centred, Windows would stretch it)
         crate::SetForegroundWindow(hwnd);
     }
 }

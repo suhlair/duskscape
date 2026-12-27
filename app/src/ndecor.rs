@@ -79,17 +79,17 @@ pub fn new_item(what: &str, id: &str, page: &str, cx: f32, cy: f32, accent: &str
     }
     J::Obj(f)
 }
-// Bring forward / Send back: the things are drawn in list order, those "under" the page first. Forward swaps it with the
-// next one up; the top one under the page comes over it instead (and back: the other way round).
+// Bring forward / Send back: the things are drawn in list order, those "under" the page first. Forward puts it over the
+// next one up that shows on a page with it (past another page's things nothing would be seen to move); the top one under the page comes over it instead (and back: the other way round).
 pub fn reorder(list: &mut Vec<J>, id: &str, forward: bool) {
     let under = |d: &J| d.get("under").truthy();
     let mut all: Vec<J> = list.iter().filter(|d| under(d)).chain(list.iter().filter(|d| !under(d))).cloned().collect();
     let Some(p) = all.iter().position(|d| d.get("id").str() == id) else { return };
-    let n_under = all.iter().filter(|d| under(d)).count();
+    let meets = |q: &usize| { let (a, b) = (&all[p], &all[*q]); under(a) == under(b) && (on_page(a, b.get("page").str()) || on_page(b, a.get("page").str())) };
+    let q = if forward { (p + 1..all.len()).find(meets) } else { (0..p).rev().find(meets) };
     let flip = |d: J, to: bool| match d { J::Obj(mut v) => { v.retain(|e| e.0 != "under"); if to { v.push(("under".into(), J::Bool(true))); } J::Obj(v) } o => o };
-    if forward {
-        if p + 1 == n_under { all[p] = flip(all[p].clone(), false); } else if p + 1 < all.len() { all.swap(p, p + 1); }
-    } else if p == n_under { all[p] = flip(all[p].clone(), true); } else if p > 0 { all.swap(p, p - 1); }
+    if let Some(q) = q { let d = all.remove(p); all.insert(q, d); } // (moved, not swapped: the ones between keep their order on their own pages)
+    else if under(&all[p]) == forward { all[p] = flip(all[p].clone(), !forward); }
     *list = all;
 }
 
@@ -154,7 +154,7 @@ impl Decor {
         for d in &items {
             let n = |k: &str| d.get(k).num() as f32;
             let r = rect(n("x"), n("y"), n("w").max(4.0), n("h").max(4.0));
-            if !editing { match d.get("t").str() { "app" => self.clicks.push((r, format!("app:{}", d.get("app").str()))), "btn" => self.clicks.push((r, d.get("act").str().to_string())), _ => {} } } // (turned or not, the click is its box)
+            match d.get("t").str() { "app" => self.clicks.push((r, format!("app:{}", d.get("app").str()))), "btn" => self.clicks.push((r, d.get("act").str().to_string())), _ => {} } // (turned or not, the click is its box; in Edit look too: Home leaves them out itself, and another monitor is not drawn again when it closes)
             spots.borrow_mut().push(Spot { r, group: "decor", el: d.get("id").str().into(), name: if editing { name_of(d) } else { String::new() }, k: 1.0, from: [r, r] }); // (the name is only shown in Edit look)
             // turned round its middle, and as solid as it says, all of it together
             let mut old = Matrix3x2::default();
@@ -274,6 +274,12 @@ mod tests {
         reorder(&mut l, "b", false); assert_eq!(ids(&l), "b_ a_ c");
         reorder(&mut l, "a", true); assert_eq!(ids(&l), "b_ a c"); // back over the page, lowest there
         reorder(&mut l, "nope", true); assert_eq!(ids(&l), "b_ a c");
+        // things of other pages are passed over, and keep their own order
+        let mut l: Vec<J> = [("a", "home"), ("m", "media"), ("x", "mon"), ("b", "home"), ("e", "")].iter().map(|(id, page)| new_item("rect", id, page, 100.0, 100.0, "#ff0000")).collect();
+        reorder(&mut l, "b", false); assert_eq!(ids(&l), "b a m x e");
+        reorder(&mut l, "x", true); assert_eq!(ids(&l), "b a m x e"); // alone on its page
+        reorder(&mut l, "m", true); assert_eq!(ids(&l), "b a x e m"); // over the one on every page
+        reorder(&mut l, "x", false); assert_eq!(ids(&l), "b a x_ e m");
     }
     #[test]
     fn a_drawn_picture_is_asked_again() {

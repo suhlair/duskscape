@@ -20,12 +20,13 @@ use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget, ID2
 thread_local! { static VIZ: std::cell::RefCell<Vec<(Viz, ID2D1Bitmap, D2D_RECT_F)>> = const { std::cell::RefCell::new(Vec::new()) };
     static PEND: std::cell::RefCell<Vec<Viz>> = const { std::cell::RefCell::new(Vec::new()) }; // (bars a full frame still has to draw, and the page's clip on screen then)
     pub(crate) static CLIP: std::cell::Cell<Option<D2D_RECT_F>> = const { std::cell::Cell::new(None) };
-    static ATLAS: std::cell::RefCell<Vec<((usize, [u32; 7], bool), ID2D1Bitmap)>> = const { std::cell::RefCell::new(Vec::new()) }; } // (the visualizer's columns, bars_atlas; let go with a new surface) // (Home's page clip on screen while it draws, home_page.rs)
+    pub(crate) static ATLAS: std::cell::RefCell<Vec<((usize, [u32; 7], bool), ID2D1Bitmap)>> = const { std::cell::RefCell::new(Vec::new()) }; } // (the visualizer's columns, bars_atlas; let go with a new surface) // (Home's page clip on screen while it draws, home_page.rs)
 
 // what is under the mouse
 #[derive(Clone, Copy, PartialEq, Debug, Hash)]
 enum Hit { App(usize), Game(usize), Folder, Prev, Toggle, Next, Queue, Mute, Vol, Seek, Cover, Out, Mic, Page(usize), Tab, Power, Shot, News, NewsX, // (News: "Version 1.1 is out" by the power button)
-    LibGame(usize), LibAdd, LibSort(usize), LibView(usize), HeroPlay, LibFind, // (the Games page)
+    LibGame(usize), LibAdd, LibSort(usize), LibView(usize), HeroPlay, LibFind, Sing, Lyric(usize), // (the words: karaoke on or off; one of its lines)
+    // (the Games page)
     SysBtn(usize), SysEnd(usize), SysList, Notes,
     Widget(usize), Thing(usize) } // (Thing: an app or music button added in Edit look, its number in editor.decor.clicks) // (a spot of the widgets', nwidgets.rs: its number in wg.spots)
 // (the System page: a card's button; End on an open app; the list itself)
@@ -35,7 +36,7 @@ pub fn new_version(s: &J) -> Option<&str> { let v = s.get("updateNew").str(); (!
 pub const ID: usize = 3000; // its answers from the hub (Msg::Net)
 // its menus: the power button's, the Output and Mic pickers', the Spotify queue's (were power.js, sound.js, extras.js, queue.js)
 #[derive(Clone, Copy, PartialEq)]
-enum Menu { Power, Out, Mic, Queue, Song, Game, Drop, Desk } // Desk: layout Empty's right-click on the background // Drop: a native page's drop-down (ncontrols.rs DropDown), its ids "WHAT\nline"
+enum Menu { Power, Out, Mic, Queue, Song, Game, Drop, Desk, Shell } // Desk: layout Empty's right-click on the background // Drop: a native page's drop-down (ncontrols.rs DropDown), its ids "WHAT\nline"
 fn soft() -> D2D1_COLOR_F { if gfx::contrast() { rgba(0xe6, 0xe6, 0xec, 1.0) } else { rgba(0xd6, 0xd6, 0xdc, 1.0) } } // .np-artist, .time (High contrast: #e6e6ec)
 // the pages' SVG icons (viewBox 24)
 pub(crate) const PREV: &str = "M6 5h2v14H6zm3 7 9-7v14z";
@@ -87,8 +88,10 @@ struct Look { edge: &'static str, dots: Dots, pill_bg: &'static str, pill_edge: 
 #[path = "nhome/system.rs"] mod system;
 #[path = "nhome/data.rs"] mod data;
 #[path = "nhome/input.rs"] mod input;
-#[path = "nhome/menus.rs"] mod menus;
+#[path = "nhome/menus.rs"] mod menus; pub use menus::DESK;
 #[path = "nhome/home_page.rs"] mod home_page;
+#[path = "nhome/lyrics.rs"] mod lyrics;
+#[path = "nhome/edge.rs"] mod edge; pub use edge::{dims, panel_col, panels};
 // What draw_all works out once per frame and the pages share (made at the top of the page's drawing, read by the page methods)
 struct Frame<'a> {
     rt: &'a ID2D1RenderTarget, f: &'a Fonts, lk: Look, acc: D2D1_COLOR_F, w: f32, h: f32, k: f32, hv: Option<Hit>,
@@ -100,7 +103,7 @@ impl Frame<'_> {
     fn ht_of(&self, hit: Hit) -> f32 { crate::anim::to(("hv", hit), if self.hv == Some(hit) { 1.0 } else { 0.0 }, 0.14) }
     // ...and just clicked: it dips 2px and comes back (Full only)
     fn lift(&self, hit: Hit) -> f32 { 2.0 * crate::anim::slide(("press", hit), 0.0, 0.3) }
-    fn shift(&self, dx: f32, dy: f32) { unsafe { self.rt.SetTransform(&gfx::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: dx, M32: dy }) } }
+    fn shift(&self, dx: f32, dy: f32) { gfx::shift(self.rt, dx, dy) }
     fn page_in(&self, on: bool) { self.shift(0.0, if on { self.pg_dy } else { 0.0 }) } // (off while a page sets its clip: that stays where the page ends up)
 }
 const DISPLAY: &str = "Segoe UI Variable Display";
@@ -121,6 +124,7 @@ pub struct Home {
     pub behind: bool, // another window fills duskscape.'s own screen (main.rs): nothing here is seen, so nothing moves and no PC readout is asked for
     wall: crate::nwall::Wall, // the background you chose: picture, slideshow or video, and how it moves (nwall.rs)
     pub game: bool, // something fullscreen on ANY screen, a game on the other monitor say: no PC readout (nvidia-smi made games hitch), but duskscape. still moves
+    pub pads: [f32; 3], // ...and at its left, top and right, with the taskbar on one of those (monitors.rs pads): the pages are drawn inside, the background over all of it
     pub bottom_pad: f32, // the room the taskbar takes at the bottom of this window (main.rs; the page's --barpad)
     fonts: Option<Rc<Fonts>>, look_key: String, look_tint: String,
     // on the screen: its surface, where things are, the mouse, the slider being dragged, the "Opening …" message
@@ -129,10 +133,10 @@ pub struct Home {
     song_at: Instant, next_stats: Instant, drawn_minute: u16, drawn_at: Instant, drawn_sec: u64, fit_z: f32, fit_for: (String, u8), spun: std::cell::Cell<(f32, Instant)>, label: std::cell::RefCell<Option<(String, u32, ID2D1Bitmap)>>, pub(crate) active_at: Instant, pub resting: bool, // (look switch "rest": the last mouse or key on Home; resting now)
     // which page it shows: "home" or "media" (the Music page); the Music page's big cover and its shadow
     pub snap_ms: (f32, f32), // the snapshot check: how long its first and second frames took to draw
-    pub page: String, media_cover: Option<ID2D1Bitmap>, media_shadow: Option<(ID2D1Bitmap, f32)>,
+    pub page: String, media_cover: Option<ID2D1Bitmap>, media_n: u32, media_shadow: Option<(ID2D1Bitmap, f32)>,
     // the Games page: the hub's list (/library), the order picked, how far it is scrolled, and its pictures: covers by
     // game id (empty = none), made at size
-    lib: J, lib_cache: std::cell::RefCell<Option<std::rc::Rc<Vec<LibGame>>>>, pub lib_sort: String, games_scroll: f32, games_max: f32,
+    lib: J, lib_cache: std::cell::RefCell<Option<std::rc::Rc<Vec<LibGame>>>>, pub lib_sort: String, games_scroll: f32, games_max: f32, more_pics: bool,
     pub find: crate::ncontrols::TextField, pub find_on: bool, // the Games page's search: what is typed, and whether it has the keys
     game_pics: HashMap<String, Vec<u8>>, game_bmps: HashMap<String, Option<ID2D1Bitmap>>, game_tints: HashMap<String, Option<ID2D1Bitmap>>, game_thumbs: HashMap<String, Option<(ID2D1Bitmap, Option<(ID2D1Bitmap, f32)>)>>, thumb_glow: Option<(String, Option<(ID2D1Bitmap, f32)>)>,
     game_icons: HashMap<String, Option<ID2D1Bitmap>>, hero_blur: Option<(String, Option<ID2D1Bitmap>)>, poster_shadows: HashMap<(u32, u32, bool), Option<(ID2D1Bitmap, f32)>>,
@@ -144,6 +148,8 @@ pub struct Home {
     // frame; the keys held
     card_shadows: HashMap<String, Option<(ID2D1Bitmap, f32)>>, caret_at: Instant, caret_on: bool,
     mods: ModifiersState,
+    peek: (bool, bool), apps_w: f32, // layout "Picture": the mouse is at the top, at the apps' side (its panels are out); the app panel's width
+    strip_l: f32, // layout "Edge": where the strip's things at the top right began in the last frame (its corner panel is that wide)
     np_cover: f32, // the cover's size now: smaller when Home would not fit (render.js fitHome)
     again: Option<f32>, // Home settled on another size while drawing: draw it once more, with the cover this big
     menu_at: Instant, // when a menu that waits for Spotify's answer was clicked (menu_late)
@@ -151,6 +157,7 @@ pub struct Home {
     queue_next: String, // the next song in Spotify's queue ("title · artist"), for the Up next line (queue.js afterNow)
     queue_old: (Vec<(String, String)>, Instant), // you jumped to a song that was not in the list: that list, and when (see `still_old`)
     queue_at: Instant, queue_miss: u32, queue_tries: u8, down_id: String, queue_blind: bool, // while it is empty: when to ask again, how often it was asked in vain, and whether Spotify can't be read
+    next_late: (u8, Option<Instant>), // that cover did not come: how often it was asked for again, and when next
     next_pic: (String, Vec<u8>, Option<ID2D1Bitmap>), // look switch "nextsong": the next song's cover (title+artist it is for, the hub's bytes, made at size)
     after_pic: (String, Vec<u8>), // ...and the song after that one's, fetched early (title+artist, bytes)
     page_at: Instant, // when the page last changed (look switch "dotnames": its dot grows into the name)
@@ -173,6 +180,7 @@ pub struct Home {
     hd: HomeD, // Home and System scrolling, game cover pictures (area D)
     styles_c: Rc<J>, styles_raw: J, styles_for: (bool, String), // (the styles as drawn: layout Empty adds "hidden for good" to the parts you did not add back; made again only when one of those changes)
     pub editor: crate::neditor::Editor, // Edit look (neditor.rs): open over Home, it has the mouse
+    ly: lyrics::Lyrics, gl: lyrics::Glitch, // the playing song's words, and the cover's glitch (nhome/lyrics.rs)
     pub force_styles: Option<J>, // (the snapshot check: these Edit look styles whatever the settings say)
 }
 
@@ -181,15 +189,15 @@ impl Home {
         let (window, hwnd) = crate::nbar::native_window(target, "duskscape.", r, crate::Kind::Main, show);
         let h = Home { window, hwnd, proxy, size_px: ((r.r - r.l) as u32, (r.b - r.t) as u32), s: J::Null, home: J::Null, song: J::Null, stats: J::Null,
             out_name: String::new(), mic_name: String::new(), icon_bytes: HashMap::new(), icons: HashMap::new(), cover_v: String::new(), cover_raw: vec![], cover_px: None, wheeled: false,
-            cover: None, glow: None, cover_shadow: None, cover_glow: None, grain: None, hover_glows: HashMap::new(), vol_track: (0.0, 90.0), fonts: None, look_key: String::new(), look_tint: String::new(), behind: false, wall: Default::default(), game: false, bottom_pad: 0.0,
+            cover: None, glow: None, cover_shadow: None, cover_glow: None, grain: None, hover_glows: HashMap::new(), vol_track: (0.0, 90.0), fonts: None, look_key: String::new(), look_tint: String::new(), behind: false, wall: Default::default(), game: false, pads: [0.0; 3], bottom_pad: 0.0,
             art_px: None, rt: None, hits: vec![], mouse: None, hover: None, down: None, vol_drag: None, vol_mine: None, seek_drag: false, seek_mine: None, toast: None,
             song_at: Instant::now(), next_stats: Instant::now() + Duration::from_secs(3), drawn_minute: 99, drawn_at: Instant::now(), drawn_sec: 0, fit_z: 1.0, fit_for: Default::default(), spun: std::cell::Cell::new((0.0, Instant::now())), label: Default::default(), active_at: Instant::now(), resting: false,
-            snap_ms: (0.0, 0.0), page: "home".into(), media_cover: None, media_shadow: None,
-            lib: J::Null, lib_cache: Default::default(), lib_sort: "recent".into(), games_scroll: 0.0, games_max: 0.0, find: { let mut t = crate::ncontrols::TextField::new("Search games"); t.max = 60; t }, find_on: false, game_pics: HashMap::new(), game_bmps: HashMap::new(),
+            snap_ms: (0.0, 0.0), page: "home".into(), media_cover: None, media_n: 0, media_shadow: None,
+            lib: J::Null, lib_cache: Default::default(), lib_sort: "recent".into(), games_scroll: 0.0, games_max: 0.0, more_pics: false, find: { let mut t = crate::ncontrols::TextField::new("Search games"); t.max = 60; t }, find_on: false, game_pics: HashMap::new(), game_bmps: HashMap::new(),
             game_tints: HashMap::new(), game_thumbs: HashMap::new(), thumb_glow: None, game_icons: HashMap::new(), hero_blur: None, poster_shadows: HashMap::new(), dock_cover: None, dock_glow: None, dock_shadow: None,
             bin: J::Null, temp: J::Null, procs: vec![], procs_scroll: 0.0, procs_left: 0.0, procs_max: 0.0, next_procs: Instant::now(),
-            card_shadows: HashMap::new(), caret_at: Instant::now(), caret_on: true, mods: ModifiersState::empty(), queue_next: String::new(), again: None, menu_at: Instant::now(), queue_due: false, next_pic: Default::default(), after_pic: Default::default(), page_at: Instant::now(), fade: Default::default(), page_dir: 1.0, was_view: Default::default(), from_page: None, live_at: Instant::now(), glow_key: String::new(), queue_old: (vec![], Instant::now()), queue_at: Instant::now(), queue_miss: 0, queue_tries: 0, down_id: String::new(), queue_blind: false, np_cover: COVER, wg: crate::nwidgets::Widgets::new(), search: crate::nsearch::Search::new(), pages: crate::npages::Pages::new(), sheet: crate::nsheet::Sheet::new(), setup: crate::nsetup::Setup::new(), scan: crate::nscan::Scan::new(), sys_sure: None, prefs_sent: String::new(), prefs_dirty: true, live_sent: String::new(), menu: None, outs: vec![], mics: vec![], queue_list: vec![], power_sure: None, force_widgets: false, force_queue: None,
-            force_layout: None, styles_c: Rc::new(J::Null), styles_raw: J::Null, styles_for: (false, String::new()), notes: Notes::new(), hd: HomeD::default(), editor: crate::neditor::Editor::new(), force_styles: None };
+            card_shadows: HashMap::new(), caret_at: Instant::now(), caret_on: true, mods: ModifiersState::empty(), queue_next: String::new(), strip_l: 1e5, peek: (false, false), apps_w: 0.0, again: None, menu_at: Instant::now(), queue_due: false, next_pic: Default::default(), after_pic: Default::default(), next_late: (0, None), page_at: Instant::now(), fade: Default::default(), page_dir: 1.0, was_view: Default::default(), from_page: None, live_at: Instant::now(), glow_key: String::new(), queue_old: (vec![], Instant::now()), queue_at: Instant::now(), queue_miss: 0, queue_tries: 0, down_id: String::new(), queue_blind: false, np_cover: COVER, wg: crate::nwidgets::Widgets::new(), search: crate::nsearch::Search::new(), pages: crate::npages::Pages::new(), sheet: crate::nsheet::Sheet::new(), setup: crate::nsetup::Setup::new(), scan: crate::nscan::Scan::new(), sys_sure: None, prefs_sent: String::new(), prefs_dirty: true, live_sent: String::new(), menu: None, outs: vec![], mics: vec![], queue_list: vec![], power_sure: None, force_widgets: false, force_queue: None,
+            force_layout: None, styles_c: Rc::new(J::Null), styles_raw: J::Null, styles_for: (false, String::new()), notes: Notes::new(), hd: HomeD::default(), editor: crate::neditor::Editor::new(), ly: Default::default(), gl: Default::default(), force_styles: None };
         h.load_look(); h.load_sound(); h.load_song(); h.ask("stats", "/stats".into()); h.load_library(); // (the games too, so their covers are ready before the page is)
         h
     }
@@ -220,7 +228,7 @@ impl Home {
     pub fn edit_demo(&mut self, key: &str) { let _ = self.editor.open(); self.editor.demo(key); } // (the snapshot check)
     pub fn prime_sheet(&mut self) { net::ask(&self.proxy, ID, "h:mem", "/memory".into(), false, 0); net::ask(&self.proxy, ID, "h:disk", "/storage".into(), false, 0); } // (the snapshot check)
     pub fn prime_tweaks(&mut self) { let a = self.pages.prime(); self.run_search(a); } // (the snapshot check)
-    pub fn menu_closed(&mut self) { self.menu = None; } // its menu shut without a pick (Esc, a click elsewhere): or Home never rested, and the sound bars redrew all of it
+    pub fn menu_closed(&mut self) { self.menu = None; crate::nshell::close(); self.window.request_redraw(); } // its menu shut without a pick (Esc, a click elsewhere): or Home never rested, and the sound bars redrew all of it
     // the Settings page, on one of its own pages (ncustom.rs PAGES; "": its list)
     pub fn open_settings(&mut self, id: &str) {
         self.search.open = false;
@@ -266,6 +274,7 @@ impl Home {
     // the widgets shown on Home, in Settings' order (the snapshot check: all three)
     fn widget_list(&self) -> Vec<String> {
         if self.bare() && !self.s.get("blankParts").has_str("widgets") { return vec![]; } // (layout Empty: only if you added them back)
+        if self.edgy() { return vec![]; } // (Edge and Picture have no place for them: nothing is asked for them either)
         if self.force_widgets { let mut v: Vec<String> = vec!["weather".into(), "todo".into(), "calendar".into()]; if self.s.get("widgets").has_str("stats") { v.push("stats".into()); } return v; } // (+ PC stats where the sample's settings ask for it)
         self.s.get("widgets").arr().iter().map(|w| w.str().to_string()).collect()
     }
@@ -286,7 +295,7 @@ impl Home {
     fn fly_pages(&self) -> f32 { if !self.beta("flyinpages") { 0.0 } else { match crate::anim::mode() { crate::anim::Mode::Full => 1.0, crate::anim::Mode::Subtle => 0.25, _ => 0.0 } } }
     fn off(&self, x: &str) -> bool { if self.bare() { return !self.s.get("blankParts").has_str(x); } self.s.get("hiddenSections").has_str(x) } // (layout Empty: a part shows only once added back in Edit look)
     fn accent(&self) -> D2D1_COLOR_F { gfx::accent(&self.s) }
-    fn css(&self, k: f32) -> (f32, f32) { (self.size_px.0 as f32 / k, self.size_px.1 as f32 / k) }
+    fn css(&self, k: f32) -> (f32, f32) { let [l, t, r] = self.pads; (self.size_px.0 as f32 / k - l - r, self.size_px.1 as f32 / k - t) } // (the pages' room)
 
     // the one played last (the first of those if several), for "Jump back in"; none if nothing was ever played
     fn recent(list: &[LibGame]) -> Option<usize> {
@@ -309,7 +318,7 @@ impl Home {
     // the music bar shows at the bottom of every page but Home and Music, unless switched off (nav.js showDock)
     fn dock_shown(&self) -> bool { self.page != "home" && self.page != "media" && !self.off("music") }
     fn look(&self) -> Look {
-        let mut l = Look { edge: "#ffffff1f", dots: if self.s.get("nav").str() == "dots" { Dots::Circles } else { Dots::Words }, pill_bg: "#17171b", pill_edge: "#ffffff1f" }; // (Settings > Page switcher: Dots)
+        let mut l = Look { edge: "#ffffff1f", dots: if self.s.get("nav").str() == "dots" || self.edgy() { Dots::Circles } else { Dots::Words }, pill_bg: "#17171b", pill_edge: "#ffffff1f" }; // (Settings > Page switcher: Dots)
         if self.beta("contrast") { // beta.css b-contrast: --edge and --glass win over the look's
             l.edge = "#a4a4b0"; l.pill_bg = "#050506"; l.pill_edge = "#a4a4b0";
         }
@@ -350,6 +359,7 @@ impl Home {
         { let t0 = Instant::now(); self.prepare(rt, k); crate::prof("home: making pictures", t0); }
         let lk = self.look();
         let (w, h) = self.css(k);
+        let (ox, oy) = (self.pads[0], self.pads[1]); let (fw, fh0) = (w + ox + self.pads[2], h + oy); // (the whole window, for the background)
         let acc = self.accent();
         let sn = |r: D2D_RECT_F| gfx::snap(r, k);
         let hv = self.hover;
@@ -396,26 +406,31 @@ impl Home {
         { let _p = crate::Prof("home: crossfade's picture taken", Instant::now()); self.fade.begin(rt, "home.fade", self.behind); }
         // Home or System, where the wheel put it: glides there (it went a third of the way each frame, which on a 270 Hz screen is a jump)
         { let off = anim::glide("home.scroll"); self.hd.at = self.hd.to + off; self.wheeled |= off != 0.0; } // (wheeled: what is under the mouse is looked up again as it moves)
-        let over_dx = -anim::enter("home.over", 0.24, 24.0).1; // the search panel on its way in from the left edge
-        let shift = |dx: f32, dy: f32| unsafe { rt.SetTransform(&gfx::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: dx, M32: dy }) };
+        let over = if self.edgy() { (0.0, anim::enter("home.over", 0.24, 500.0).1) } else { (-anim::enter("home.over", 0.24, 24.0).1, 0.0) }; // the search panel on its way in from the left edge (layout Edge: from the bottom)
+        let shift = |dx: f32, dy: f32| gfx::shift(rt, dx, dy);
         // background (body background: the top layer listed first in the CSS, drawn last here)
-        let all = rect(0.0, 0.0, w, h);
+        gfx::BASE.set((0.0, 0.0)); shift(0.0, 0.0);
+        let all = rect(0.0, 0.0, fw, fh0);
         gfx::fill(rt, all, 0.0, gfx::back(&self.s));
-        if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, w, h, 68.0, gfx::second(&self.s)); } // (Neon: stars and two shards on the flat colour)
-        let tall = self.wall_h(k, h);
-        let walled = self.wall.under(rt, w, tall, &self.s, ((w * k).round() as u32, (tall * k).round() as u32), false, self.hwnd, crate::main_monitor(&self.s)); // (nwall.rs: the picture, slideshow or video you chose)
+        if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, fw, fh0, 68.0 + oy, gfx::second(&self.s)); } // (Neon: stars and two shards on the flat colour)
+        self.wall.plain = self.page == "media" && !crate::nascii::on_music(&self.s);
+        let tall = self.wall_h(k, fh0);
+        let walled = self.wall.under(rt, fw, tall, &self.s, ((fw * k).round() as u32, (tall * k).round() as u32), false, self.hwnd, crate::main_monitor(&self.s)); // (nwall.rs: the picture, slideshow or video you chose)
         if !gfx::solid(&self.s) { // (Solid: the flat colour alone)
-        let fh = crate::to_screen_end(self.hwnd, k, h); // (the screen below Home too: the taskbar carries the same glow on)
-        if !crate::nrings::ground(&self.s, false) && !crate::nwall::sky(&self.s, false) { gfx::radial(rt, all, 0.82 * w, 0.52 * fh, 0.6 * w, 0.75 * fh, D2D1_COLOR_F { a: 0.42, ..acc }, 0.7); } // (the music rings carry the colour themselves: under it their dark parts went grey)
-        if !walled { if let Some(g) = &self.glow { gfx::draw_smooth(rt, g, rect(0.0, 0.0, w, fh), 1.0); } gfx::fill(rt, all, 0.0, hex("#0710137a", 1.0)); } // (looks.css: 48% dark over the album glow; a background you chose: no glow over it)
+        let fh = crate::to_screen_end(self.hwnd, k, fh0); // (the screen below Home too: the taskbar carries the same glow on)
+        if crate::nwall::tinted(&self.s, false) { gfx::radial(rt, all, 0.82 * fw, 0.52 * fh, 0.6 * fw, 0.75 * fh, D2D1_COLOR_F { a: 0.42, ..acc }, 0.7); } // (the music rings carry the colour themselves: under it their dark parts went grey)
+        if !walled { if let Some(g) = &self.glow { gfx::draw_smooth(rt, g, rect(0.0, 0.0, fw, fh), 1.0); } gfx::fill(rt, all, 0.0, hex("#0710137a", 1.0)); } // (looks.css: 48% dark over the album glow; a background you chose: no glow over it)
         }
-        self.wall.over(rt, w, tall, &self.s);
+        self.wall.over(rt, fw, tall, &self.s);
+        if walled && dims(&self.s, &self.page) { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 0.5)); } // (Edge and Picture show the picture itself on Home; the other pages have words right on it)
         // the Music page with Beta "nowplaying": the whole page glows with the cover too (under the strip at the top)
         if self.page == "media" && self.beta("nowplaying") && !crate::nrings::ground(&self.s, false) && !crate::nwall::sky(&self.s, false) && !gfx::solid(&self.s) && self.song.get("title").truthy() { // (Solid: the flat colour here too)
             let ph = h - self.bottom_pad;
-            if let Some(g) = &self.glow { gfx::draw_smooth(rt, g, rect(-0.12 * w, -0.12 * ph, 1.24 * w, 1.24 * ph), 0.95); }
+            if let Some(g) = &self.glow { gfx::draw_smooth(rt, g, rect(ox - 0.12 * w, oy - 0.12 * ph, 1.24 * w, 1.24 * ph), 0.95); }
         }
-        self.wall.front(rt, w, tall); // (the circle of bars)
+        self.wall.rain(rt, fw, tall, &self.s);
+        self.wall.front(rt, fw, tall); // (the circle of bars)
+        gfx::BASE.set((ox, oy)); shift(0.0, 0.0); // (from here on everything is placed inside the taskbar's side)
 
         // resting (look switch "rest"): the strip, the page and the things added in Edit look are left out (clipped to
         // nothing, their click areas dropped); only the background, then draw_rest
@@ -425,7 +440,7 @@ impl Home {
         // the things you added that sit under the page (Edit look; ndecor.rs)
         let caret = self.wg.typing.then(|| self.caret_at.elapsed().as_millis() / 530 % 2 == 0);
         self.wg.hover = self.wg_hit(hv); self.wg.spots.clear(); // (what was hovered is read from the last frame's spots before they go)
-        crate::npieces::share(|s| s.home = (w, h));
+        crate::npieces::share(|s| if s.home != (w, h) { s.home = (w, h); s.v += 1; }); // (another size: the pieces on the other monitors are placed again)
         let on_page = self.view().to_string();
         search_acts.extend(self.editor.decor.draw(rt, &self.s, &on_page, true, &ed_spots, &|id| icon_of(&self.icons, &self.home, id), &mut crate::ndecor::Live { wg: &mut self.wg, song: &self.song, acc, caret }));
         if other { unsafe { rt.PushAxisAlignedClip(&rect(0.0, 0.0, 0.0, 0.0), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); } } // (the page itself is not drawn, only its pieces before and after it)
@@ -433,11 +448,13 @@ impl Home {
         // ---- top strip ----
         // (the Music page: only the page dots, nothing else; the music is the page)
         let top_shown = self.page != "media";
-        let pad_r = 78.0;
+        let edge_home = self.edge_home(); let mut pad_r = 78.0;
+        let mut stay = 0.0; // (layout Picture: the page dots stay on the screen while their panel is away)
+        if edge_home { let up = self.edge_top(f, &styles); if self.s.get("layout").str() == "picture" { stay = -up; } shift(0.0, up); self.draw_edge_top(rt, f, w, k, &styles, &ed_spots); }
         let (st_top, top_r) = ed("top", "#top", "Top strip", rect(0.0, 0.0, w, top_h + 1.0));
         let sc_top = begin(rt, &st_top, top_r);
         if top_shown { st_top.decor(rt, top_r); }
-        if top_shown && !self.beta("noline") { let p = part("divider", "#top hr", "Top strip line", rect(0.0, 64.0, w, 7.0), 0.0); gfx::fill(rt, rect(0.0, 67.0, w, 1.0), 0.0, p.st.col(edge)); p.end(rt); }
+        if top_shown && !self.beta("noline") && !edge_home { let p = part("divider", "#top hr", "Top strip line", rect(0.0, 64.0, w, 7.0), 0.0); gfx::fill(rt, rect(0.0, 67.0, w, 1.0), 0.0, p.st.col(edge)); p.end(rt); }
         // (no name beside the menu button: it is on the taskbar)
         // the pages: words (one underlined), or dots
         let pages: Vec<String> = self.home.get("pages").arr().iter().map(|p| p.at(1).str().to_string()).collect();
@@ -469,15 +486,16 @@ impl Home {
                 let grow = crate::nbar::ease((self.page_at.elapsed().as_secs_f32() / 0.18).min(1.0));
                 let cur_w = cur_l.as_ref().map_or(12.0, |l| 12.0 + (l.width + 8.0) * grow);
                 let total = 12.0 * n as f32 + 10.0 * n.saturating_sub(1) as f32 + cur_w - 12.0;
-                let mut x = (w - total) / 2.0;
-                let cy = (top_h - 12.0) / 2.0;
+                let right = self.edgy(); let mut x = if right { w - pad_r - total } else { (w - total) / 2.0 }; // (Edge and Picture: beside the power button on every page, as on Home the song hangs in the middle; they must not jump as you change page)
+                let cy = (top_h - 12.0) / 2.0 + stay;
+                if stay > 0.0 { gfx::radial(rt, rect(w - 620.0, stay, 620.0, 220.0), w - 110.0, stay, 510.0, 200.0, rgba(0, 0, 0, 0.42 * (stay / 60.0).min(1.0)), 1.0); } // (a soft shade: readable on a bright picture)
                 let mut tip = None;
                 for i in 0..n {
                     let dw = if i == cur { cur_w } else { 12.0 };
                     let pill = i == cur && cur_l.is_some();
                     let (st, r) = ed("dots", &format!("#dots > :nth-child({})", i + 1), pages.get(i).map_or("", |p| p.as_str()), sn(if pill { rect(x, cy - 4.0, dw, 20.0) } else { rect(x, cy, 12.0, 12.0) }));
                     let sc = begin(rt, &st, r);
-                    hits.push((st.vis(rect(x - 5.0, 0.0, dw + 10.0, top_h)), Hit::Page(i)));
+                    hits.push((crate::neditor::seen(rt, rect(x - 5.0, stay, dw + 10.0, top_h)).0, Hit::Page(i))); // (taller than the dot, so place_hits can't match it: noted where it is seen)
                     if named && i != cur && hv == Some(Hit::Page(i)) { tip = Some((x + 6.0, i)); }
                     if let (true, Some(l)) = (pill, &cur_l) {
                         let bg = st.bg(acc);
@@ -501,7 +519,7 @@ impl Home {
                     end(rt, sc);
                     x += dw + 10.0;
                 }
-                names_end = x - 10.0;
+                names_end = if edge_home { w / 2.0 + 215.0 } else if right { w / 2.0 } else { x - 10.0 }; if right { pad_r += total + 20.0; }
                 if let Some((cx, l)) = tip.and_then(|(cx, i)| Some((cx, gfx::line(&f.mini, &pages[i], 300.0, 16.0, 0.0)?))) {
                     let r = sn(rect(cx - l.width / 2.0 - 8.0, cy + 12.0 + 5.0, l.width + 16.0, 18.0));
                     gfx::fill(rt, r, 9.0, hex("#1f1f25", 1.0)); gfx::border(rt, r, 9.0, hex("#ffffff24", 1.0));
@@ -557,6 +575,7 @@ impl Home {
                 bx - 16.0
             } else { right };
             let (made, total) = if right - total < names_end + 16.0 { (vec![], 0.0) } else { (made, total) }; // (a narrow screen: no room left beside the page names)
+            if edge_home && (self.strip_l - (right - total)).abs() > 0.5 { self.strip_l = right - total; self.again = Some(self.np_cover); } // (the panel under it is drawn once more, as wide)
             let (mut x, y) = (right - total, (top_h - lh) / 2.0);
             let (st, r) = ed("mini", "#mini", "PC readout", rect(x, y, total, lh));
             let sc = begin(rt, &st, r); if !made.is_empty() { st.decor(rt, r); }
@@ -579,7 +598,7 @@ impl Home {
             end(rt, sc);
         }
         } // top_shown
-        end(rt, sc_top);
+        end(rt, sc_top); shift(0.0, 0.0);
         // (Edit look: a click area follows its thing wherever that, or what it is inside, was moved; the page's own from here on)
         crate::neditor::place_hits(&mut hits, &ed_spots.borrow(), |r| r);
         let (n_pg, e_pg) = (hits.len(), ed_spots.borrow().len());
@@ -605,6 +624,11 @@ impl Home {
             if self.dock_shown() { let vt = self.draw_dock(rt, w, h, acc, &mut hits, &styles, &ed_spots); self.vol_track = vt; }
         } else if self.page == "system" {
             self.draw_system(&fr, &mut hits);
+        } else if !music && self.sings() && !self.resting {
+            self.draw_lyrics(&fr, &mut hits);
+        } else if edge_home {
+            self.draw_edge(&fr, &mut hits);
+        } else if !music && self.edgy() && self.resting { let ph = h - self.bottom_pad; self.rings_at(w / 2.0, ph * 0.46, ph * 0.4, w, h, false); // (resting: the circle of bars stays where draw_edge has it)
         } else if !music {
             self.draw_home(&fr, &mut hits); placed = true; // (Home's own click areas are placed there)
         } else {
@@ -618,7 +642,27 @@ impl Home {
         if rest_view && !other { unsafe { rt.PopAxisAlignedClip(); } hits.clear(); self.draw_rest(rt, f, w, h, acc); }
         // something lies over the page: the visualizers go under it now, and none is kept, as redrawing their boxes alone would paint over it
         if self.toast.is_some() || self.editor.on || self.search.open || self.sheet.open.is_some() || self.scan.open || self.setup.open { self.bars_late(rt); VIZ.with(|v| v.borrow_mut().clear()); }
-        // "Opening Spotify…": the page's toast (system.css #toast), 112px above the bottom, fading and rising in over .2s
+        // Edit look (neditor.rs): what each thing drawn is, then the editor over the page
+        self.editor.spots = ed_spots.into_inner();
+        // things hidden in Edit look take no clicks either (in Edit look they stay, faint, to be picked and shown again)
+        if !self.editor.on {
+            let gone: Vec<(D2D_RECT_F, bool)> = self.editor.spots.iter().filter(|sp| crate::neditor::Sty::of(&styles, sp.group, &sp.el).hidden()).map(|sp| (sp.r, sp.group == "picker")).collect(); // (true: Output or Mic itself)
+            if !gone.is_empty() { hits.retain(|(r, h)| { if edge_home && *h == Hit::Cover { return true; } // (Edge's player: all of it, not the one part in its middle)
+                 let pick = matches!(h, Hit::Out | Hit::Mic); // (in Stage and Headline they stand in the clock card's box, or the player's, but are not part of it: only hiding them takes their clicks)
+                 let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0); !gone.iter().any(|(g, own)| (*own || !pick) && x >= g.left && x < g.right && y >= g.top && y < g.bottom) }); }
+            if !rest_view { hits.extend(self.editor.decor.clicks.iter().enumerate().map(|(i, c)| (c.0, Hit::Thing(i)))); let d = &self.editor.decor; hits.extend(d.cards_under.clone().chain(d.cards.clone()).filter_map(|i| self.wg.spots.get(i).map(|s| (s.0, Hit::Widget(i))))); } // (the apps and music buttons you added: after the hidden parts are taken out, so one over a hidden part still clicks)
+        } else { self.editor.spots.retain(|sp| !crate::neditor::Sty::of(&styles, sp.group, &sp.el).gone()); } // (Edit look: a part layout Empty leaves out can't be picked)
+        if self.editor.on && !self.search.open { self.editor.draw(rt, w, h, self.bottom_pad, acc, &self.s); hits.clear(); }
+        // the System page's closer look (nsheet.rs), over the page: it has the clicks while open
+        if self.sheet.open.is_some() { self.sheet.draw(rt, w, h, acc, &self.stats); hits.clear(); }
+        // the scan results and the setup (nscan.rs, nsetup.rs), cards over the page: they have the clicks while open
+        if self.scan.open || self.setup.open {
+            let lk = self.look(); let pill = (hex(lk.pill_bg, 1.0), hex(lk.pill_edge, 1.0));
+            self.scan.draw(rt, w, h, self.bottom_pad, acc, pill);
+            self.setup.draw(rt, w, h, self.bottom_pad, acc, self.s.get("accent").str(), pill);
+            hits.clear();
+        }
+        // "Opening Spotify…": the page's toast (system.css #toast), 112px above the bottom, fading and rising in over .2s; after the cards above, whose own messages it also shows
         if let Some((msg, at)) = &self.toast {
             let age = at.elapsed().as_secs_f32();
             let t = if anim::on() { anim::ease((age / 0.2).min(1.0).min(((1.8 - age) / 0.2).clamp(0.0, 1.0))) } else { 1.0 }; // (Animations off: there at once)
@@ -628,33 +672,16 @@ impl Home {
                 gfx::layer(rt, r, t, || { gfx::fill(rt, r, 12.0, hex("#17171b", 1.0)); gfx::border(rt, r, 12.0, acc); gfx::text(rt, &l, r.left + 17.0, r.top + 10.0, gfx::c_text()); });
             }
         }
-        // Edit look (neditor.rs): what each thing drawn is, then the editor over the page
-        self.editor.spots = ed_spots.into_inner();
-        // things hidden in Edit look take no clicks either (in Edit look they stay, faint, to be picked and shown again)
-        if !self.editor.on {
-            let gone: Vec<D2D_RECT_F> = self.editor.spots.iter().filter(|sp| crate::neditor::Sty::of(&styles, sp.group, &sp.el).hidden()).map(|sp| sp.r).collect();
-            if !gone.is_empty() { hits.retain(|(r, _)| { let (x, y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0); !gone.iter().any(|g| x >= g.left && x < g.right && y >= g.top && y < g.bottom) }); }
-            if !rest_view { hits.extend(self.editor.decor.clicks.iter().enumerate().map(|(i, c)| (c.0, Hit::Thing(i)))); let d = &self.editor.decor; hits.extend(d.cards_under.clone().chain(d.cards.clone()).filter_map(|i| self.wg.spots.get(i).map(|s| (s.0, Hit::Widget(i))))); } // (the apps and music buttons you added: after the hidden parts are taken out, so one over a hidden part still clicks)
-        } else { self.editor.spots.retain(|sp| !crate::neditor::Sty::of(&styles, sp.group, &sp.el).gone()); } // (Edit look: a part layout Empty leaves out can't be picked)
-        if self.editor.on && !self.search.open { self.editor.draw(rt, w, h, self.bottom_pad, acc, &self.s); hits.clear(); }
-        // the System page's closer look (nsheet.rs), over the page: it has the clicks while open
-        if self.sheet.open.is_some() { self.sheet.draw(rt, w, h, acc, &self.stats); hits.clear(); }
-        // the scan results and the setup (nscan.rs, nsetup.rs), cards over the page: they have the clicks while open
-        if self.scan.open || self.setup.open {
-            let lk = self.look(); let pill = (hex(lk.pill_bg, 1.0), hex(lk.pill_edge, 1.0));
-            self.scan.draw(rt, w, h, acc, pill);
-            self.setup.draw(rt, w, h, acc, self.s.get("accent").str(), pill);
-            hits.clear();
-        }
         // the search panel (nsearch.rs), over the page
         if self.search.open {
             self.search.caret_on = self.search.blink();
-            shift(over_dx, 0.0);
+            shift(over.0, over.1);
             let a = self.search.draw(rt, w, h, self.bottom_pad, hex(self.s.get("bg").str(), 1.0), acc, &self.s);
             shift(0.0, 0.0);
             hits.clear();
             search_acts.extend(a);
         }
+        gfx::BASE.set((0.0, 0.0)); shift(0.0, 0.0);
         // the faint grain over everything (was pages\grain.js)
         if let Some(g) = &self.grain { gfx::tile(rt, g, all, 0.0, 0.02); }
         self.bars_late(rt); // (the visualizer, noted while its page drew)
@@ -784,6 +811,7 @@ impl Home {
         if std::mem::take(&mut self.queue_due) { self.queue_tries = 4; self.queue_at = Instant::now() + Duration::from_secs(8); self.peek_queue(0); }
         self.load_sound(); // (the output or microphone may have changed meanwhile: a headset plugged in, Windows' own settings)
         if !self.s.get("shuffle").str().is_empty() { std::thread::spawn(|| { net::send("/shuffle", true, ""); }); }
+        if self.page == "games" { self.load_library(); } // (a game just played: its time, and "Jump back in")
     }
     // Spotify's queue read for the Up next line; covered, nobody sees that line: then once it is seen again (came_back)
     fn peek_queue(&mut self, wait_ms: u64) { if self.behind { self.queue_due = true; } else { net::ask(&self.proxy, ID, "queue", "/queue?peek".into(), false, wait_ms); } }
@@ -810,7 +838,7 @@ impl Home {
         for _ in 0..12 { self.draw_all(&rt, k); if self.again.is_none() { break; } } // (a small screen: drawn till Home has settled on its size, as it does live a frame or two later)
         ok && gfx::save_png(&bmp, file)
     }
-    fn forget_pictures(&mut self) { self.wall.forget(); self.label.replace(None);self.next_pic.2 = None; self.icons.clear(); self.hover_glows.clear(); self.cover = None; self.glow = None; self.cover_shadow = None; self.grain = None; self.media_cover = None; self.media_shadow = None;
+    fn forget_pictures(&mut self) { self.wall.forget(); self.label.replace(None); self.gl.pics.replace(None); self.next_pic.2 = None; self.icons.clear(); self.hover_glows.clear(); self.cover = None; self.glow = None; self.cover_shadow = None; self.grain = None; self.media_cover = None; self.media_shadow = None;
         self.game_bmps.clear(); self.game_icons.clear(); self.game_tints.clear(); self.game_thumbs.clear(); self.thumb_glow = None; self.hero_blur = None; self.poster_shadows.clear(); self.dock_cover = None; self.dock_glow = None; self.dock_shadow = None; self.card_shadows.clear(); self.search.forget(); self.pages.forget(); self.sheet.forget(); self.setup.forget(); self.scan.forget(); self.hd.cover_bmps.clear(); self.cover_glow = None; self.editor.forget(); }
     // Always drawn when asked, covered or not: it is only asked while it is the one on screen (or about to be). (It used
     // to skip drawing while Direct2D said "covered"; its first frame is drawn while still under the page, so that flag
@@ -837,18 +865,15 @@ impl Home {
     // ---- the mouse and keys ----
     // for the snapshot check: draw as if app tile n were under the mouse (its glow fully faded in)
     pub fn force_hover(&mut self, n: usize) { self.hover = Some(if n == 999 { Hit::Cover } else if n >= 900 { Hit::Page(n - 900) } else { Hit::App(n) }); } // (999: the album cover; 900 + n: page dot n)
-    // the mouse in Home's own drawing (its scroll and the Beta "big" zoom undone), for the widgets' text box
     // (how big Home is drawn on a small screen: 3/4 at the smallest, but below that, when even the smaller clock and no cover are too tall, down to 3/5)
     fn fit_zoom(&self) -> f32 { if self.fit_z < 0.5 { self.fit_z * 1.5 } else { self.fit_z.max(0.75) } }
-    fn home_xy(&self, x: f32, y: f32) -> (f32, f32) { let z = (if self.beta("big") { 1.2 } else { 1.0 }) * self.fit_zoom(); // (the same factor home_page.rs draws with)
-         (x / z, (y + self.hd.at) / z) }
     pub fn scroll_to(&mut self, y: f32) { self.hd.page = self.page.clone(); self.hd.to = y; self.hd.at = y; } // (the snapshot check: --home-scroll N)
 
     // ---- timers: the clock, the song moving on, the PC readout every 3s, the message fading ----
     // look switch "rest": a minute without the mouse or a key on Home and it rests (crossfades to the clock, the song and
     // its cover: draw_rest); any of them brings Home back, its parts flying in if "Fly in on Home" is on
     pub(crate) fn rest_check(&mut self) {
-        let rest = self.beta("rest") && self.page == "home" && !self.search.open && !self.editor.on && self.sheet.open.is_none() && !self.scan.open && !self.setup.open && self.menu.is_none() && !self.wg.typing && self.active_at.elapsed() >= REST_AFTER;
+        let rest = self.beta("rest") && self.page == "home" && !self.search.open && !self.editor.on && self.sheet.open.is_none() && !self.scan.open && !self.setup.open && self.menu.is_none() && !self.wg.typing && !(self.sings() && self.song.get("playing").truthy()) && self.active_at.elapsed() >= REST_AFTER;
         if rest != self.resting { self.resting = rest; self.fade.ask(if rest { 0.9 } else { 0.25 }); if !rest && self.beta("flyin") { page_in(); } self.window.request_redraw(); }
     }
     // duskscape. is closing: what was typed in Quick notes in the last moment is saved first (never over notes that were not read yet)
@@ -858,7 +883,9 @@ impl Home {
         self.send_prefs();
         self.widgets_ask(); // (the weather again every 15 minutes, as the page did)
         if self.again.is_some() && !self.behind { self.window.request_redraw(); }
-        let a = self.sheet.tick(); self.run_search(a);
+        if self.next_late.1.is_some_and(|t| Instant::now() >= t) { self.next_late.1 = None; if let Some((t, a)) = self.queue_list.first().cloned() { self.ask(&format!("qnext:{}", self.next_pic.0), crate::npop::cover_path(&t, &a)); } }
+        if !self.behind && std::mem::take(&mut self.more_pics) { self.window.request_redraw(); } // (more game covers to make)
+        let a = self.sheet.tick(self.behind || self.game); self.run_search(a);
         let a = self.scan.tick(); self.run_search(a);
         if self.sys_sure.as_ref().is_some_and(|s| s.2.elapsed().as_secs_f32() > 3.0) { self.sys_sure = None; self.window.request_redraw(); } // (not clicked again in time)
         if self.search.tick() { self.window.request_redraw(); } // (...nor the search's power button)
@@ -886,15 +913,15 @@ impl Home {
         if !self.behind && crate::anim::active(crate::anim::HOME) && self.drawn_at.elapsed() * 4 >= crate::anim::frame() { self.window.request_redraw(); } // (a quarter frame: the refresh paces it, main.rs's DwmFlush; a full one skipped every other refresh, and half still did whenever the flush came back early: frames 4, 8, 17ms apart at 240 Hz, a judder)
         if self.behind { self.fade.reset(); } // (covered: the kept frame is let go)
         crate::nwall::set_playing(self.song.get("playing").truthy()); crate::nwall::set_game(self.game);
-        if self.wall.tick(&self.s, false, &self.proxy, ID, self.hwnd) && !self.behind { self.window.request_redraw(); }
+        if (self.wall.tick(&self.s, false, &self.proxy, ID, self.hwnd) || self.wall.late(&self.s)) && !self.behind { self.window.request_redraw(); }
         if self.resting && self.page == "home" { self.editor.decor.next = None; } // (resting: the things you added are not shown, so a GIF among them asks for no frames)
         if !self.behind && self.editor.decor.next.is_some_and(|t| Instant::now() >= t) { self.editor.decor.next = None; self.window.request_redraw(); } // (an Edit look GIF's next frame) // (the background: a new slide, or its next frame while it moves; not while covered)
         let m = local_time().minute;
         if m != self.drawn_minute && !self.behind { self.drawn_minute = m; self.window.request_redraw(); } // (covered: nobody sees the clock, and a video background would start its reader for each of these)
         // the song's time and bar: drawn again when the bar's end moves a screen pixel (it was once a second: the bar jumped), not while covered
-        self.rest_check();
+        self.rest_check(); self.lyrics_tick();
         crate::npieces::song_in(&self.song);
-        if self.song.get("playing").truthy() && !self.behind && !self.resting && (self.page == "media" || !self.off("music")) { let sec = ((self.song.get("pos").num() + self.song_at.elapsed().as_secs_f64()) * self.bar_steps()) as u64; if sec != self.drawn_sec { self.drawn_sec = sec; self.window.request_redraw(); } } // (it set drawn_at too, before any drawing: the animation's next frame was held back once a second)
+        if self.song.get("playing").truthy() && !self.behind && !self.resting && (self.page == "media" || !self.off("music") || self.sings()) { let sec = ((self.song.get("pos").num() + self.song_at.elapsed().as_secs_f64()) * self.bar_steps()) as u64; if sec != self.drawn_sec { self.drawn_sec = sec; self.window.request_redraw(); } } // (it set drawn_at too, before any drawing: the animation's next frame was held back once a second)
         if self.spins() && self.drawn_at.elapsed() >= self.spin_gap() { if !self.paint_bars() { self.window.request_redraw(); } } // (the visualizer: only its own box when it can, paint_bars) (vinyl: the record's next turn, every screen refresh: at 30 a second it looked jittery)
         else if !self.spins() && !crate::nwall::hears() { crate::media::tap_stop(); } // (the sound bars' copy of the speakers' sound: closed whenever they are not moving on screen)
         let caret = !self.behind && (self.search.open || self.todo_typing());
@@ -908,7 +935,7 @@ impl Home {
     }
     // the readout is asked for only where it is drawn: the corner extra, the System page, a System closer look (and never while covered)
     // ...or a piece you placed, here or on another monitor (that one also while this window is covered or a game fills it, as long as its own can be seen)
-    fn wants_stats(&self) -> bool { crate::npieces::share(|s| s.seen.is_some_and(|t| t.elapsed() < Duration::from_secs(10))) || !self.behind && !self.game && (self.editor.decor.has(&self.s, self.view(), "stat") || self.page == "system" || self.sheet.open.is_some() || self.has("stats") || (self.page == "home" && self.s.get("widgets").has_str("stats"))) }
+    fn wants_stats(&self) -> bool { crate::npieces::share(|s| s.seen.is_some_and(|t| t.elapsed() < Duration::from_secs(10))) || !self.behind && !self.game && (self.editor.decor.has(&self.s, self.view(), "stat") || self.page == "system" || self.sheet.open.is_some() || self.has("stats") || (self.page == "home" && self.widget_list().iter().any(|w| w == "stats"))) }
     // redraws a second while playing: one per screen pixel the bar's end moves (whole per second, so the time shown still changes on the second); once with Animations off
     fn bar_steps(&self) -> f64 { let (dur, px) = (self.song.get("dur").num(), SEEK_W.with(|w| w.get()) as f64 * self.window.scale_factor()); if crate::anim::on() && dur > 0.0 && px > 0.0 { (px / dur).ceil().clamp(1.0, 60.0) } else { 1.0 } }
     // look switch "vinyl": the record turns slowly (once in 15s: 6s was "way too fast", 30s "a lil too slow") while a song plays where a big cover is shown, and stands still when paused.
@@ -933,8 +960,13 @@ impl Home {
     fn wall_h(&self, k: f32, h: f32) -> f32 { if crate::nwall::bar_sees(&self.s, false) { crate::to_screen_end(self.hwnd, k, h) } else { h } }
     pub(super) fn rings_at(&mut self, x: f32, y: f32, side: f32, w: f32, h: f32, ride: bool) { self.wall.rings.ride = ride; // (ride: the place is flying in, nrings.rs; side: the cover's; the circle of bars goes round its corners, close round the record, or, with no cover, smaller, so the longest bars stay about in its place)
         let (round, long) = if self.no_cover() { (0.42, 0.42) } else if self.beta("vinyl") { (0.53, 0.4) } else { (0.69, 0.3) };
-        let h = self.wall_h(self.window.scale_factor() as f32, h); let at = Some([x / w, y / h, round * side / h, long * side / h]); if self.wall.rings.at != at { self.wall.rings.at = at; if crate::nrings::on(&self.s, false) { self.window.request_redraw(); } } }
-    pub(crate) fn spins(&self) -> bool { crate::anim::on() && self.song.get("playing").truthy() && !self.behind && !self.resting && ((self.beta("vinyl") && !self.no_cover() || self.bar_vinyl() || self.dots()) && (self.page == "media" || self.page == "home" && !self.off("music")) || self.viz_here()) }
+        let [l, t, r] = self.pads; let (x, y, w) = (x + l, y + t, w + l + r);
+        let h = self.wall_h(self.window.scale_factor() as f32, h + t); let at = Some([x / w, y / h, round * side / h, long * side / h]); if self.wall.rings.at != at { self.wall.rings.at = at; if crate::nrings::on(&self.s, false) { self.window.request_redraw(); } } }
+    // the album cover is here: the edge light sends a bar of light round it (nink.rs)
+    pub(super) fn light_at(&mut self, r: D2D_RECT_F, rad: f32, w: f32, h: f32) { let [pl, pt, pr] = self.pads; let (w, h) = (w + pl + pr, self.wall_h(self.window.scale_factor() as f32, h + pt)); self.wall.ink.at = Some([((r.left + r.right) / 2.0 + pl) / w, ((r.top + r.bottom) / 2.0 + pt) / h, (r.right - r.left) / h, rad / h]); }
+    // the Music page's cover: 400, or in layout Focus as big as Home's there
+    pub(super) fn media_side(&self, w: f32, h: f32) -> f32 { if self.focus() { ((h - self.bottom_pad) * 0.66).min(w - 112.0 - 56.0 - 440.0).clamp(400.0, 900.0).floor() } else { 400.0 } }
+    pub(crate) fn spins(&self) -> bool { crate::anim::on() && self.song.get("playing").truthy() && !self.behind && !self.resting && ((self.beta("vinyl") && !self.no_cover() || self.bar_vinyl() || self.dots()) && (self.page == "media" || self.page == "home" && !self.off("music") && !self.edge_home()) || self.viz_here()) }
     // a visualizer you placed yourself (Edit look) is on this page
     fn viz_here(&self) -> bool { self.editor.decor.has(&self.s, self.view(), "viz") }
     // only the dots move, not the record: the visualizers' boxes are all there is to draw
@@ -1025,8 +1057,9 @@ impl Home {
         let soon = if caret { let ms = self.caret_at.elapsed().as_millis() as u64; soon.min(Instant::now() + Duration::from_millis(530 - ms % 530)) } else { soon };
         let soon = if !self.behind && self.page == "games" && self.find_on { soon.min(Instant::now() + Duration::from_millis(530 - self.find.typed_at.elapsed().as_millis() as u64 % 530)) } else { soon };
         let soon = if !self.behind && self.page == "system" && self.notes.focus { soon.min(Instant::now() + Duration::from_millis(530 - self.notes.field.typed_at.elapsed().as_millis() as u64 % 530)) } else { soon };
-        let soon = self.notes.save_at.map_or(soon, |t| soon.min(t));
+        let soon = self.notes.save_at.map_or(soon, |t| soon.min(t)); let soon = if self.more_pics && !self.behind { soon.min(Instant::now() + crate::anim::frame()) } else { soon };
 
+        let soon = self.lyrics_wake().map_or(soon, |t| soon.min(t));
         if !self.wants_stats() { soon } else { soon.min(self.next_stats) } // (where no readout is asked for, its time stays in the past: waking for it spun the whole loop without a pause)
     }
 }

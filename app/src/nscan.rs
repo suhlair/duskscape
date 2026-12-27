@@ -20,6 +20,7 @@ pub static BUSY: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, PartialEq)]
 enum Hit { Close, Show(usize), Recycle(usize), Card }
 struct Fonts { h1: Font, p: Font, btn: Font, name: Font, small: Font, b13: Font, b13b: Font }
+fn size_text(b: f64) -> String { if b < 1048576.0 { format!("{} KB", (b / 1024.0).ceil()) } else { gb(b) } } // (gb says "0 MB" for a small file)
 fn thousands(n: f64) -> String { // (toLocaleString: 12,345)
     let s = format!("{}", n.max(0.0) as u64);
     let mut out = String::new();
@@ -79,7 +80,7 @@ impl Scan {
                 // tagged with the scan's id: an answer from an earlier scan's list must not strike out a row of this one
                 let Some((Ok(id), Ok(i))) = w[4..].split_once(':').map(|(a, b)| (a.parse::<f64>(), b.parse::<usize>())) else { return vec![] };
                 if id != self.id { return vec![]; }
-                if j.get("gone").truthy() { self.gone.push(i); vec![Action::Toast("Recycled, unless Windows said it would be deleted for good".into()), Action::Redraw] } else if j.get("cancelled").truthy() { vec![Action::Toast("Left where it is".into())] } else { vec![Action::Toast("Couldn't move it (is it open?)".into())] }
+                if j.get("gone").truthy() { self.gone.push(i); vec![Action::Toast(if j.get("missing").truthy() { "It was already gone" } else { "Recycled, unless Windows said it would be deleted for good" }.into()), Action::Redraw] } else if j.get("cancelled").truthy() { vec![Action::Toast("Left where it is".into())] } else { vec![Action::Toast("Couldn't move it (is it open?)".into())] }
             }
             _ => vec![],
         }
@@ -105,7 +106,7 @@ impl Scan {
         for (n, it) in self.items.iter().enumerate() {
             if self.dupes && it.get("group").num() != group {
                 group = it.get("group").num(); copies = self.items.iter().filter(|x| x.get("group").num() == group && here(x)).count();
-                if copies > 1 { rows.push((Some(format!("{copies} copies \u{b7} {} each", gb(it.get("bytes").num()))), None)); }
+                if copies > 1 { rows.push((Some(format!("{copies} copies \u{b7} {} each", size_text(it.get("bytes").num()))), None)); }
             }
             if here(it) && (!self.dupes || copies > 1) { rows.push((None, Some(n))); }
         }
@@ -114,7 +115,7 @@ impl Scan {
 
     // ---- drawing, over the whole window (#scanbox) ----
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, acc: D2D1_COLOR_F, pill: (D2D1_COLOR_F, D2D1_COLOR_F)) {
+    pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, pad: f32, acc: D2D1_COLOR_F, pill: (D2D1_COLOR_F, D2D1_COLOR_F)) {
         if !self.open { return; }
         if gfx::fonts_stale("scan", 0) { self.fonts = None; } // (a font change in Edit look)
         if self.fonts.is_none() {
@@ -133,7 +134,7 @@ impl Scan {
         let rh = lu(30.2);
         let list_h: f32 = rows.iter().map(|r| if r.0.is_some() { 12.0 + h2h } else { rh }).sum::<f32>() + 6.0 * (rows.len().max(1) - 1) as f32;
         let content = lu(40.4) + 10.0 + sh + if rows.is_empty() { 0.0 } else { 10.0 + 10.0 + list_h };
-        let card = self.frame.draw(rt, w, h, content, acc);
+        let card = self.frame.draw(rt, w, h, pad, content, acc);
         self.spots.push((card, Hit::Card));
         let body = rect(card.left + 1.0, card.top + 1.0, card.right - card.left - 2.0, card.bottom - card.top - 2.0);
         self.scroll_max = (content + 56.0 - (body.bottom - body.top)).max(0.0).floor(); // (whole pixels: the card is snapped to them)
@@ -174,7 +175,7 @@ impl Scan {
                 let sw = gfx::width(&f.b13, "Show", 0.0) + 26.0;
                 let sr = rect(rr.left - 10.0 - sw, y, sw, rh);
                 button(rt, sr, 9.0, "Show", &f.b13, &f.b13b, false, hov == Some(Hit::Show(i)), acc, pill); self.spots.push((vis(sr), Hit::Show(i)));
-                let size = gb(it.get("bytes").num());
+                let size = size_text(it.get("bytes").num());
                 let zw = gfx::width(&f.small, &size, 0.0);
                 if let Some(l) = gfx::line(&f.small, &size, zw + 2.0, lu(16.33), 0.0) { gfx::text(rt, &l, sr.left - 10.0 - zw, y + (rh - lu(16.33)) / 2.0, gfx::c_dim()); }
                 let room = sr.left - 10.0 - zw - 10.0 - x0;
@@ -223,6 +224,8 @@ mod tests {
         assert_eq!(heads(&s), ["2", "3"]);
         s.gone = vec![0, 2]; // one of each: the pair is no longer a pair
         assert_eq!((heads(&s), s.rows().len()), (vec!["2".to_string()], 3));
+        s.on_net("bin:1:3", br#"{"gone":true,"missing":true}"#.to_vec()); assert!(s.rows().is_empty()); // (deleted in Explorer meanwhile: its row goes, and the last copy with it)
+        assert_eq!((size_text(200.0 * 1024.0), size_text(3.0 * 1048576.0)), ("200 KB".to_string(), "3 MB".to_string()));
         s.on_net("done", vec![]); assert!(s.status().starts_with("Couldn't"));
         s.on_net("done", b"{\"id\":2,\"items\":[]}".to_vec()); assert_eq!(s.status(), "No duplicates found.");
     }

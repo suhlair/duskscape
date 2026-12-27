@@ -23,6 +23,7 @@ static STATE: AtomicI32 = AtomicI32::new(UNKNOWN);
 static ASKED: AtomicI32 = AtomicI32::new(0);
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static SOON: AtomicBool = AtomicBool::new(false); // read again now, not at the next 3 seconds
+static WANT: AtomicBool = AtomicBool::new(false); // the panel was opened (or Windows answered): one read even while a game or video fills a monitor
 static SHOWN: AtomicBool = AtomicBool::new(false); // duskscape.'s taskbar and its clock are on: without them nothing shows the notifications, so they are not read
 static NOTES: Mutex<Vec<Note>> = Mutex::new(Vec::new());
 static ERR: Mutex<String> = Mutex::new(String::new()); // Windows' error number, if it gave one
@@ -75,7 +76,7 @@ pub fn start(proxy: tao::event_loop::EventLoopProxy<crate::Msg>) {
         let mut asked = 0;
         loop {
             let a = ASKED.load(Relaxed);
-            if (SHOWN.load(Relaxed) && !crate::spotify::FULLSCREEN.load(Relaxed) && poll()) || a != asked { asked = a; let _ = proxy.send_event(crate::Msg::Net(crate::npop::ID, "notes".into(), vec![])); }
+            if (SHOWN.load(Relaxed) && (WANT.swap(false, Relaxed) || !crate::spotify::FULLSCREEN.load(Relaxed)) && poll()) || a != asked { asked = a; let _ = proxy.send_event(crate::Msg::Net(crate::npop::ID, "notes".into(), vec![])); }
             let waits = if STATE.load(Relaxed) == ALLOWED { 3 } else { 15 }; // (no access: look every 15s, not 3s; a click's SOON still wakes it within a second)
             for _ in 0..waits { if SOON.swap(false, Relaxed) { break; } std::thread::sleep(Duration::from_millis(1000)); }
         }
@@ -87,7 +88,7 @@ pub fn request() {
     if STATE.load(Relaxed) != UNKNOWN || ASKED.compare_exchange(0, 1, Relaxed, Relaxed).is_err() { return; }
     let sent = Listener::Current().and_then(|l| l.RequestAccessAsync()).and_then(|op| op.when(|r| {
         if let Err(e) = r { failed(&e); }
-        ASKED.store(2, Relaxed); SOON.store(true, Relaxed);
+        WANT.store(true, Relaxed); ASKED.store(2, Relaxed); SOON.store(true, Relaxed);
     }));
     if let Err(e) = sent { failed(&e); ASKED.store(2, Relaxed); }
 }
@@ -161,7 +162,7 @@ fn x_r(top: f32) -> gfx::Rect { rect(W - 12.0 - 26.0, top + 9.0, 26.0, 26.0) }
 impl Panel {
     pub fn new() -> Panel { Panel { ym: (2026, 1), start: 1, notes: vec![], off: String::new(), now: 0, fonts: None, room: f32::MAX } }
     // opened: this month again, and what Windows has now
-    pub fn open(&mut self) { let t = today(); self.ym = (t.0, t.1); self.start = week_start(); self.refresh(); }
+    pub fn open(&mut self) { let t = today(); self.ym = (t.0, t.1); self.start = week_start(); self.refresh(); WANT.store(true, Relaxed); SOON.store(true, Relaxed); }
     pub fn refresh(&mut self) {
         if gfx::fonts_stale("notify", 0) { self.fonts = None; }
         if self.fonts.is_none() { self.fonts = gfx::font("Segoe UI Variable Display", 600, 17.0).zip(gfx::font("Segoe UI Variable Text", 400, 11.0)); }

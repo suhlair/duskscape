@@ -14,11 +14,11 @@ const PAGES: [(&str, &str, &str); 30] = [("", "Settings", ""),
 const LIST: [&[&str]; 3] = [&["themes", "colours", "background", "layout", "edit"], &["home", "music", "games", "taskbar"], &["search", "tools", "general"]]; // the first page's cards
 const OLD_IDS: [(&str, &str); 2] = [("system", "general"), ("features", "search")]; // (the pages of the panel this was)
 fn page_at(id: &str) -> usize { let id = OLD_IDS.iter().find(|o| o.0 == id).map_or(id, |o| o.1); PAGES.iter().position(|p| p.0 == id).unwrap_or(0) }
-const WIDE: f32 = 680.0;               // the column's width
-const IN: f32 = 20.0;                  // a card's inside starts this far in
+pub(super) const WIDE: f32 = 680.0;               // the column's width
+pub(super) const IN: f32 = 20.0;                  // a card's inside starts this far in
 const BW: f32 = 76.0; const BH: f32 = 46.0; // a choice's picture is drawn on this grid (thumb) and shown 1.5 times larger
 fn tk(key: &str) -> f32 { if matches!(key, "style" | "layout") { 1.5 } else { 1.0 } } // how much larger than its grid a choice's picture is shown: Style and Layout are the big ones
-const PAD: f32 = 12.0;                 // above and below each row
+pub(super) const PAD: f32 = 12.0;                 // above and below each row
 
 type List = &'static [(&'static str, &'static str)];
 enum Ctl {
@@ -26,13 +26,14 @@ enum Ctl {
     Thumbs(&'static str, List, String), // a setting's choices as small pictures: (key, choices, the one chosen)
     Seg(&'static str, List, String),    // ...or as words in one joined box
     Fps(String),                        // the frame rate: the usual ones in a joined box, and a box to type any other
-    Slide(usize),                       // a brightness: 0 Album background's, 1 the keyboard lights', 2 its detail, 3 the taskbar's see-through, 4 the wallpaper's darkness
+    Slide(usize),                       // a brightness: 0 Album background's, 1 the keyboard lights', 2 its detail, 3 the taskbar's see-through, 4 the wallpaper's darkness, 5 how big its letters are, 6 the video's or GIF's speed
     Colour(&'static str),
     Swatches,
     Btns(Vec<(String, Hit, bool)>),     // buttons: (words, what it does, filled with the accent)
     Go(usize, String),                  // opens that page; what it is set to now
     Part(&'static str, f32),            // a list or the like, drawn by nsettings.rs; its height, measured before each frame
     Ready,                              // the whole looks that come with duskscape., as pictures (READY)
+    Mine(usize),                        // ...and the ones you saved (presets): how many
     Themes,                             // the colour themes, in a grid
     Waiting(String, bool),              // a theme file being looked at: its screenshot, name, author, what it brings (its words, and if it names its author); Use it / Cancel
 }
@@ -56,7 +57,12 @@ const NEEDS_CIRCLE: &str = "Needs Music rings set to Bars.";
 const NEEDS_BAR: &str = "Needs duskscape.'s taskbar turned on (in Taskbar).";
 const NEEDS_OWN: &str = "Needs Background set to Their own.";
 // more words the search finds a setting by (its name, its help, its choices and its page's name are searched too)
-const ALSO: [(&str, &str); 49] = [("Moving ink", "live wallpaper animated background liquid fluid water bubbles silver gold marble"), ("Pulse to the music", "beat flash bass react audio"), ("Rings", "visualizer music audio waves beat circle round sound bars spectrum equalizer"), ("Visualizer", "sound bars audio equalizer spectrum"), ("Vinyl record", "cover disc spin spinning turntable"),
+// the slider's place (0..1) as a speed; near the middle it catches on 1x
+pub fn speed_at(v: f64) -> String { let x = 2f64.powf(4.0 * (v - 0.5)); let x = if (v - 0.5).abs() < 0.025 { 1.0 } else { ((x * 20.0).round() / 20.0).clamp(0.25, 4.0) }; format!("{x}") }
+fn speed_help(v: &str) -> &'static str { match v.parse::<f32>().unwrap_or(1.0) { x if x < 0.99 => "Slower than it was made", x if x > 1.01 => "Faster than it was made", _ => "The middle is its own speed" } }
+#[test]
+fn the_speed_slider() { assert_eq!([0.0, 0.25, 0.5, 0.51, 0.75, 1.0].map(speed_at), ["0.25", "0.5", "1", "1", "2", "4"]); for i in 0..=100 { assert!(crate::hub::speed_ok(&speed_at(i as f64 / 100.0))); } }
+const ALSO: [(&str, &str); 55] = [("Video and GIF speed", "faster slower slow motion playback"), ("ASCII letters", "text characters matrix terminal code cyberpunk flicker"), ("Particles", "rain snow dust bokeh stars drops"), ("Lyrics", "karaoke words sing song text microphone"), ("Cover glitches on big beats", "effect distort beat"), ("Side of the screen", "taskbar position move top left right bottom vertical edge"), ("Moving ink", "live wallpaper animated background liquid fluid water bubbles silver gold marble"), ("Pulse to the music", "beat flash bass react audio"), ("Rings", "visualizer music audio waves beat circle round sound bars spectrum equalizer"), ("Visualizer", "sound bars audio equalizer spectrum"), ("Vinyl record", "cover disc spin spinning turntable"),
     ("Accent colour", "theme"), ("Picture", "wallpaper image photo"), ("Video or GIF", "wallpaper live moving animated"), ("Darkness", "dim bright brightness"), ("Animations", "motion transitions smooth speed"), ("Make everything bigger", "font text tiles scale zoom large"),
     ("High contrast", "accessibility"), ("Taskbar look", "transparent see-through glass blur"), ("Page switcher", "tabs navigation dots words"), ("Keyboard lights", "wooting rgb"), ("Hide names until hovered", "labels text"), ("Follow the album cover", "auto song music"),
     ("Rest when idle", "sleep screensaver afk"), ("Frames per second", "fps performance lag frame rate smooth"), ("Video size", "performance memory resolution"), ("Layout", "arrange position"), ("Shuffle favourites", "random"), ("Move or change anything", "resize font customize customise edit"),
@@ -85,6 +91,7 @@ fn ctl_size(c: &Ctl, w: f32, f: &Fonts) -> (f32, f32) {
         Ctl::Btns(b) => (b.iter().map(|x| gfx::width(&f.b, &x.0, 0.0) + 40.0).sum::<f32>() - 8.0, 36.0),
         Ctl::Themes => (w, (PRESETS.len() + MORE.len()).div_ceil(theme_cols(w).0) as f32 * 56.0 - 8.0),
         Ctl::Ready => { let (cols, tw) = ready_cols(w); (w, READY.len().div_ceil(cols) as f32 * (tw * 0.5625 + 34.0) - 12.0) }
+        Ctl::Mine(n) => { let (cols, tw) = ready_cols(w); (w, n.div_ceil(cols) as f32 * (tw * 0.5625 + 34.0) - 12.0) }
         Ctl::Waiting(what, by) => (w, waiting_place(what, *by, w, f).3 + 36.0),
     }
 }
@@ -114,7 +121,7 @@ impl Pages {
     pub fn set_section(&mut self, id: &str) { let n = page_at(id); self.trail = if n == 0 { vec![] } else { vec![(0, 0.0)] }; self.sect = n; self.more_on = false; self.scroll = 0.0; self.find.set(""); self.find_on = false; self.sure = None; }
     pub fn show_more(&mut self) { self.more_on = true; } // (the snapshot check)
     // which part of these pages shows (the page, More, Tweaks' mode): a change of it crossfades (nhome.rs)
-    pub fn view(&self) -> usize { (self.sect * 2 + self.more_on as usize) * 8 + self.mode }
+    pub fn view(&self) -> usize { (self.sect * 2 + self.more_on as usize) * 32 + self.mode * 2 + self.picks.is_arr() as usize }
     pub(super) fn shows_themes(&self) -> bool { self.sect == page_at("themes") }
     pub(super) fn show_themes(&mut self) { self.set_section("themes"); }
     pub fn demo_waiting(&mut self) { self.waiting = Some(J::parse(r#"{"name":"Midnight Drive","author":"suhlair","wallpaper":true,"video":"gif","pictures":3,"shot":false}"#)); self.undo_ok = true; self.show_themes(); }
@@ -129,6 +136,7 @@ impl Pages {
         match b {
             "back" => { self.page_back(); vec![Action::Redraw] }
             "cmore" => { self.more_on = !self.more_on; vec![Action::Redraw] }
+            "asciimusic" => vec![save(&[("wallAsciiMusic", J::Bool(!crate::nascii::on_music(s)))])],
             "clock24" => vec![save(&[("clock24", J::Bool(!s.get("clock24").truthy()))])],
             "updates" => vec![save(&[("updateCheck", J::Bool(!s.get("updateCheck").truthy()))])],
             "treset" => {
@@ -162,8 +170,8 @@ impl Pages {
             let name = if r.name.is_empty() { title } else { r.name };
             let picks = match &r.ctl { Ctl::Seg(_, l, _) | Ctl::Thumbs(_, l, _) if !names => l.iter().map(|x| x.1).collect::<Vec<_>>().join(" "), _ => String::new() };
             if !has_words(&format!("{} {name} {picks} {} {}", PAGES[n].1, if names { "" } else { r.help }, ALSO.iter().find(|a| a.0 == name).map_or("", |a| a.1)), q) { continue; }
-            // (a list is not shown among the results: a click opens its page)
-            out.push((n, if matches!(r.ctl, Ctl::Part(..)) { row(name, "", Ctl::Go(n, String::new())) } else { Row { sub: false, name, ..r } }));
+            // (a list is not shown among the results: a click opens its page, or says what it needs first)
+            out.push((n, if matches!(r.ctl, Ctl::Part(..)) { Row { why: r.why, ..row(name, "", Ctl::Go(n, String::new())) } } else { Row { sub: false, name, ..r } }));
         } } }
         out
     }
@@ -218,8 +226,11 @@ impl Pages {
                 // (Keep this one: the look on screen becomes the one to keep; the age warns of a kept look that is an old one)
                 let kept = match self.undo_days { 0 => "From before you tried themes today", 1..=6 => "From before you tried themes, a few days ago", _ => "From before you tried themes, over a week ago" };
                 if self.undo_ok { g.push(("", false, vec![row("Your old look", kept, Ctl::Btns(vec![btn(if sure("tundo") { "Click again" } else { "Go back to it" }, "tundo", true), ask("Keep this one", "tforget")]))])); }
+                let mut own = vec![row("Save this look as a preset", "Stays here until you delete it, whatever you reset or try", one(match self.saving { None => "Save as preset", Some((_, false)) => "Saving\u{2026}", _ => "Saved" }, "psave"))];
+                if !self.presets.is_empty() { own.push(row("", "", Ctl::Mine(self.presets.len()))); }
+                g.push(("Your presets", false, own));
                 g.push(("Ready-made themes", false, vec![row("", "", Ctl::Ready)]));
-                g.push(("", false, vec![go("share", ""), row("Reset the look", "Your apps and other settings stay", Ctl::Btns(vec![ask("Reset", "treset")]))]));
+                g.push(("", false, vec![go("share", ""), row("Reset the look", "Your presets, apps and other settings stay", Ctl::Btns(vec![ask("Reset", "treset")]))]));
                 g
             }
             "share" => vec![("", false, vec![row("Save my look as a file", "The picture inside shows your apps and games", one("Save\u{2026}", "export")), row("Open a theme file", "", one("Open\u{2026}", "load")),
@@ -237,6 +248,7 @@ impl Pages {
                 vec![("", false, vec![block(block(block(row("Picture", "", pick_off(set_("wallpaper"), "Choose\u{2026}", "wallpaper", "Remove", "wpoff")), rings, by), vid, BY_VIDEO), sl, BY_SLIDES),
                         block(row("Video or GIF", "", pick_off(vid, "Choose\u{2026}", "video", "Remove", "vidoff")), rings, by),
                         block(block(row("Slideshow", "Plays everything in a folder", pick_off(sl, "Choose a folder\u{2026}", "slides", "Stop", "slideoff")), rings, by), vid, BY_VIDEO),
+                        block(row("Video and GIF speed", speed_help(s.get("wallSpeed").str()), Ctl::Slide(6)), (rings || !vid && !sl) && !moves2, nothing),
                         { let show2 = sl2 && !vid2; sub(block(block(row("Change every", "", Ctl::Seg("slideMins", &WSLIDE, cur("slideMins", "5"))), rings && !show2, if ink { "Needs Moving ink turned off." } else { "Needs Music rings turned off." }), vid && !show2, "Needs the video removed."), !sl && !show2, "Needs a slideshow.") },
                         row("Moving ink", "Drawn live on your graphics card", Ctl::Seg("wallInk", &WINK, cur("wallInk", ""))),
                         sub(row("Ink colours", "", Ctl::Seg("wallInkCols", &WINKC, cur("wallInkCols", "silver"))), !ink, "Needs Moving ink turned on."),
@@ -245,7 +257,6 @@ impl Pages {
                     ("", false, vec![go("rings", rings_now), go("effects", ""), go("monitors", match s.get("wallOther").str() { "none" => "Plain", "own" => "Their own", _ => "Same" })]),
                     ("", true, vec![block(row("Fit", "", Ctl::Seg("wallFit", &WFIT, cur("wallFit", "fill"))), !own_wall && !wall2 || rings && !wall2, "Needs a picture, video or slideshow."),
                         block(row("Video size", "Smaller uses less memory", Ctl::Seg("wallSize", &WSIZE, cur("wallSize", "full"))), (rings || !vid && !sl) && !moves2, nothing),
-                        block(row("Video speed", "", Ctl::Seg("wallSpeed", &WSPEED, cur("wallSpeed", "1"))), (rings || !vid && !sl) && !moves2, nothing),
                         row("Layers", "See-through pictures on top, up to 4", Ctl::Btns(if layers == 0 { vec![btn("Add\u{2026}", "layer", false)] } else if layers >= 4 { vec![btn("Remove all", "layersoff", false)] } else { vec![btn("Add\u{2026}", "layer", false), btn("Remove all", "layersoff", false)] }))]
                         .into_iter().chain([row("Album cover detail", "How sharp the cover is behind everything", Ctl::Slide(2)), row("Album cover brightness", "", Ctl::Slide(0))].into_iter()
                             .map(|r| block(r, solid || (rings || walled && !beta("nowplaying")) && !still, "Needs the album cover as your background."))).collect())]
@@ -262,6 +273,9 @@ impl Pages {
             }
             "effects" => vec![("", false, vec![block(row("Movement", "Drifts by itself, or follows your mouse", Ctl::Seg("wallMotion", &WMOTION, cur("wallMotion", ""))), !walled && !wall2, NEEDS_WALL),
                 row("Pulse to the music", "", Ctl::Seg("wallBeat", &WBEAT, cur("wallBeat", ""))), row("Particles", "", Ctl::Seg("wallDust", &WDUST, cur("wallDust", ""))),
+                row("ASCII letters", "Draws your background in small letters", Ctl::Seg("wallAscii", &WASCII, cur("wallAscii", ""))),
+                sub(row("Letter size", "Small letters show more detail", Ctl::Slide(5)), !set_("wallAscii"), "Needs ASCII letters turned on."),
+                sub(row("ASCII on the Music page", "Off: the Music page shows your background as it is", Ctl::Switch(crate::nascii::on_music(s), Hit::Btn("asciimusic", 0))), !set_("wallAscii"), "Needs ASCII letters turned on."),
                 flip("Time of day", "Darker at night, warmer in the evening", "walltime")].into_iter()
                 .chain(crate::nwall::battery().0.then(|| row("On battery", "", Ctl::Seg("wallBattery", &WBATT, cur("wallBattery", ""))))).collect())], // (only on a PC that has a battery)
             "monitors" => { let (not, v2on, s2on) = (!theirs, set_("wallVideo2"), set_("slideDir2"));
@@ -270,13 +284,13 @@ impl Pages {
                     block(row("Their video", "About twice the work for your PC", pick_off(v2on, "Choose\u{2026}", "video2", "Remove", "vidoff2")), not, NEEDS_OWN),
                     block(block(row("Their slideshow", "", pick_off(s2on, "Choose a folder\u{2026}", "slides2", "Stop", "slideoff2")), not, NEEDS_OWN), v2on, BY_VIDEO)])] }
             "layout" => {
-                let dots = s.get("nav").str() == "dots"; // (nhome.rs: the names grow from the round dots only)
+                let panels = crate::nhome::panels(s); let dots = panels || s.get("nav").str() == "dots"; // (nhome.rs: the names grow from the round dots only)
                 let mut look = vec![row("Style", "", Ctl::Thumbs("style", &STYLES, cur("style", "mix")))];
                 if gfx::neon_style(s) { look.push(sub(row("Neon colours", "", Ctl::Seg("neonPair", &PAIRS, cur("neonPair", "capri"))), false, "")); }
                 look.push(row("Layout", "", Ctl::Thumbs("layout", &LAYOUTS, cur("layout", "split"))));
-                vec![("", false, look), ("", false, vec![row("Tile size", "", Ctl::Thumbs("tileSize", &SIZES, cur("tileSize", "m"))), row("Page switcher", "", Ctl::Seg("nav", &NAVS, cur("nav", ""))),
+                vec![("", false, look), ("", false, vec![row("Tile size", "", Ctl::Thumbs("tileSize", &SIZES, cur("tileSize", "m"))), block(row("Page switcher", "", Ctl::Seg("nav", &NAVS, cur("nav", ""))), panels, "Always dots in the Edge and Picture layouts."),
                         row("Animations", "", Ctl::Seg("animations", &ANIMS, crate::anim::mode_name().to_string()))]), // (the one in use is lit: never chosen, that is Full, or Off where Windows' own "Animation effects" is off)
-                    ("", true, vec![flip("Make everything bigger", "", "big"), unflip("Hide names until hovered", "", "tilenames"), block(unflip("Show the name when hovered", "", "nohovername"), beta("tilenames"), "Needs Hide names until hovered."),
+                    ("", true, vec![block(flip("Make everything bigger", "", "big"), panels, "Not in the Edge and Picture layouts."), if panels { block(row("Hide names until hovered", "", Ctl::Switch(true, Hit::Why("Always so in the Edge and Picture layouts."))), true, "Always so in the Edge and Picture layouts.") } else { unflip("Hide names until hovered", "", "tilenames") }, block(unflip("Show the name when hovered", "", "nohovername"), beta("tilenames") && !panels, "Needs Hide names until hovered."),
                         block(flip("Page name next to its dot", "", "dotnames"), !dots, "Needs Page switcher set to Dots."), unflip("Line under the top bar", "", "noline"),
                         block(flip("Home flies in", "", "flyin"), no_anim, BY_NO_ANIM), block(flip("Other pages fly in", "", "flyinpages"), no_anim, BY_NO_ANIM),
                         row("Shuffle favourites", "Star the styles and layouts you like above", Ctl::Seg("shuffle", &SHUFFLE, cur("shuffle", "")))])]
@@ -284,23 +298,23 @@ impl Pages {
             "edit" => vec![("", false, vec![row("Move or change anything", "Click a part of the screen, then drag it, resize it or recolour it", Ctl::Btns(vec![btn("Start", "edit", true)])), row("Reset Edit look", "", Ctl::Btns(vec![ask("Reset", "resetlook")]))])],
             "home" => vec![("", false, vec![part("Show on Home", "sections"), row("24-hour clock", "", Ctl::Switch(s.get("clock24").truthy(), Hit::Btn("clock24", 0)))]),
                 ("", false, vec![go("apps", ""), go("gametiles", ""), go("folders", ""), go("widgets", "")]),
-                ("", true, vec![flip("Rest when idle", "Shows just the clock and song after a minute", "rest"), ext("PC stats in the corner", "", "stats"), ext("Microphone switch", "", "mic"), block(flip("Small sound buttons", "", "compactsound"), hidden("sound"), "Needs Sound shown on Home.")])],
+                ("", true, vec![flip("Rest when idle", "Shows just the clock and song after a minute", "rest"), ext("PC stats in the corner", "", "stats"), block(ext("Microphone switch", "", "mic"), crate::nhome::panels(s), "The Edge and Picture layouts have no sound buttons."), block(block(flip("Small sound buttons", "", "compactsound"), crate::nhome::panels(s), "The Edge and Picture layouts have no sound buttons."), hidden("sound"), "Needs Sound shown on Home.")])],
             "apps" => vec![("", false, vec![part("Apps", "apps")])],
             "gametiles" => vec![("", false, vec![part("Games on Home", "games")])],
             "folders" => vec![("", false, vec![part("Folders", "folders")])],
             "widgets" => vec![("", false, vec![part("Widgets", "widgets")])],
             "music" => {
                 let vis = beta("visualizer");
-                vec![("", false, vec![block(block(block(flip("Visualizer", "Sound bars instead of the album cover", "visualizer"), beta("vinyl"), "Turn off Vinyl record first."), any_rings, "Turn off Music rings first."), no_anim, BY_NO_ANIM),
+                vec![("", false, vec![ext("Lyrics", "Looked up online by song name, on LRCLIB. Adds a microphone by the music buttons, for karaoke", "lyrics")]), ("", false, vec![block(block(flip("Cover glitches on big beats", "", "glitch"), crate::nhome::panels(s), "Not in the Edge and Picture layouts."), no_anim || vis || beta("vinyl") || gfx::neon_style(s), if vis { "Turn off the Visualizer first." } else if beta("vinyl") { "Turn off Vinyl record first." } else if no_anim { BY_NO_ANIM } else { "Not in Style Neon." }), block(block(block(flip("Visualizer", "Sound bars instead of the album cover", "visualizer"), beta("vinyl"), "Turn off Vinyl record first."), any_rings, "Turn off Music rings first."), no_anim, BY_NO_ANIM),
                         sub(flip("Without the dark box", "", "barsbare"), !vis, "Needs the Visualizer turned on."),
                         block(block(block(flip("Vinyl record", "The album cover as a spinning record", "vinyl"), circle && beta("barsvinyl") && !beta("barsmid"), "The record is already inside the Music rings."), any_rings && beta("nocover"), "Turn off Hide the album cover first (in Music rings)."), vis, "Turn off the Visualizer first."),
                         block(block(block(flip("Full screen Music page", "The album cover's colours fill the whole page", "nowplaying"), rings, by), set_("wallDust") && cur("wallDust", "") == "stars" && !own_wall, "Turn off the Stars first (in Effects)."), solid, BY_SOLID)]),
                     ("", false, vec![go("rings", rings_now), go("queue", on_off(extra("queue"))), go("keyboard", if matches!(s.get("kbMode").str(), "colour" | "glow") { "On" } else { "Off" })])]
             }
             "queue" => {
-                let q = extra("queue"); const NEEDS_QUEUE: &str = "Needs Up next turned on.";
-                vec![("", false, vec![ext("Show what's up next", "From your Spotify queue", "queue"), block(row("Where it goes", "", Ctl::Thumbs("queueStyle", &QUEUES, cur("queueStyle", "line"))), !q, NEEDS_QUEUE),
-                    block(block(flip("Show the next song's name", "", "nextsong"), !q, NEEDS_QUEUE), cur("queueStyle", "line") != "line", "Needs Where it goes set to Line."),
+                let q = extra("queue"); const NEEDS_QUEUE: &str = "Needs Up next turned on."; const PANELS: &str = "The Edge and Picture layouts show the queue on the Music page only.";
+                vec![("", false, vec![ext("Show what's up next", "From your Spotify queue", "queue"), block(block(row("Where it goes", "", Ctl::Thumbs("queueStyle", &QUEUES, cur("queueStyle", "line"))), !q, NEEDS_QUEUE), crate::nhome::panels(s), PANELS),
+                    block(block(block(flip("Show the next song's name", "", "nextsong"), !q, NEEDS_QUEUE), cur("queueStyle", "line") != "line", "Needs Where it goes set to Line."), crate::nhome::panels(s), PANELS),
                     block(ext("Album covers in the queue", "Looked up online, on Deezer", "qcovers"), !q, NEEDS_QUEUE)])]
             }
             // a Wooting keyboard's lights (wooting.rs). "kbgames" in the look switches = the lights stay duskscape.'s in games too
@@ -314,9 +328,9 @@ impl Pages {
                 let mut mode = vec![ext("Game mode", "Closes the apps you pick while you play", "gamemode")];
                 if extra("gamemode") { mode.push(part("Apps closed in Game mode", "gameclose")); }
                 mode.push(go("profiles", ""));
-                vec![("", false, vec![block(row("Games on Home as", "", Ctl::Thumbs("homeGames", &VIEWS, home)), no_games, NEEDS_GAMES), row("Games page as", "", Ctl::Thumbs("gamesView", &VIEWS, cur("gamesView", "covers"))), unflip("Show playtime", "", "noplaytime")]),
+                vec![("", false, vec![block(block(row("Games on Home as", "", Ctl::Thumbs("homeGames", &VIEWS, home)), no_games, NEEDS_GAMES), crate::nhome::panels(s), "The Edge and Picture layouts always show games as icons."), row("Games page as", "", Ctl::Thumbs("gamesView", &VIEWS, cur("gamesView", "covers"))), unflip("Show playtime", "", "noplaytime")]),
                     ("", false, mode),
-                    ("", true, vec![block(block(flip("Covers for games without one", "", "gamecards"), no_games, NEEDS_GAMES), !cards, "Needs Games on Home as Covers.")])]
+                    ("", true, vec![block(block(block(flip("Covers for games without one", "", "gamecards"), no_games, NEEDS_GAMES), !cards, "Needs Games on Home as Covers."), crate::nhome::panels(s), "The Edge and Picture layouts always show games as icons.")])]
             }
             "profiles" => vec![("", false, vec![part("Game profiles", "profiles")])],
             // everything about duskscape.'s taskbar (nbar.rs; paint_back: "Normal" and Solid have nothing to see through)
@@ -324,13 +338,13 @@ impl Pages {
                 let tint = set_("barTint"); let look = s.get("barLook").str(); let see = !matches!(look, "" | "solid") || tint && look.is_empty() || !matches!(s.get("barSearch").str(), "" | "solid");
                 const SEE: &str = "Needs a see-through Taskbar look."; let hides = extra("barhide");
                 let on = |v: Vec<Row>| v.into_iter().map(|r| block(r, !extra("taskbar"), NEEDS_BAR)).collect::<Vec<_>>();
-                let mut more = vec![row("Its own colour", "", pick_off(tint, "Choose\u{2026}", "barTint", "Remove", "tintoff")), row("Look while search is open", "", Ctl::Seg("barSearch", &BSEARCH, cur("barSearch", ""))),
+                let mut more = vec![row("Its own colour", if look == "clear" && s.get("barSee").num() >= 100.0 { "Turn See-through down to see it on a Clear taskbar" } else { "" }, pick_off(tint, "Choose\u{2026}", "barTint", "Remove", "tintoff")), row("Look while search is open", "", Ctl::Seg("barSearch", &BSEARCH, cur("barSearch", ""))),
                     block(flip("Solid behind a maximised window", "", "barmaxsolid"), !see && !rings, SEE), ext("Match the window above it", "", "barmatch"),
                     block(block(ext("Blend into the Music page", "", "clearbar"), !beta("nowplaying"), "Needs the full screen Music page."), look == "solid", "Needs a Taskbar look other than Solid."),
                     bar("Window previews", "Shown when you point at an open app", "previews"), bar("Middle click closes a window", "", "midclose")];
-                if !hides { more.push(part("Hide the taskbar on some pages", "barauto")); }
-                vec![("", false, std::iter::once(ext("Use duskscape.'s taskbar", "Hides the Windows taskbar", "taskbar")).chain(on(vec![row("Taskbar look", "", Ctl::Seg("barLook", &BLOOK, cur("barLook", ""))), sub(row("See-through", "", Ctl::Slide(3)), !see, SEE),
-                        bar("Icons in the middle", "", "centre"), ext("Hide it until needed", "Touch the bottom of the screen to bring it back", "barhide")])).collect()),
+                more.push(block(part("Hide the taskbar on some pages", "barauto"), hides, "Needs Hide it until needed turned off."));
+                vec![("", false, std::iter::once(ext("Use duskscape.'s taskbar", "Hides the Windows taskbar", "taskbar")).chain(on(vec![row("Side of the screen", if s.get("barSide").str().is_empty() { "" } else { "Your windows make room there while duskscape. runs" }, Ctl::Seg("barSide", &BSIDE, cur("barSide", ""))), row("Taskbar size", if s.get("barSize").str().is_empty() { "" } else { "Your windows make room for it while duskscape. runs" }, Ctl::Seg("barSize", &BSIZE, cur("barSize", ""))), row("Taskbar look", "", Ctl::Seg("barLook", &BLOOK, cur("barLook", ""))), sub(row("See-through", "", Ctl::Slide(3)), !see, SEE),
+                        bar("Icons in the middle", "", "centre"), ext("Hide it until needed", match s.get("barSide").str() { "top" => "Touch the top of the screen to bring it back", "left" => "Touch the left edge of the screen to bring it back", "right" => "Touch the right edge of the screen to bring it back", _ => "Touch the bottom of the screen to bring it back" }, "barhide")])).collect()),
                     ("", false, on(vec![go("barparts", ""), go("pins", "")])), ("", true, on(more))]
             }
             "barparts" => { let no_clock = s.get("barOff").has_str("clock"); const NEEDS_CLOCK: &str = "Needs the Clock turned on.";
@@ -349,7 +363,7 @@ impl Pages {
                 vec![("", false, std::iter::once(row("Start with Windows", "", Ctl::Switch(self.set.startup(), Hit::Btn("startup", 0)))).chain(up).collect()),
                     ("", false, vec![go("backup", ""), row("Find my apps and games again", "", one("Search\u{2026}", "setup")), row("Reset everything", "All settings go back to how they came", Ctl::Btns(vec![ask("Reset", "reset")]))])]
             }
-            _ => vec![("", false, vec![row("Save a backup", "Everything except a background video", one("Save\u{2026}", "backup")), row("Open a backup", "Replaces what you have now", Ctl::Btns(vec![ask("Open\u{2026}", "restore")]))])],
+            _ => vec![("", false, vec![row("Save a backup", "Everything except a background video and your presets", one("Save\u{2026}", "backup")), row("Open a backup", "Replaces what you have now", Ctl::Btns(vec![ask("Open\u{2026}", "restore")]))])],
         }
     }
 
@@ -382,30 +396,13 @@ impl Pages {
         }
         // the top: the first page's name and the search box; on another, the way back and its name
         shift(-fly_page(fly, 0, x + colw + 60.0));
-        let mut y = y0;
-        if sect > 0 {
-            let to = PAGES[self.trail.last().map_or(0, |t| t.0)].1;
-            let b = rect(x - 8.0, y, gfx::width(&f.row, to, 0.0) + 36.0, 32.0);
-            let hov = self.hover_at(&b, view);
-            if hov { gfx::fill(rt, b, 9.0, hex("#ffffff12", 1.0)); }
-            gfx::svg_stroke(rt, "M15 5l-7 7 7 7", b.left + 4.0, y + 7.0, 18.0, 2.2, acc);
-            if let Some(l) = gfx::line(&f.row, to, 300.0, lu(19.6), 0.0) { gfx::text(rt, &l, b.left + 25.0, y + (32.0 - lu(19.6)) / 2.0, if hov { gfx::c_text() } else { gfx::c_dim() }); }
-            self.spots.push((vis(b, view), Hit::Btn("back", 0)));
-            y += 38.0;
-        }
-        if let Some(l) = crate::neditor::made("Segoe UI Variable Display", 600, 28.0).and_then(|ft| gfx::line(&ft, PAGES[sect].1, colw, 38.0, 0.0)) { gfx::text(rt, &l, x, y, gfx::c_text()); }
-        y += 38.0 + 14.0;
-        if sect == 0 {
-            let b = rect(x, y, colw, 40.0);
-            let caret = self.find_on.then(|| self.find.blink());
-            self.find.draw(rt, b, &f.row, acc, caret);
-            self.spots.push((vis(b, view), Hit::Find));
-            y += 40.0 + 16.0;
-            if finding && cards.is_empty() { if let Some(l) = gfx::line(&f.row, "Nothing found.", colw, lu(19.6), 0.0) { gfx::text(rt, &l, x + 4.0, y, gfx::c_dim()); } y += 30.0; }
-        }
+        let mut y = y0; self.on_pic = ["wallpaper", "wallVideo", "slideDir"].iter().any(|k| !s.get(k).str().is_empty()); // (the words outside the cards: white on a picture, grey ones vanish on a bright one)
+        let to = PAGES[self.trail.last().map_or(0, |t| t.0)].1;
+        self.top(rt, x, &mut y, colw, PAGES[sect].1, (sect > 0).then_some((to, "back")), sect == 0, view, acc);
+        if finding && cards.is_empty() { if let Some(l) = gfx::line(&f.row, "Nothing found.", colw, lu(19.6), 0.0) { gfx::text(rt, &l, x + 4.0, y, gfx::c_dim()); } y += 30.0; }
         for (n, (title, rows)) in cards.iter().enumerate() {
             shift(fly_page(fly, 1 + n.min(3), view.right - x + 60.0));
-            if !title.is_empty() { if let Some(l) = gfx::line(&f.b, title, colw, lu(19.6), 0.0) { gfx::text(rt, &l, x + 4.0, y + 4.0, gfx::c_dim()); } y += lu(19.6) + 12.0; }
+            if !title.is_empty() { if let Some(l) = gfx::line(&f.b, title, colw, lu(19.6), 0.0) { gfx::text(rt, &l, x + 4.0, y + 4.0, if self.on_pic { gfx::c_text() } else { gfx::c_dim() }); } y += lu(19.6) + 12.0; }
             let ind = |r: &Row| if r.sub { 22.0 } else { 0.0 };
             let lays: Vec<Lay> = rows.iter().map(|r| lay(r, colw - 2.0 * IN - ind(r), f)).collect();
             let h = lays.iter().map(|l| l.h).sum::<f32>() + 8.0;
@@ -427,18 +424,53 @@ impl Pages {
             }
             y += h + 16.0;
         }
-        if more {
-            let t = if self.more_on { "Show less" } else { "More" };
-            let b = rect(x, y, colw, 44.0); let hov = self.hover_at(&b, view);
-            gfx::fill(rt, b, 14.0, D2D1_COLOR_F { a: 0.82, ..if hov { hex("#1f1f25", 1.0) } else { pill.0 } }); gfx::border(rt, b, 14.0, if hov { acc } else { mix(edge, 0.6) });
-            if let Some(l) = gfx::line(&f.b, t, colw, lu(19.6), 0.0) {
-                let lx = x + (colw - l.width - 22.0) / 2.0; gfx::text(rt, &l, lx, y + (44.0 - lu(19.6)) / 2.0, gfx::c_text());
-                gfx::svg_stroke(rt, if self.more_on { "M6 15l6-6 6 6" } else { "M6 9l6 6 6-6" }, lx + l.width + 6.0, y + 14.0, 16.0, 2.2, gfx::c_dim());
-            }
-            self.spots.push((vis(b, view), Hit::Btn("cmore", 0)));
-            y += 44.0 + 16.0;
-        }
+        if more { self.more_bar(rt, x, &mut y, colw, self.more_on, Hit::Btn("cmore", 0), view, acc, pill, edge); }
         y - 16.0 - y0
+    }
+
+    // a page's top (Settings and Tweaks): the way back (its words, its button) if there is one, the page's name, the search box if it has one
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn top(&mut self, rt: &ID2D1RenderTarget, x: f32, y: &mut f32, colw: f32, title: &str, back: Option<(&str, &'static str)>, search: bool, view: D2D_RECT_F, acc: D2D1_COLOR_F) {
+        let f = self.fonts.as_ref().unwrap() as *const Fonts; let f = unsafe { &*f };
+        if let Some((to, btn)) = back {
+            let b = rect(x - 8.0, *y, gfx::width(&f.row, to, 0.0) + 36.0, 32.0);
+            let hov = self.hover_at(&b, view);
+            if hov { gfx::fill(rt, b, 9.0, hex("#ffffff12", 1.0)); }
+            gfx::svg_stroke(rt, "M15 5l-7 7 7 7", b.left + 4.0, *y + 7.0, 18.0, 2.2, acc);
+            if let Some(l) = gfx::line(&f.row, to, 300.0, lu(19.6), 0.0) { gfx::text(rt, &l, b.left + 25.0, *y + (32.0 - lu(19.6)) / 2.0, if hov || self.on_pic { gfx::c_text() } else { gfx::c_dim() }); }
+            self.spots.push((vis(b, view), Hit::Btn(btn, 0)));
+            *y += 38.0;
+        }
+        if let Some(l) = crate::neditor::made("Segoe UI Variable Display", 600, 28.0).and_then(|ft| gfx::line(&ft, title, colw, 38.0, 0.0)) { gfx::text(rt, &l, x, *y, gfx::c_text()); }
+        *y += 38.0 + 14.0;
+        if search {
+            let b = rect(x, *y, colw, 40.0);
+            let caret = self.find_on.then(|| self.find.blink());
+            self.find.draw(rt, b, &f.row, acc, caret);
+            self.spots.push((vis(b, view), Hit::Find));
+            *y += 40.0 + 16.0;
+        }
+    }
+    // the bar that unfolds the rarer things
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn more_bar(&mut self, rt: &ID2D1RenderTarget, x: f32, y: &mut f32, colw: f32, open: bool, hit: Hit, view: D2D_RECT_F, acc: D2D1_COLOR_F, pill: (D2D1_COLOR_F, D2D1_COLOR_F), edge: D2D1_COLOR_F) {
+        let b = rect(x, *y, colw, 44.0); let hov = self.hover_at(&b, view);
+        gfx::fill(rt, b, 14.0, D2D1_COLOR_F { a: 0.82, ..if hov { hex("#1f1f25", 1.0) } else { pill.0 } }); gfx::border(rt, b, 14.0, if hov { acc } else { mix(edge, 0.6) });
+        if let Some(l) = gfx::line(&self.fonts.as_ref().unwrap().b, if open { "Show less" } else { "More" }, colw, lu(19.6), 0.0) {
+            let lx = x + (colw - l.width - 22.0) / 2.0; gfx::text(rt, &l, lx, *y + (44.0 - lu(19.6)) / 2.0, gfx::c_text());
+            gfx::svg_stroke(rt, if open { "M6 15l6-6 6 6" } else { "M6 9l6 6 6-6" }, lx + l.width + 6.0, *y + 14.0, 16.0, 2.2, gfx::c_dim());
+        }
+        self.spots.push((vis(b, view), hit));
+        *y += 44.0 + 16.0;
+    }
+    // a button at x, y (`main`: filled with the accent). Returns its right edge
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn button(&mut self, rt: &ID2D1RenderTarget, x: f32, y: f32, label: &str, hit: Hit, main: bool, view: D2D_RECT_F, acc: D2D1_COLOR_F, pill: (D2D1_COLOR_F, D2D1_COLOR_F)) -> f32 {
+        let font = &self.fonts.as_ref().unwrap().b; let l = gfx::line(font, label, 600.0, lu(19.6), 0.0);
+        let b = rect(x, y, gfx::width(font, label, 0.0) + 32.0, 36.0); let hov = self.hover_at(&b, view);
+        if main { gfx::fill(rt, b, 10.0, acc); } else { gfx::fill(rt, b, 10.0, if hov { hex("#1f1f25", 1.0) } else { pill.0 }); gfx::border(rt, b, 10.0, if hov { acc } else { pill.1 }); }
+        if let Some(l) = l { gfx::text(rt, &l, b.left + (b.right - b.left - l.width) / 2.0, b.top + (36.0 - lu(19.6)) / 2.0, gfx::c_text()); }
+        self.spots.push((vis(b, view), hit)); b.right
     }
 
     // one row in `a`: its name and one line about it, and its control (at the right, or under the name where it does not fit)
@@ -531,8 +563,10 @@ impl Pages {
             }
             Ctl::Slide(n) => {
                 // 0..1 on the slider = 0.4x..1.6x (the middle is as it was); the keyboard's: 10..100 percent
-                let (n, b) = (*n, s.get(["coverBright", "kbBright", "coverDetail", "barSee", "wallDim"][*n]).num());
-                if n == 4 { if !self.bright[4].dragging() { self.bright[4].value = (b / 80.0).clamp(0.0, 1.0) as f32; } } // (the wallpaper's darkness, 0..80 percent)
+                let (n, b) = (*n, s.get(["coverBright", "kbBright", "coverDetail", "barSee", "wallDim", "wallAsciiSize", "wallSpeed"][*n]).num());
+                if n == 6 { if !self.bright[6].dragging() { self.bright[6].value = (s.get("wallSpeed").str().parse::<f32>().unwrap_or(1.0).log2() / 4.0 + 0.5).clamp(0.0, 1.0); } } // (each step doubles or halves: 0.25x, 0.5x, 1x, 2x, 4x are evenly apart)
+                else if n == 5 { if !self.bright[5].dragging() { self.bright[5].value = ((b - 6.0) / 18.0).clamp(0.0, 1.0) as f32; } } // (the letters' size, 6..24)
+                else if n == 4 { if !self.bright[4].dragging() { self.bright[4].value = (b / 80.0).clamp(0.0, 1.0) as f32; } } // (the wallpaper's darkness, 0..80 percent)
                 else if n == 3 { if !self.bright[3].dragging() { self.bright[3].value = (b / 100.0).clamp(0.0, 1.0) as f32; } } // (the taskbar's see-through, 0..100 percent)
                 else if n == 2 { if !self.bright[2].dragging() { self.bright[2].value = ((6.0 - gfx::detail_sigma(s.get("coverDetail"))) / 4.8).clamp(0.0, 1.0); } }
                 else if !self.bright[n].dragging() { self.bright[n].value = if b <= 0.0 { [0.5, 0.78][n] } else if n == 1 { ((b - 10.0) / 90.0).clamp(0.0, 1.0) as f32 } else { ((b - 0.4) / 1.2).clamp(0.0, 1.0) as f32 }; }
@@ -554,14 +588,7 @@ impl Pages {
             },
             Ctl::Btns(list) => {
                 let mut bx = cx;
-                for (label, hit, main) in list.iter() {
-                    let b = rect(bx, cy, gfx::width(&f.b, label, 0.0) + 32.0, 36.0);
-                    let hov = self.hover_at(&b, view);
-                    if *main { gfx::fill(rt, b, 10.0, acc); } else { gfx::fill(rt, b, 10.0, if hov { hex("#1f1f25", 1.0) } else { pill.0 }); gfx::border(rt, b, 10.0, if hov { acc } else { pill.1 }); }
-                    words(&f.b, label, b);
-                    self.spots.push((vis(b, view), hit.clone()));
-                    bx = b.right + 8.0;
-                }
+                for (label, hit, main) in list.iter() { bx = self.button(rt, bx, cy, label, hit.clone(), *main, view, acc, pill) + 8.0; }
             }
             Ctl::Waiting(what, by) => { // the screenshot at the left (16:9), what the file says at the right, and the two buttons under that (waiting_place)
                 let Some(j) = self.waiting.clone() else { return };
@@ -577,27 +604,31 @@ impl Pages {
                 if *by { if let Some(n) = gfx::line(&f.small, &format!("by {}", j.get("author").str()), tw, lu(16.8), 0.0) { gfx::text(rt, &n, tx, ty, gfx::c_dim()); } ty += lu(16.8) + 4.0; }
                 if let Some((l, _)) = gfx::lines(&f.small, what, tw, lu(16.8), 0.0, 12) { gfx::text(rt, &l, tx, ty + 4.0, gfx::c_dim()); }
                 let mut bx = tx;
-                for (label, hit, main) in [("Use it", Hit::Btn("tuse", 0), true), ("Cancel", Hit::Btn("tcancel", 0), false)] {
-                    let b = rect(bx, cy + btop, gfx::width(&f.b, label, 0.0) + 32.0, 36.0);
-                    let hov = self.hover_at(&b, view);
-                    if main { gfx::fill(rt, b, 10.0, acc); } else { gfx::fill(rt, b, 10.0, if hov { hex("#1f1f25", 1.0) } else { pill.0 }); gfx::border(rt, b, 10.0, if hov { acc } else { pill.1 }); }
-                    words(&f.b, label, b);
-                    self.spots.push((vis(b, view), hit));
-                    bx = b.right + 8.0;
-                }
+                for (label, hit, main) in [("Use it", Hit::Btn("tuse", 0), true), ("Cancel", Hit::Btn("tcancel", 0), false)] { bx = self.button(rt, bx, cy + btop, label, hit, main, view, acc, pill) + 8.0; }
             }
-            Ctl::Ready => { // each whole look's own screenshot, its name under it
+            Ctl::Ready | Ctl::Mine(_) => { // each whole look's own screenshot, its name under it (and Delete, under one of yours)
+                let mine = matches!(r.ctl, Ctl::Mine(_)); let from = if mine { READY.len() } else { 0 };
+                let names: Vec<String> = if mine { self.presets.iter().map(|p| p.1.clone()).collect() } else { READY.iter().map(|t| t.1.to_string()).collect() };
                 let (cols, tw) = ready_cols(w); let ph = tw * 0.5625;
-                for (n, t) in READY.iter().enumerate() {
+                for (n, name) in names.iter().enumerate() {
                     let p = rect(cx + (n % cols) as f32 * (tw + 12.0), cy + (n / cols) as f32 * (ph + 34.0), tw, ph);
-                    let all = rect(p.left, p.top, tw, ph + 22.0); let over = self.hover_at(&all, view);
-                    match self.ready.get_mut(n).and_then(|r| r.as_mut()) {
+                    let all = rect(p.left, p.top, tw, if mine { ph } else { ph + 22.0 }); let over = self.hover_at(&all, view);
+                    match self.ready.get_mut(from + n).and_then(|r| r.as_mut()) {
                         Some((px, bmp)) => { if bmp.is_none() { *bmp = gfx::bitmap(rt, px, px.w as f32 / tw); } if let Some(b) = bmp { gfx::draw_rounded(rt, b, p, 10.0); } }
                         None => gfx::fill(rt, p, 10.0, pill.0),
                     }
                     gfx::border(rt, p, 10.0, if over { rgba(255, 255, 255, 0.6) } else { hex("#ffffff24", 1.0) });
-                    if let Some(l) = gfx::line(&f.small, t.1, tw, lu(16.8), 0.0) { gfx::text(rt, &l, p.left + 2.0, p.bottom + 4.0, if over { gfx::c_text() } else { gfx::c_dim() }); }
-                    self.spots.push((vis(all, view), Hit::Btn("ready", n)));
+                    let sure = |b: &'static str| self.sure.as_ref().is_some_and(|(h, _)| *h == Hit::Btn(b, n));
+                    let (using, going) = (mine && sure("puse"), mine && sure("pdel"));
+                    let words = if using { "Click again to use it" } else if going { "" } else { name.as_str() };
+                    if let Some(l) = gfx::line(&f.small, words, tw, lu(16.8), 0.0) { gfx::text(rt, &l, p.left + 2.0, p.bottom + 4.0, if over { gfx::c_text() } else { gfx::c_dim() }); }
+                    if mine && !using {
+                        let words = if going { "Click again to delete" } else { "Delete" }; let lw = gfx::width(&f.small, words, 0.0);
+                        let d = rect(p.right - lw - 8.0, p.bottom, lw + 8.0, 24.0);
+                        if let Some(l) = gfx::line(&f.small, words, lw + 2.0, lu(16.8), 0.0) { gfx::text(rt, &l, d.left + 6.0, p.bottom + 4.0, if going || self.hover_at(&d, view) { gfx::c_text() } else { gfx::c_dim() }); }
+                        self.spots.push((vis(d, view), Hit::Btn("pdel", n)));
+                    }
+                    self.spots.push((vis(all, view), Hit::Btn(if mine { "puse" } else { "ready" }, n)));
                 }
             }
             Ctl::Themes => { // each theme on its own background colour, its accent as a dot; the one in use ringed
@@ -637,6 +668,9 @@ fn thumb(rt: &ID2D1RenderTarget, key: &str, v: &str, r: D2D_RECT_F, acc: D2D1_CO
             "blank" => { gfx::fill(rt, b(37.0, 15.0, 2.0, 14.0), 1.0, mid); gfx::fill(rt, b(31.0, 21.0, 14.0, 2.0), 1.0, mid); } // (Empty: only a + to build on)
             "minimal" => { gfx::fill(rt, b(25.0, 12.0, 26.0, 6.0), 1.0, ink); for n in 0..4 { gfx::circle(rt, r.left + 20.0 + n as f32 * 12.0, r.top + 31.0, 3.0, mid); } }
             "split" => { gfx::fill(rt, b(12.0, 7.0, 22.0, 22.0), 3.0, mid); gfx::fill(rt, b(43.0, 8.0, 18.0, 5.0), 1.0, ink); gfx::fill(rt, b(41.0, 17.0, 22.0, 1.5), 0.5, mid); for n in 0..3 { gfx::circle(rt, r.left + 45.0 + n as f32 * 7.0, r.top + 24.0, 2.0, ink); } for n in 0..5 { gfx::circle(rt, r.left + 18.0 + n as f32 * 10.0, r.top + 37.0, 2.5, mid); } }
+            "focus" => { gfx::fill(rt, b(33.0, 5.0, 10.0, 2.5), 1.0, ink); gfx::fill(rt, b(27.0, 10.0, 22.0, 22.0), 3.0, mid); for n in 0..3 { gfx::circle(rt, r.left + 31.0 + n as f32 * 7.0, r.top + 38.0, 2.0, ink); } } // (only the cover, or the words)
+            "edge" => { gfx::fill_corners(rt, b(3.0, 3.0, 16.0, 8.0), [0.0, 0.0, 4.0, 0.0], mid); gfx::fill_corners(rt, b(28.0, 3.0, 20.0, 6.0), [0.0, 0.0, 3.0, 3.0], ink); gfx::fill_corners(rt, b(BW - 15.0, 3.0, 12.0, 6.0), [0.0, 0.0, 0.0, 3.0], mid); gfx::fill_corners(rt, b(BW - 11.0, 14.0, 8.0, BH - 22.0), [4.0, 0.0, 0.0, 4.0], mid); } // (panels growing out of the edges, the picture between them)
+            "picture" => { gfx::fill(rt, b(9.0, BH - 17.0, 13.0, 4.0), 1.0, ink); gfx::fill(rt, b(9.0, BH - 11.0, 20.0, 1.5), 0.5, mid); } // (only the small clock and the song, in the corner)
             "stage" => { gfx::fill(rt, b(27.0, 6.0, 22.0, 22.0), 3.0, mid); gfx::fill(rt, b(9.0, 13.0, 14.0, 4.0), 1.0, ink); gfx::fill(rt, b(11.0, 20.0, 10.0, 1.5), 0.5, mid); gfx::fill(rt, b(54.0, 13.0, 13.0, 3.0), 1.0, ink); for n in 0..3 { gfx::circle(rt, r.left + 56.0 + n as f32 * 4.5, r.top + 21.0, 1.5, ink); } for n in 0..5 { gfx::circle(rt, r.left + 18.0 + n as f32 * 10.0, r.top + 37.0, 2.5, mid); } } // (the cover in the middle, the clock and the song mirrored round it)
             "headline" => { gfx::fill(rt, b(10.0, 5.0, 13.0, 3.0), 1.0, ink); gfx::fill(rt, b(10.0, 12.0, 16.0, 16.0), 2.5, mid); gfx::fill(rt, b(30.0, 17.0, 34.0, 7.0), 1.5, ink); gfx::fill(rt, b(30.0, 26.0, 14.0, 2.0), 1.0, mid); gfx::fill(rt, b(10.0, 31.0, 56.0, 1.5), 0.5, mid); for n in 0..4 { gfx::circle(rt, r.left + 12.5 + n as f32 * 8.0, r.top + 38.0, 2.5, mid); } } // (the song's name as big as a headline)
             _ => {}
@@ -696,6 +730,9 @@ mod tests {
         assert_eq!(f("color high"), f("colour high")); assert_eq!(f("color"), f("colour")); assert!(f("colou high").contains(&"High contrast"));
         assert!(f("zzqq").is_empty() && f("visualiser").contains(&"Visualizer") && f("fps").contains(&"Frames per second"));
         assert!(Pages::finds(&s, "windows bar").contains(&("Use duskscape.'s taskbar", "Taskbar")) && f("weather").contains(&"Widgets"));
+        assert!(f("taskbar size").contains(&"Taskbar size") && f("rain").contains(&"Particles"));
+        let why = |s: &str, q: &str| Pages::new().found(&J::parse(s), q, true).into_iter().next().map(|x| x.1.why); // (a list found keeps what it needs)
+        assert!(why("{}", "pinned apps").is_some_and(|w| w.contains("taskbar")) && why(r#"{"extras":["taskbar","barhide"]}"#, "taskbar on some pages").is_some_and(|w| w.contains("Hide it until needed")));
         for (name, _) in ALSO { assert!((0..PAGES.len()).any(|n| Pages::new().rows(n, &s).iter().any(|g| g.2.iter().any(|r| r.name == name))) || matches!(name, "Apps closed in Game mode"), "{name} is no setting"); }
     }
     #[test]
@@ -712,7 +749,7 @@ mod tests {
         assert!(why("{}", "Movement").contains("Needs") && why(r#"{"wallRings":"silk"}"#, "Movement").is_empty() && why("{}", "Pulse to the music").is_empty());
         // the other monitors' own background opens the rows that work on it, whatever the main screen shows
         for main in ["", r#","wallRings":"silk""#] {
-            let open = |own: &str| ["Video size", "Video speed", "Change every", "Fit", "Darkness", "Movement"].map(|r| why(&format!(r#"{{"wallOther":"own"{own}{main}}}"#), r).is_empty());
+            let open = |own: &str| ["Video size", "Video and GIF speed", "Change every", "Fit", "Darkness", "Movement"].map(|r| why(&format!(r#"{{"wallOther":"own"{own}{main}}}"#), r).is_empty());
             assert_eq!(open(r#","wallVideo2":"a.mp4""#), [true, true, false, true, true, true]); assert_eq!(open(r#","slideDir2":"a""#), [true; 6]);
             assert_eq!(open(r#","wallpaper2":"image/png""#), [false, false, false, true, true, true]);
         }

@@ -25,6 +25,7 @@ mod nbg; // the other monitors' backdrops (nbg.rs; was pages\bg.html)
 mod nprev; // the strip of window previews above the taskbar (nprev.rs; was pages\preview.html)
 mod nsnap; // snap layouts: a window into a half or a quarter of the screen above the taskbar (nsnap.rs)
 mod npop; // perch2's own right-click menus and the volume mixer (npop.rs; were Windows' plain menus)
+mod nshell; // Windows' own desktop menu as a list, drawn by npop.rs (nshell.rs)
 mod tray; // the programs in Windows' notification area, for the taskbar's "^" (tray.rs)
 mod nnotify; // the taskbar clock's panel: a calendar and Windows' notifications (nnotify.rs)
 mod nsearch; // the search panel (nsearch.rs)
@@ -45,12 +46,14 @@ mod nhome; // the main screen: every page, and what opens over them (nhome.rs)
 mod wooting; // a Wooting keyboard's lights following the album cover (wooting.rs)
 mod neon; // Style "Neon": its sharp shapes, stars and glitch (neon.rs)
 mod anim; // animations: values gliding to their target, for every window (anim.rs)
-mod nink; // the moving ink: a background of ink in water or bubbles (nink.rs, ink.hlsl)
+mod nink;
+mod nrain; // rain on the glass, over any background (nrain.rs, rain.hlsl)
+mod nascii; // the background drawn in letters (nascii.rs, ascii.hlsl)
 mod nrings; // the music rings: a silk or chrome background that moves with the sound (nrings.rs, rings.hlsl)
 mod nwall; // the background you chose: a picture, a slideshow or a video, how it moves, the beat, specks, the time of day (nwall.rs)
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use tao::{
     event::{Event, WindowEvent},
@@ -81,6 +84,7 @@ enum Msg {
     Reveal,                            // the hub is about to open something: step back and bring its window forward
     Quit,                              // the hub was told to close duskscape. (POST /quit): lights and Windows' taskbar back, then end
     Front,                             // taskbar menu "Show duskscape.": bring the main screen in front of everything
+    ShellMenu(u32, bool),              // Windows' desktop menu was read (nshell.rs): which reading, and did it work
     DeskMenu,                          // show Windows' own desktop right-click menu at the mouse
     Preview(String, i32, Vec<isize>),  // hovering a taskbar icon: which bar, where along it, which windows
     PreviewOff,
@@ -121,6 +125,7 @@ static RAISED: AtomicIsize = AtomicIsize::new(0); // a backdrop brought forward 
 static SCREEN_OFF: AtomicBool = AtomicBool::new(false); // Windows has switched the screens off (window_rules): nothing is drawn for nobody
 static WIN_HELD: AtomicBool = AtomicBool::new(false); // the Windows key is physically down (and hidden from Windows so far)
 static WIN_SENT: AtomicBool = AtomicBool::new(false); // ...and we have since told Windows about it, because a combo followed
+static START_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // when Windows' own Start menu or search was last asked for on purpose (Ctrl+Windows, Win+S...)
 static WIN_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // when we last saw it held
 thread_local! { static PROXY: RefCell<Option<EventLoopProxy<Msg>>> = RefCell::new(None); }
 // The Windows-key listener lives on its own thread (see key_thread), so it reaches the window code through this.
@@ -172,6 +177,8 @@ fn prof(name: &'static str, t0: Instant) {
 }
 struct Prof(&'static str, Instant); // (times the block it lives in)
 impl Drop for Prof { fn drop(&mut self) { prof(self.0, self.1) } }
+// Windows' own Start menu or search, by its program
+fn is_start(exe: &str) -> bool { let e = exe.to_lowercase(); e.ends_with("\\searchhost.exe") || e.ends_with("\\startmenuexperiencehost.exe") }
 // One line added to data\bar-log.txt (kept under 200 KB), with the time.
 fn bar_log(line: &str) {
     use std::io::Write;
@@ -184,7 +191,7 @@ fn bar_log(line: &str) {
 fn make_bars(target: &tao::event_loop::EventLoopWindowTarget<Msg>, screens: &[Screen], proxy: &EventLoopProxy<Msg>, online: bool) -> Vec<nbar::Bar> {
     let mut bars = Vec::new();
     for (i, screen) in screens.iter().enumerate() {
-        bars.push(nbar::Bar::make(target, i, screen.bar(), screen.work.b - screen.work.t, proxy.clone(), false));
+        bars.push(nbar::Bar::make(target, i, screen.bar(), screen.full, proxy.clone(), false));
         if let Some(b) = bars.last_mut() { place(b.hwnd, screen.bar(), Kind::Bar); b.set_online(online); }
     }
     bars
@@ -252,6 +259,8 @@ fn main() {
     let tries: u32 = args.iter().position(|a| a == "--tries").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok()).unwrap_or(0); // crash-loop count: how many quick unplanned exits in a row
     if let Some(app) = args.iter().position(|a| a == "--watchdog").and_then(|i| args.get(i + 1)).and_then(|n| n.parse::<u32>().ok()) {
         unsafe {
+            #[link(name = "user32")] extern "system" { fn SetProcessDpiAwarenessContext(c: isize) -> i32; }
+            SetProcessDpiAwarenessContext(-4); // (real pixels on a zoomed screen: the free area is put back from here, and only the event loop, never made here, switches this on)
             let started = Instant::now();
             let process = OpenProcess(0x0010_0000, 0, app); // 0x0010_0000 = just enough access to wait for it to end
             #[link(name = "kernel32")] extern "system" { fn K32EmptyWorkingSet(h: isize) -> i32; }
@@ -304,6 +313,13 @@ fn main() {
     if args.iter().any(|a| a.starts_with("--snapshot") && !["--snapshot-bar", "--snapshot-bg", "--snapshot-preview", "--snapshot-home", "--snapshot-pop", "--snapshot-controls", "--snapshot-install"].contains(&a.as_str())) { return; }
     // A snapshot is drawn with every animation at its end ("--anim-at 0.5": half way, to look at one mid-flight)
     if args.iter().any(|a| a.starts_with("--snapshot")) { anim::freeze(args.iter().position(|a| a == "--anim-at").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()).unwrap_or(1.0)); }
+    // "--set barSide left", "--set barSize s" with any of them: as if duskscape.'s taskbar were there, or of that size
+    for v in args.windows(3).filter(|w| w[0] == "--set" && (w[1] == "barSide" || w[1] == "barSize") && args.iter().any(|a| a.starts_with("--snapshot"))) {
+        if !BAR_ON.load(Relaxed) { let _ = monitors(); } // (how thick it is, read first)
+        let s = json::J::Obj(vec![]).set(&v[1], json::J::s(v[2].trim_matches('"')));
+        if v[1] == "barSide" { SIDE.store(side_of(&s), Relaxed); } else { BAR_SIZE.store(size_of_bar(&s), Relaxed); }
+        BAR_ON.store(true, Relaxed);
+    }
     // "--wooting-check": is Wooting's DLL there and a keyboard plugged in? Printed; no light is changed (wooting.rs)
     if args.iter().any(|a| a == "--wooting-check") { println!("{}", wooting::check()); return; }
     // "--check-theme FILE": "ok" (exit 0) or why it is refused (exit 1); nothing starts or is saved (hub::check_theme)
@@ -341,7 +357,7 @@ fn main() {
         let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
         let screens = monitors();
         let Some(screen) = screens.get(n).copied() else { return };
-        let mut back = bg.then(|| nbg::Backdrop::new(&event_loop, n, 1000 + n, screen.work, event_loop.create_proxy(), false));
+        let mut back = bg.then(|| nbg::Backdrop::new(&event_loop, n, 1000 + n, if edge() == 0 { screen.work } else { screen.main(false) }, event_loop.create_proxy(), false));
         let mut strip = (!bg).then(|| nprev::Preview::new(&event_loop, event_loop.create_proxy(), false));
         if let Some(p) = strip.as_mut() { p.sample(); }
         if bg { net::ask(&event_loop.create_proxy(), 1000 + n, "stats", "/stats".into(), false, 0); } // (what the main screen hands it when duskscape. runs)
@@ -364,7 +380,8 @@ fn main() {
         let file = args.get(i + 1).cloned().unwrap_or_else(|| "home.png".into());
         let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
         let Some(screen) = monitors().first().copied() else { return };
-        let mut home = nhome::Home::new(&event_loop, screen.work, event_loop.create_proxy(), false);
+        let mut home = nhome::Home::new(&event_loop, if edge() == 0 { screen.work } else { screen.main(true) }, event_loop.create_proxy(), false);
+        home.pads = pads(screen.dpi as f32 / 96.0);
         if let Some(n) = args.get(i + 2).and_then(|s| s.parse().ok()) { home.force_hover(n); } // "--snapshot-home file.png 2": app tile 2 as if hovered
         if args.iter().any(|a| a == "--page-media") { home.page = "media".into(); } // the Music page instead
         if args.iter().any(|a| a == "--page-games") { home.page = "games".into(); home.load_library(); } // ...or the Games page
@@ -381,7 +398,7 @@ fn main() {
         if let Some(q) = args.iter().position(|a| a == "--custom-find").and_then(|n| args.get(n + 1)) { home.pages.look_for(q); } // "--custom-find pulse": Settings with that searched for
         if let Some((x, y)) = args.iter().position(|a| a == "--custom-mouse").and_then(|n| args.get(n + 1)).and_then(|v| v.split_once(',')).and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) { home.pages.mouse = Some((x, y)); } // "--custom-mouse X,Y": the pointer there (a blocked setting says why)
         if args.iter().any(|a| a == "--theme-waiting") { home.pages.demo_waiting(); } // "--theme-waiting": Settings > Themes with a theme waiting to be used, and Put my old look back
-        if let Some(m) = args.iter().position(|a| a == "--tw-mode").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.pages.set_mode(m); match &tw_sample { Some(j) => home.pages.demo(j, args.iter().any(|a| a == "--tw-more")), None => home.prime_tweaks() } } // Tweaks: 0 the list, 1 Startup apps, 2 Advice // ...or the System page (read once its settings are in)
+        if let Some(m) = args.iter().position(|a| a == "--tw-mode").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.pages.set_mode(m); match &tw_sample { Some(j) => home.pages.demo(j, args.iter().any(|a| a == "--tw-more")), None => home.prime_tweaks() } } // Tweaks: 0 the list, 1 Startup apps, 2 Remove apps, 3 Advice, 4 Save and undo, 5 and up its groups // ...or the System page (read once its settings are in)
         if let Some(y) = args.iter().position(|a| a == "--tw-scroll").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.pages.scroll_to(y); } // "--tw-scroll 900": Settings or Tweaks scrolled that far
         if let Some(b) = args.iter().position(|a| a == "--barpad").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.bottom_pad = b; } // "--barpad 48": as if the taskbar took 48px
         if let Some(q) = args.iter().position(|a| a == "--search").and_then(|n| args.get(n + 1)) { home.open_search(if q == "-" { "" } else { q }); } // "--search display": the search open, that typed
@@ -411,6 +428,7 @@ fn main() {
                 if !(frozen && (["media", "stats", "queue", "temp", "procs", "bin"].contains(&what.as_str()) || what.starts_with("art:")) || shy && (what == "w:todo" || what.starts_with("w:weather") || what == "notes")) { home.on_net(&what, body); }
             }
             if start.elapsed() > Duration::from_millis(if slow { 25000 } else { 4500 }) { // (Tweaks: its scripts take a while)
+                if let Some(i) = args.iter().position(|a| a == "--lyrics") { home.sing_sample(args.get(i + 1).map_or("", |s| s), args.get(i + 2).and_then(|v| v.parse().ok()).unwrap_or(0.0), args.iter().any(|a| a == "--karaoke")); } // "--lyrics words.json 42.5 [--karaoke]": the words that far into the song (the file as /lyrics answers)
                 let ok = home.snapshot(&file);
                 let _ = std::fs::write(format!("{file}.json"), format!("{{\"ok\":{ok},\"first_ms\":{:.1},\"next_ms\":{:.1},\"anim\":\"{}\"}}", home.snap_ms.0, home.snap_ms.1, anim::mode_name()));
                 *control_flow = ControlFlow::Exit;
@@ -425,7 +443,7 @@ fn main() {
         let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
         let screens = monitors();
         let Some(screen) = screens.get(n).copied() else { return };
-        let mut bar = nbar::Bar::make(&event_loop, n, screen.bar(), screen.work.b - screen.work.t, event_loop.create_proxy(), false);
+        let mut bar = nbar::Bar::make(&event_loop, n, screen.bar(), screen.full, event_loop.create_proxy(), false);
         nnotify::poll(); // the clock's dot as it would be now (reads only; never asks Windows for anything)
         bar.force = args.windows(3).filter(|w| w[0] == "--set").map(|w| (w[1].clone(), json::J::parse(&w[2]))).collect(); // "--set barOff [\"clock\"]": as if that were saved (the value is JSON)
         if args.iter().any(|a| a == "--offline") { bar.set_online(false); } // "--offline": as if there were no network
@@ -514,10 +532,11 @@ fn main() {
     // while duskscape. itself is what you see. slide: 0 = fully up, 1 = fully away. While the page wants it, the main window
     // covers the whole monitor so nothing shows where the bar was; it goes back to the normal size once the bar is up again.
     let (mut auto_hide, mut slide, mut slide_at, mut main_full) = (false, 0.0f32, Instant::now(), false);
-    let mut bar_pad = -1.0f32; // the room at the bottom the main screen leaves for the taskbar, last told
+    let mut bar_pad = (-1.0f32, [0.0f32; 3]); // the room at the bottom (or at another side) the main screen leaves for the taskbar, last told
     let mut bar_left_at: Option<Instant> = None; // the mouse left the slid-up bar: slide away a moment later
     let mut paced_at = Instant::now(); // when the last wait for the screen ended, for what moves all song long (the end of the loop)
     let mut fine_timer = false; // Windows' 1ms timer asked for, only while something moves (see the frame wait below)
+    let mut resided = false; // the bar is on another side now: everything on the monitors placed again
     let mut bar_away = false; // where the bar is heading: away (true) or up
     // bars hidden for a fullscreen window, and since when that window has been out of front (see "get that monitor's bar out of the way")
     let mut bar_under_full: std::collections::HashMap<isize, Option<Instant>> = std::collections::HashMap::new();
@@ -525,6 +544,9 @@ fn main() {
     let mut prof_open = profiles::Open::default(); // what the games with a profile that are running at all (in front or not) ask for: Valorant, as shipped, no Windows-key listener the whole time
     let mut game_back: Option<Instant> = None; // the search was opened over a game, and the game has been in front again since then
     let mut over_fg: isize = 0; // the game that was in front then
+    let mut start_chase: Option<(Instant, Instant, u32, String)> = None; // duskscape.'s search taking over from Windows' own: since when, the next look, how many tries, what was in front at each (for the log)
+    let (mut mem_usual, mut mem_trimmed) = (0usize, false); // the RAM it really needs now (MB), and whether the last minute's check handed some back (windows.rs spike)
+    let (mut start_from, mut start_seen, mut start_took) = (0isize, false, None::<Instant>); // the last window in front that was not Windows' Start or search; whether that one is in front now, and when duskscape.'s search took over from it
     let mut over_game: Vec<isize> = vec![]; // the Windows key pressed in a fullscreen game: duskscape.'s windows lifted over it (topmost) until the search closes
     let mut wd_at = Instant::now(); // when the watchdog was last started (it needs a moment to make its mutex)
     let mut tint_for = (0isize, Rect::default()); // the front window, and where it was, when "Taskbar matches the window above" last looked
@@ -579,15 +601,19 @@ fn main() {
         let soon = backdrops.iter().filter_map(|b| b.next_wake()).fold(soon, |a, t| a.min(t)); // a visualizer or GIF placed on another monitor
         let soon = if shown { soon.min(home.next_wake()) } else { soon }; // the main screen's clock and song
         let soon = nwall::due().map_or(soon, |t| soon.min(t)); // the background's next frame, while it moves
+        let soon = start_chase.as_ref().map_or(soon, |c| soon.min(c.1));
         let wake = anim::wake();
         let soon = wake.map_or(soon, |t| soon.min(t)); // something is gliding or fading (anim.rs): a frame per screen refresh until it settles
         // Windows' timer normally ticks every 15.6ms, so a 16.7ms frame wait often became 31ms: animations stuttered between 30 and 60
         // a second. While anything moves, a 1ms timer (frames land on time); back to normal the moment it settles, so nothing is spent at rest.
-        if (moving || wake.is_some() || shown && home.ticking() || nwall::live()) != fine_timer { fine_timer = !fine_timer; unsafe { if fine_timer { timeBeginPeriod(1); } else { timeEndPeriod(1); } } } // (also while the vinyl record turns: on the 15.6ms timer its frames came 31 or 47ms apart, a jerk)
+        if (moving || wake.is_some() || shown && (home.ticking() || anim::on() && home.words_move()) || nwall::live()) != fine_timer { fine_timer = !fine_timer; unsafe { if fine_timer { timeBeginPeriod(1); } else { timeEndPeriod(1); } } } // (also while the vinyl record turns: on the 15.6ms timer its frames came 31 or 47ms apart, a jerk)
         *control_flow = ControlFlow::WaitUntil(preview_hide_at.map_or(soon, |t| t.min(soon)));
         match event {
-            // Right-click on duskscape.'s background: ask Windows for its own desktop menu (View, Sort by, New, Display
-            // settings, Personalise ...) at the mouse, exactly as if the real desktop had been right-clicked.
+            Event::UserEvent(Msg::ShellMenu(n, ok)) => if nshell::wanted(n) {
+                if ok && npop::HOME_UP.load(Relaxed) { home.shell_menu(""); } else { if let Some(p) = pop.as_mut() { p.hide(); } home.menu_closed(); if !ok { let _ = proxy.send_event(Msg::DeskMenu); } }
+            },
+            // Only when that list could not be read: ask Windows to show its own desktop menu at the mouse, exactly as if the
+            // real desktop had been right-clicked.
             Event::UserEvent(Msg::DeskMenu) => unsafe {
                 let view_class = wide("SHELLDLL_DefView");
                 let mut view = FindWindowExW(FindWindowW(wide("Progman").as_ptr(), std::ptr::null()), 0, view_class.as_ptr(), std::ptr::null());
@@ -607,6 +633,7 @@ fn main() {
             },
             // Hovering an icon on the bar: show a live picture of each of that app's windows just above it.
             Event::UserEvent(Msg::Preview(bar_title, x, hwnds)) => unsafe {
+                if pop.as_ref().is_some_and(|p| p.bar_menu()) { return; } // a taskbar menu is open (End task...): no window pictures popping up round it
                 if preview.is_none() && bar_on { preview = Some(nprev::Preview::new(target, proxy.clone(), true)); }
                 let bar_hwnd = FindWindowW(std::ptr::null(), wide(&bar_title).as_ptr());
                 if IsWindowVisible(bar_hwnd) == 0 { return; } // bar hidden (a fullscreen game): no preview over it
@@ -618,13 +645,14 @@ fn main() {
                     let scale = bar.window.scale_factor();
                     let px = |v: f64| (v * scale).round() as i32; // page pixels -> screen pixels
                     let mut list = list;
-                    list.truncate((((screen.full.r - screen.full.l) as f64 / scale - CARD_GAP) / (CARD_W + CARD_GAP)).floor().max(1.0) as usize); // only as many cards as fit the monitor's width
+                    list.truncate((((screen.full.r - screen.full.l) as f64 / scale - if edge() > 1 { thick() as f64 } else { 0.0 } - CARD_GAP) / (CARD_W + CARD_GAP)).floor().max(1.0) as usize); // only as many cards as fit the monitor's width
                     let width = px(CARD_GAP + list.len() as f64 * (CARD_W + CARD_GAP));
                     // Spotify's windows: its music buttons in a row under them
                     let music = list.iter().any(|h| { let mut pid = 0; GetWindowThreadProcessId(*h, &mut pid); exe_of(pid).is_some_and(|e| e.to_lowercase().ends_with("\\spotify.exe")) });
                     let height = px(CARD_H + 2.0 * CARD_GAP + if music { nprev::MUSIC_ROW as f64 } else { 0.0 });
-                    let strip_top = screen.bar().t - height;
-                    let left = (screen.bar().l + px(x as f64) - width / 2).min(screen.full.r - width).max(screen.full.l);
+                    let (at, f, x) = (screen.bar(), screen.full, x as f64 * bar_zoom() as f64);
+                    let (left, strip_top) = match edge() { 1 => (at.l + px(x) - width / 2, at.b), 2 => (at.r, at.t + px(x) - height / 2), 3 => (at.l - width, at.t + px(x) - height / 2), _ => (at.l + px(x) - width / 2, at.t - height) }; // (x: along the bar)
+                    let (left, strip_top) = (left.min(f.r - width).max(f.l), strip_top.min(f.b - height).max(f.t));
                     // the cards and their live pictures (nprev.rs), then the strip in its place, drawn at once so the
                     // old cards are never seen at the new size
                     let wins = list.iter().map(|h| { let mut pid = 0; GetWindowThreadProcessId(*h, &mut pid); (*h, text_of(*h, false), exe_of(pid).unwrap_or_default()) }).collect();
@@ -711,6 +739,7 @@ fn main() {
                 // come in front the usual way (Windows keeps the game in front), so they are lifted over it: always-on-top
                 // until the search closes (over_game, undone in the tick).
                 let fg = unsafe { GetForegroundWindow() };
+                let fg = { let mut pid = 0; unsafe { GetWindowThreadProcessId(fg, &mut pid) }; if start_from != 0 && exe_of(pid).is_some_and(|e| is_start(&e)) { start_from } else { fg } }; // (Windows' own search came up over the game: the game is what counts)
                 let in_game = fg != 0 && { let mut pid = 0; unsafe { GetWindowThreadProcessId(fg, &mut pid) }; pid != unsafe { GetCurrentProcessId() } }
                     && { let mut r = Rect::default(); unsafe { GetWindowRect(fg, &mut r) }; let c = text_of(fg, true); c != "Progman" && c != "WorkerW" && !framed_max(fg) && screens.iter().any(|s| s.full.filled_by(&r)) };
                 let lift = |h: isize, over: &mut Vec<isize>| { unsafe { SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, 0x0013) }; if !over.contains(&h) { over.push(h); } };
@@ -767,11 +796,10 @@ fn main() {
                 }
             }
             Event::UserEvent(Msg::Taskbar(on)) => {
-                if on && bars.is_empty() {
-                    bars = make_bars(target, &screens, &proxy, online);
-                }
                 if on != bar_on {
-                    bar_on = on; BAR_ON.store(on, Relaxed);
+                    bar_on = on; if let Some((side, size, hides)) = home.bar_side() { SIDE.store(side, Relaxed); BAR_SIZE.store(size, Relaxed); BAR_HIDES.store(hides, Relaxed); } BAR_ON.store(on, Relaxed);
+                    if SIDE.load(Relaxed) != 0 || BAR_SIZE.load(Relaxed) != 0 { screens = monitors(); resided = true; } // (what sits on the monitors moves with it, next turn)
+                    if on && bars.is_empty() { bars = make_bars(target, &screens, &proxy, online); }
                     refresh = on; // (new bars get their windows now, not at the list's next unasked turn)
                     peek_until = None;
                     held_any = false; bar_under_full.clear();
@@ -816,7 +844,7 @@ fn main() {
             },
             // A snap layout: only for a window the bar is showing, into the screen above that bar (nsnap.rs)
             Event::UserEvent(Msg::Snap(hwnd, layout, m)) if known.contains(&hwnd) => if let Some(s) = screens.get(m) {
-                nsnap::snap(hwnd, Rect { b: s.bar().t, ..s.work }, layout);
+                nsnap::snap(hwnd, if edge() == 0 { Rect { b: s.bar().t, ..s.work } } else { s.work }, layout);
                 preview_hide_at = Some(Instant::now());
                 refresh = true;
             },
@@ -834,6 +862,7 @@ fn main() {
             Event::UserEvent(Msg::MinimizeAll) => for w in open_windows().iter().filter(|w| !w.minimised) { unsafe { ShowWindowAsync(w.hwnd, 7) }; },
             Event::UserEvent(Msg::Pop(owner, labels)) => {
                 if pop.is_none() { pop = Some(npop::Popup::new(target, proxy.clone())); }
+                if matches!(owner, npop::Owner::Bar(_)) { preview_hide_at = None; if let Some(p) = preview.as_mut() { p.close(); } } // (the window pictures go at once: they stood where the menu opens)
                 if let Some(p) = pop.as_mut() { p.show_menu(owner, labels); }
             }
             Event::UserEvent(Msg::QueueCovers(k, songs)) => {
@@ -855,7 +884,7 @@ fn main() {
             }
             Event::UserEvent(Msg::GameMode(on, list)) => { game_mode = on; game_close = list; }
             Event::UserEvent(Msg::WinEvent(list)) => { if list { refresh = true; } } // (the tick itself runs after every message: MainEventsCleared)
-            Event::UserEvent(Msg::PopClose) => { if let Some(p) = pop.as_mut().filter(|p| p.shown) { p.hide(); home.menu_closed(); } }
+            Event::UserEvent(Msg::PopClose) => { if let Some(p) = pop.as_mut().filter(|p| p.shown) { p.hide(); p.shut = Some(Instant::now()); home.menu_closed(); } }
             Event::UserEvent(Msg::PopPick(owner, n)) => match owner {
                 npop::Owner::Home => home.menu_pick(n),
                 npop::Owner::Out => {} // (the popup's own sound-output menu: it acts on the pick itself)
@@ -894,7 +923,7 @@ fn main() {
             Event::UserEvent(Msg::Peek) if bar_on && !duskscape_hidden => { // (not while "Hide duskscape." holds its long peek: 8s would cut it short)
                 peek_until = Some(Instant::now() + Duration::from_secs(8));
                 for b in &bars { unsafe { ShowWindow(b.hwnd, SW_HIDE) }; }
-                show_windows_taskbar(true);
+                windows_taskbar(true);
             }
             // After every message and every wake: keep the bars up to date.
             Event::MainEventsCleared => {
@@ -939,8 +968,13 @@ fn main() {
                 }
                 // A game or scale change moves the monitors' rectangles: read them again about every 2s and re-place what sat on the old ones
                 let fg_now = unsafe { GetForegroundWindow() };
-                if timed && (ticks % 5 == 0 || fg_now != mon_front) { // (also when the front window changed: a game changes the resolution as it starts)
-                    mon_front = fg_now;
+                if let Some((side, size, hides)) = home.bar_side() {
+                    let hid = BAR_HIDES.swap(hides, Relaxed) != hides;
+                    if (SIDE.swap(side, Relaxed) != side) | (BAR_SIZE.swap(size, Relaxed) != size) { resided |= bar_on; }
+                    if bar_on && !duskscape_hidden && peek_until.is_none() && (resided || hid) { settle_area(false); }
+                }
+                if resided || timed && (ticks % 5 == 0 || fg_now != mon_front) { // (also when the front window changed: a game changes the resolution as it starts)
+                    mon_front = fg_now; anim::read_hz();
                     let now = monitors();
                     let rebuild = now.len() != screens.len() || monitor_for(&now, &wanted_name, wanted) != main_at;
                     if !rebuild || now.is_empty() { mon_pending = 0; }
@@ -971,10 +1005,11 @@ fn main() {
                             bar_log(&format!("monitors changed: {} now, rebuilt", screens.len()));
                         }
                     }
-                    else if now != screens {
-                        screens = now;
+                    else if now != screens || resided {
+                        screens = now; resided = false; slide = 0.0; bar_away = false; bar_left_at = None;
+                        if let Some(p) = preview.as_mut() { p.close(); }
                         bar_log("monitors changed: sizes read again, windows re-placed");
-                        for b in bars.iter_mut() { let s = &screens[b.monitor]; let r = s.bar(); unsafe { SetWindowPos(b.hwnd, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x0004 | 0x0010) }; b.set_rect(r, s.work.b - s.work.t); }
+                        for b in bars.iter_mut() { let s = &screens[b.monitor]; let r = s.bar(); unsafe { SetWindowPos(b.hwnd, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x0004 | 0x0010) }; b.set_rect(r, s.full); }
                         for b in backdrops.iter_mut() { let w = screens[b.monitor].main(false); unsafe { SetWindowPos(b.hwnd, 0, w.l, w.t, w.r - w.l, w.b - w.t, 0x0004 | 0x0010) }; /* (keeps its place in the stack: the search may be open on it) */ b.set_monitor(b.monitor, w); }
                         if let Some(scr) = screens.get(main_at) { let f = scr.main(main_full); unsafe { SetWindowPos(main_hwnd, 0, f.l, f.t, f.r - f.l, f.b - f.t, 0x0004 | 0x0010) }; home.window.request_redraw(); }
                     }
@@ -994,6 +1029,26 @@ fn main() {
                             }
                         } else { reveal_found = real_windows().into_iter().find(|h| !before.contains(h)).map(|h| (h, unsafe { GetForegroundWindow() })); }
                     }
+                }
+                // Windows' own search takes the front back as it finishes opening, over duskscape.'s: for a second and a half duskscape. takes it again, and from the 4th
+                // try Windows' is closed first with Escape (last: that gives the front back to the administrator's window, which duskscape. may not be allowed to replace).
+                // It stops the moment you close the search or go to any other window.
+                if start_chase.as_ref().is_some_and(|c| Instant::now() >= c.1) {
+                    let (since, _, mut tries, mut trail) = start_chase.take().unwrap();
+                    let raised = RAISED.load(Relaxed); let mine = if raised != 0 { raised } else { main_hwnd };
+                    let fg = unsafe { GetForegroundWindow() }; let mut pid = 0; unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+                    let theirs = exe_of(pid).is_some_and(|e| is_start(&e));
+                    trail += if fg == mine { "d" } else if theirs { "W" } else if fg == start_from { "a" } else { "o" };
+                    let open = home.search.open || backdrops.iter().any(|b| b.search.open);
+                    let over = since.elapsed() > Duration::from_millis(1500) || !open || !(fg == 0 || fg == mine || theirs || fg == start_from);
+                    if !over && fg != mine && fg != 0 {
+                        tries += 1;
+                        if theirs && tries % 4 == 0 && unsafe { GetForegroundWindow() } == fg { trail += "x"; unsafe { keybd_event(0x1B, 0, 0, 0); keybd_event(0x1B, 0, 2, 0); } }
+                        else if raised == 0 { front!(); }
+                        else { unsafe { SetWindowPos(raised, HWND_TOP, 0, 0, 0, 0, 0x0003) }; bring_to_front(raised); if let Some(b) = backdrops.iter().find(|b| b.hwnd == raised) { b.window.set_focus(); } }
+                    }
+                    if over { bar_log(&format!("the takeover ended: {trail} (in front at each look: d duskscape., W Windows' search, a the window before it, o another; x Escape sent), search open {open}")); }
+                    else { start_chase = Some((since, Instant::now() + Duration::from_millis(40), tries, trail)); }
                 }
                 // Is a game or video filling a whole monitor right now?
                 let front = unsafe { GetForegroundWindow() };
@@ -1020,12 +1075,12 @@ fn main() {
                     if was_behind && !home.behind { home.window.request_redraw(); home.came_back(); } // (uncovered: the song's time was not kept up meanwhile)
                     { let _p = Prof("tick: home", Instant::now()); home.tick(); }
                 }
-                if SCREEN_OFF.load(Relaxed) != screen_off { screen_off = !screen_off; if !screen_off { for b in &backdrops { b.window.request_redraw(); } } } // (on again: the backdrops too are drawn as things are now)
+                if SCREEN_OFF.load(Relaxed) != screen_off { screen_off = !screen_off; if !screen_off { for b in &backdrops { b.window.request_redraw(); } for b in &bars { b.window.request_redraw(); } } } // (on again: the backdrops and taskbars too are drawn as things are now)
                 // Raised for the search, duskscape. stays in front after a click on it (it only pins itself back for Esc, the
                 // Windows key or opening something). It drops back behind once you go to another program's window.
                 if PINNED.load(Relaxed) { main_was_front = false; }
                 else if front == main_hwnd { main_was_front = true; }
-                else if main_was_front && front != 0 {
+                else if main_was_front && front != 0 && start_chase.is_none() {
                     let mut pid = 0;
                     unsafe { GetWindowThreadProcessId(front, &mut pid) };
                     if pid != unsafe { GetCurrentProcessId() } { // not our own bar or menu
@@ -1038,7 +1093,7 @@ fn main() {
                 // (or open behind them, redrawn for its cursor). Over a game: below.
                 if !backdrops.iter().any(|b| b.search.open) { back_was_front = false; }
                 else if backdrops.iter().any(|b| b.search.open && b.hwnd == front) { back_was_front = true; }
-                else if back_was_front && front != 0 && over_game.is_empty() {
+                else if back_was_front && front != 0 && over_game.is_empty() && start_chase.is_none() {
                     let mut pid = 0;
                     unsafe { GetWindowThreadProcessId(front, &mut pid) };
                     if pid != unsafe { GetCurrentProcessId() } { back_was_front = false; for b in backdrops.iter_mut().filter(|b| b.search.open) { b.toggle_search(true); } }
@@ -1072,7 +1127,16 @@ fn main() {
                 spotify::FULLSCREEN.store(fullscreen, Relaxed); // (spotify.rs: its window is not woken under a game)
                 if slow { watch_clip(if fullscreen { front } else { 0 }, front_rect); } // (events.rs: the mouse escaping a game, logged)
                 let front_exe_once: std::cell::OnceCell<Option<String>> = std::cell::OnceCell::new(); // the front window's program, asked for once per tick and only when needed
-                let front_exe = || front_exe_once.get_or_init(|| { let mut pid = 0; unsafe { GetWindowThreadProcessId(front, &mut pid) }; exe_of(pid) }).clone();
+                let front_pid = || { let mut pid = 0; unsafe { GetWindowThreadProcessId(front, &mut pid) }; if exe_of(pid).is_some_and(|e| e.to_lowercase().ends_with("\\applicationframehost.exe")) { store_inner_pid(front).filter(|p| *p != 0).unwrap_or(pid) } else { pid } }; // (a Store app: the app inside, not its frame, or a full-screen video passed for a game)
+                let front_exe = || front_exe_once.get_or_init(|| exe_of(front_pid())).clone();
+                // Windows gives no program the keys pressed while an administrator's window (Task Manager, some games) is in front: the Windows key then opens Windows' own
+                // Start or search. With duskscape.'s taskbar on nothing else opens those unasked, so duskscape.'s search comes instead. Never with Valorant running (key_off).
+                if front == 0 {} // (between two windows: Start handing over to search as you type is still the same Start)
+                else if !(class == "Windows.UI.Core.CoreWindow" && front_exe().is_some_and(|e| is_start(&e))) { start_from = front; start_seen = false; start_took = None; }
+                else if !std::mem::replace(&mut start_seen, true) && WINKEY.load(Relaxed) && bar_on && !duskscape_hidden && peek_until.is_none() && !prof_open.key_off && unsafe { GetTickCount64() }.saturating_sub(START_ASKED.load(Relaxed)) > 1500 {
+                    start_took = Some(Instant::now()); bar_log("Windows' own search opened by the Windows key: duskscape.'s instead"); let _ = proxy.send_event(Msg::Search);
+                    start_chase = Some((Instant::now(), Instant::now() + Duration::from_millis(50), 0, String::new()));
+                }
                 wooting::in_game(fullscreen && front_exe().is_some_and(|e| !is_player(&e)));
                 // A game whose profile (Settings > Game profiles, profiles.rs) has the Windows key "off" - Valorant as shipped: its
                 // anti-cheat and its own fullscreen - gets the careful handling: no Windows-key listener, and the bar
@@ -1088,10 +1152,10 @@ fn main() {
                 if game_on { let closed = &mut game_closed; game_pending.retain(|(h, e)| { if unsafe { IsWindowVisible(*h) } != 0 { return true; } if !closed.contains(e) { closed.push(e.clone()); } false }); }
                 if gaming {
                     game_off_at = None;
-                    if game_on && !pid_alive(game_pid) { let mut pid = 0; unsafe { GetWindowThreadProcessId(front, &mut pid) }; game_pid = pid; } // game A ended while game B runs: follow B
+                    if game_on && !pid_alive(game_pid) { game_pid = front_pid(); } // game A ended while game B runs: follow B
                     if !game_on && game_at.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
                         game_on = true;
-                        let mut pid = 0; unsafe { GetWindowThreadProcessId(front, &mut pid) }; game_pid = pid;
+                        game_pid = front_pid();
                         let game_close = profiles::closes(front_prof.as_ref(), &game_close); // (this game's own list too, or only that)
                         for w in open_windows() {
                             let name = w.exe.rsplit('\\').next().unwrap_or("").to_lowercase().trim_end_matches(".exe").to_string();
@@ -1128,7 +1192,7 @@ fn main() {
                 // spike (a page full of pictures) is trimmed; 120 let a 108 MB spike stay.
                 // (every 15s over 30 MB was too eager: while the song's time redraws each second, what was handed back was taken back at
                 // once, thousands of page faults a minute; now only a real rise, once a minute)
-                if mem_check.elapsed() > Duration::from_secs(60) { mem_check = Instant::now(); trim_over(60); }
+                if mem_check.elapsed() > Duration::from_secs(60) && anim::wake().is_none() { mem_check = Instant::now(); if spike(trim_over(usize::MAX), &mut mem_usual, &mut mem_trimmed) { trim_memory(); } } // (never in the middle of a page change)
                 // The Windows-key listener only exists while the extra is on AND no game whose profile says "off" is running.
                 // For such a game it is removed entirely, so there is nothing for an anti-cheat to see and the key behaves normally.
                 // (checked every 450ms, and at once when the profiles change: the listener is off from the moment a game with the
@@ -1142,7 +1206,7 @@ fn main() {
                 HOOK_WANTED.store(want_hook, Relaxed); // key_thread installs or removes it
 
                 // The taskbar that slides away (auto_hide). It only goes while duskscape. itself is what you see, comes back up
-                // when the mouse touches the bottom edge, and goes again half a second after the mouse leaves it.
+                // when the mouse touches the screen's edge there, and goes again half a second after the mouse leaves it.
                 let always = bars.first().is_some_and(|b| b.has("barhide")); // Extras > Hide the taskbar: everywhere, not only over duskscape.
                 let auto = (auto_hide || always) && bar_on && !peek_until.is_some_and(|t| Instant::now() < t);
                 if let Some(scr) = screens.get(main_at).copied() {
@@ -1156,8 +1220,8 @@ fn main() {
                         // (or duskscape.'s Home is what shows on its monitor while you play on the other: the game in front, the bar still slides away here)
                         let home_seen = unsafe { GetAncestor(WindowFromPoint(Point { x: (scr.full.l + scr.full.r) / 2, y: (scr.full.t + scr.full.b) / 2 }), 2) } == main_hwnd;
                         if !((desktop && class != "Progman" && class != "WorkerW") || home_seen || always) { bar_away = false; bar_left_at = None; }
-                        else if bar_away { if here && at.y >= scr.full.b - 2 { bar_away = false; bar_left_at = None; } }
-                        else if strip_up || (here && at.y >= r.t - 8) { bar_left_at = None; }
+                        else if bar_away { if here && match edge() { 1 => at.y <= scr.full.t + 1, 2 => at.x <= scr.full.l + 1, 3 => at.x >= scr.full.r - 2, _ => at.y >= scr.full.b - 2 } { bar_away = false; bar_left_at = None; } }
+                        else if strip_up || (here && at.x >= r.l - 8 && at.x < r.r + 8 && at.y >= r.t - 8 && at.y < r.b + 8) { bar_left_at = None; }
                         else if bar_left_at.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(500) { bar_away = true; bar_left_at = None; }
                     } else { bar_away = false; bar_left_at = None; }
                     let dt = slide_at.elapsed().as_secs_f32();
@@ -1165,8 +1229,12 @@ fn main() {
                     let target = if bar_away { 1.0 } else { 0.0 };
                     if slide != target {
                         slide = if target > slide { (slide + dt / 0.22).min(1.0) } else { (slide - dt / 0.15).max(0.0) }; // away in .22s, up in .15s
-                        let y = r.t + (nbar::ease(slide) * (r.b - r.t) as f32).round() as i32;
-                        for b in bars.iter().filter(|b| b.monitor == main_at) { unsafe { SetWindowPos(b.hwnd, 0, r.l, y, 0, 0, 0x0001 | 0x0004 | 0x0010) }; } // move only
+                        let (dx, dy) = match edge() { 1 => (0, r.t - r.b), 2 => (r.l - r.r, 0), 3 => (r.r - r.l, 0), _ => (0, r.b - r.t) }; // where it is once fully away
+                        // (another monitor there: it stays in place and only hides, below, or it slid across that one)
+                        let beside = screens.iter().any(|s| s.full != scr.full && r.l + dx < s.full.r && r.r + dx > s.full.l && r.t + dy < s.full.b && r.b + dy > s.full.t);
+                        let off = |px: i32| if beside { 0 } else { (nbar::ease(slide) * px as f32).round() as i32 };
+                        let (x, y) = (r.l + off(dx), r.t + off(dy));
+                        for b in bars.iter().filter(|b| b.monitor == main_at) { unsafe { SetWindowPos(b.hwnd, 0, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010) }; } // move only
                     }
                     // With duskscape.'s taskbar on, the main window always covers the whole monitor, under the taskbar too: it is
                     // never resized when a page wants the taskbar out of the way. Instead the main screen is told how much
@@ -1176,8 +1244,9 @@ fn main() {
                         let f = scr.main(bar_on);
                         unsafe { SetWindowPos(main_hwnd, 0, f.l, f.t, f.r - f.l, f.b - f.t, 0x0004 | 0x0010) }; // keep its place in the stack
                     }
-                    let pad = if bar_on && !auto { (scr.full.b - r.t) as f32 / home.window.scale_factor() as f32 } else { 0.0 };
-                    if pad != bar_pad { bar_pad = pad; home.bottom_pad = pad; home.window.request_redraw(); }
+                    let k = home.window.scale_factor() as f32;
+                    let pad = if bar_on && !auto { (if edge() == 0 { (scr.full.b - r.t) as f32 / k } else { 0.0 }, pads(k)) } else { (0.0, [0.0; 3]) };
+                    if pad != bar_pad { bar_pad = pad; (home.bottom_pad, home.pads) = pad; home.window.request_redraw(); }
                 }
 
                 if !bar_on { return; }
@@ -1192,11 +1261,11 @@ fn main() {
                 }
                 // Windows' own Start or search in front while a bar is down under a game (an administrator game gets no Windows key from
                 // duskscape.'s hook): Windows' taskbar is shown through the same peek, until that window is no longer in front. By exe name.
-                let shell_ui = front != 0 && !duskscape_hidden && (peek_until.is_some() || bars.iter().any(|b| unsafe { IsWindowVisible(b.hwnd) } == 0)) && { front_exe().is_some_and(|e| { let e = e.to_lowercase(); e.ends_with("\\searchhost.exe") || e.ends_with("\\startmenuexperiencehost.exe") }) };
+                let shell_ui = front != 0 && !duskscape_hidden && !start_took.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) && (peek_until.is_some() || bars.iter().any(|b| unsafe { IsWindowVisible(b.hwnd) } == 0)) && { front_exe().is_some_and(|e| is_start(&e)) };
                 if shell_ui {
                     peek_until = Some(Instant::now());
                     for b in &bars { if unsafe { IsWindowVisible(b.hwnd) } != 0 { unsafe { ShowWindow(b.hwnd, SW_HIDE) }; } }
-                    if timed { show_windows_taskbar(true); }
+                    if timed { windows_taskbar(true); }
                     return;
                 }
                 if let Some(until) = peek_until {
@@ -1279,10 +1348,10 @@ fn main() {
                     // a maximised window in front on this monitor: the bar can go solid (Settings > Background > Taskbar)
                     let maxed = !desktop && front != 0 && unsafe { IsZoomed(front) != 0 } && { let (cx, cy) = ((front_rect.l + front_rect.r) / 2, (front_rect.t + front_rect.b) / 2); cx >= w.l && cx < w.r && cy >= w.t && cy < w.b };
                     if maxed != b.maxed { b.maxed = maxed; b.window.request_redraw(); }
-                    let touching = b.has("barmatch") && !desktop && !fullscreen && front != 0 && front_rect.b >= w.b - 2 && front_rect.l <= w.l + 8 && front_rect.r >= w.r - 8;
+                    let touching = b.has("barmatch") && !desktop && !fullscreen && front != 0 && against(&front_rect, &w);
                     if touching && !look { continue; }
                     let tint = touching.then(|| {
-                        let dots = unsafe { dots_at(w.l, w.r, w.b - 2) };
+                        let dots = unsafe { dots_at(&w) };
                         dots.iter().copied().max_by_key(|c| dots.iter().filter(|d| *d == c).count())
                     }).flatten().map(|c| windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { r: (c & 0xff) as f32 / 255.0, g: ((c >> 8) & 0xff) as f32 / 255.0, b: ((c >> 16) & 0xff) as f32 / 255.0, a: 1.0 })
                         .filter(|c| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b < 0.55);

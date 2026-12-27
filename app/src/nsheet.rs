@@ -25,14 +25,15 @@ pub struct Sheet {
     scroll: f32, scroll_max: f32, fonts: Option<Fonts>, spots: Vec<(D2D_RECT_F, Hit)>, pub mouse: Option<(f32, f32)>, down: Option<Hit>,
     shadow: Option<((u32, u32), Option<(ID2D1Bitmap, f32)>)>,
     sure: Option<(String, Instant)>, failed: Option<(String, Instant)>, // End task: the program asked "Sure?", and one that could not be ended (by name: the list re-sorts every 5s)
+    turned: Option<Instant>, // when a click last opened the card or a folder in it
 }
 impl Sheet {
     pub fn new() -> Sheet {
-        Sheet { open: None, mem: J::Null, disk: J::Null, at: vec![], waiting: false, next_read: Instant::now(), asking: false, scroll: 0.0, scroll_max: 0.0, fonts: None, spots: vec![], mouse: None, down: None, shadow: None, sure: None, failed: None }
+        Sheet { open: None, mem: J::Null, disk: J::Null, at: vec![], waiting: false, next_read: Instant::now(), asking: false, scroll: 0.0, scroll_max: 0.0, fonts: None, spots: vec![], mouse: None, down: None, shadow: None, sure: None, failed: None, turned: None }
     }
     pub fn forget(&mut self) { self.shadow = None; }
     pub fn show(&mut self, k: Kind, fresh: bool) -> Vec<Action> {
-        self.open = Some(k); self.scroll = 0.0; self.down = None;
+        self.open = Some(k); self.scroll = 0.0; self.down = None; self.turned = Some(Instant::now());
         match k {
             Kind::Mem => { self.waiting = self.mem == J::Null; self.next_read = Instant::now() + Duration::from_secs(5); self.asking = true; vec![Action::Ask("h:mem".into(), "/memory".into(), false), Action::Redraw] }
             Kind::Disk => {
@@ -55,11 +56,11 @@ impl Sheet {
         }
         true
     }
-    // twice a second: the memory list read again every 5s while it is open (not while the last ask is unanswered)
-    pub fn tick(&mut self) -> Vec<Action> {
+    // twice a second: the memory list read again every 5s while it is open (not while the last ask is unanswered, nor `away`: covered or in a game, each read starts a PowerShell)
+    pub fn tick(&mut self, away: bool) -> Vec<Action> {
         let gone = |s: &mut Option<(String, Instant)>| { let g = s.as_ref().is_some_and(|s| s.1.elapsed().as_secs_f32() >= 3.0); if g { *s = None; } g };
         if gone(&mut self.sure) | gone(&mut self.failed) && self.open == Some(Kind::Mem) { return vec![Action::Redraw]; } // ("Sure?" and "Couldn't end" go back to End task)
-        if self.open == Some(Kind::Mem) && !self.asking && Instant::now() >= self.next_read { self.next_read = Instant::now() + Duration::from_secs(5); self.asking = true; return vec![Action::Ask("h:mem".into(), "/memory".into(), false)]; }
+        if self.open == Some(Kind::Mem) && !away && !self.asking && Instant::now() >= self.next_read { self.next_read = Instant::now() + Duration::from_secs(5); self.asking = true; return vec![Action::Ask("h:mem".into(), "/memory".into(), false)]; }
         if self.open.is_some() && self.scroll > self.scroll_max { return vec![Action::Redraw]; } // (the list shrank: draw again from the new end)
         vec![]
     }
@@ -239,7 +240,7 @@ impl Sheet {
     // a click: outside the card shuts it (as a click on the dimmed page did)
     pub fn release(&mut self) -> Vec<Action> {
         let at = self.hover(); let down = self.down.take();
-        if at != down { return vec![]; }
+        if at != down || self.turned.is_some_and(|t| t.elapsed().as_millis() < 500) { return vec![]; } // (the second half of a double-click must not act on what the first one brought up)
         match at {
             None | Some(Hit::Close) => { self.open = None; vec![Action::Redraw] }
             Some(Hit::Again) => self.show(Kind::Disk, true),
@@ -252,7 +253,7 @@ impl Sheet {
                     let kids = n.get("c").arr();
                     if kids.len() == 1 && kids[0].get("c") != &J::Null && kids[0].get("s").num() > 0.9 * n.get("s").num() { let only = kids[0].clone(); self.at.push(only.get("n").str().into()); n = only; } else { break; }
                 }
-                self.scroll = 0.0; vec![Action::Redraw]
+                self.scroll = 0.0; self.turned = Some(Instant::now()); vec![Action::Redraw]
             }
             Some(Hit::Open(i)) => {
                 let Some(kd) = self.node().get("c").arr().get(i).cloned() else { return vec![] };
@@ -281,5 +282,14 @@ mod tests {
         s.on_net("disk", br#"{"s":9,"c":[{"n":"Users","s":8,"c":[{"n":"me","s":7,"c":[{"n":"new","s":6}]}]}]}"#.to_vec());
         assert_eq!(s.at, ["Users", "me"]); assert_eq!(s.node().get("s").num(), 7.0);
         s.on_net("disk", br#"{"s":9,"c":[{"n":"Users","s":8,"c":[{"n":"me","s":7}]}]}"#.to_vec()); assert_eq!(s.at, ["Users", "me"]);   // still there: stays
+    }
+    #[test]
+    fn a_double_click_opens_only_one_thing() {
+        let mut s = Sheet::new(); let click = |s: &mut Sheet| { s.press(); s.release(); };
+        s.show(Kind::Disk, false); click(&mut s); assert!(s.open == Some(Kind::Disk));   // (outside the card, just opened: it stays)
+        s.on_net("disk", br#"{"s":9,"c":[{"n":"a","s":8,"c":[{"n":"b","s":4,"c":[{"n":"d","s":4}]},{"n":"c","s":4}]}]}"#.to_vec());
+        s.spots = vec![(rect(0.0, 0.0, 10.0, 10.0), Hit::Row(0))]; s.mouse = Some((5.0, 5.0)); s.turned = None;
+        click(&mut s); click(&mut s); assert_eq!(s.at, ["a"]);
+        s.turned = None; s.mouse = None; click(&mut s); assert!(s.open.is_none());
     }
 }

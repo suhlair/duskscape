@@ -64,6 +64,7 @@ unsafe extern "system" fn key_hook(code: i32, w: usize, l: isize) -> isize {
             let mut st = WinSt { held: WIN_HELD.load(Relaxed), sent: WIN_SENT.load(Relaxed), vk: WIN_VK.load(Relaxed), ctrl: WIN_CTRL.load(Relaxed), alt: WIN_ALT.load(Relaxed), time: WIN_TIME.load(Relaxed) };
             let (acts, swallow) = win_step(&mut st, key.vk, key.scan, key.flags & 0x01 != 0, down, GetTickCount64(), &|vk| GetAsyncKeyState(vk) < 0);
             WIN_HELD.store(st.held, Relaxed); WIN_SENT.store(st.sent, Relaxed); WIN_VK.store(st.vk, Relaxed); WIN_CTRL.store(st.ctrl, Relaxed); WIN_ALT.store(st.alt, Relaxed); WIN_TIME.store(st.time, Relaxed);
+            if down && key.vk == 0x1B && GetAsyncKeyState(0x11) < 0 || acts.iter().any(|a| matches!(a, WinAct::Peek | WinAct::Key(_, _, 0))) { START_ASKED.store(GetTickCount64(), Relaxed); }
             for a in acts {
                 match a {
                     WinAct::Key(v, s, f) => keybd_event(v, s, f, 0),

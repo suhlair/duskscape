@@ -50,7 +50,8 @@ pub fn cmd(line: &str) -> Option<String> {
         "apps" => return Some(apps_json()),
         "appvol" => { let (v, app) = arg.split_once(' ').unwrap_or(("0", "")); let level = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
                       sessions(|name, s, _| if name == app { unsafe { let _ = s.SetMasterVolume(level, std::ptr::null()); } }); return None }
-        "appmute" => { sessions(|name, s, _| if name == arg { unsafe { let m = s.GetMute().map(|b| b.as_bool()).unwrap_or(false); let _ = s.SetMute(!m, std::ptr::null()); } }); return None }
+        "appmute" => { let mut to = None; // (decided once, from the first session, the one the mixer shows: each flipped by itself, a program with one of two muted could never be silenced)
+                       sessions(|name, s, _| if name == arg { unsafe { let m: bool = *to.get_or_insert_with(|| !s.GetMute().map(|b| b.as_bool()).unwrap_or(false)); let _ = s.SetMute(m, std::ptr::null()); } }); return None }
         _ => {}
     }
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -83,10 +84,10 @@ pub fn watch(wake: std::sync::mpsc::Sender<()>) -> Option<Manager> {
 }
 
 // last_good: the last song read properly, and when. See song_json.
-// SPOT: Spotify is the player now (the volume bar is then Spotify's own loudness); VOLS_STALE: a volume change asks for a fresh read
+// SPOT: Spotify is the player now (the volume bar is then Spotify's own loudness); VOLS_STALE: a volume change, or another sound device (hub\routes.rs), asks for a fresh read
 use std::sync::atomic::{AtomicBool, Ordering};
 static SPOT: AtomicBool = AtomicBool::new(false);
-static VOLS_STALE: AtomicBool = AtomicBool::new(false);
+pub static VOLS_STALE: AtomicBool = AtomicBool::new(false);
 struct State { manager: Option<Manager>, last_key: String, art_v: u64, art_hash: u64, art_until: std::time::Instant, last_good: Option<(Vec<String>, std::time::Instant)>, vols: Option<(Vec<String>, std::time::Instant)> } // vols: the volume/mute parts, read at most every 3s (walking every audio session is dear); cleared when duskscape. changes the volume
 
 impl State {

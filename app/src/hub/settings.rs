@@ -12,7 +12,7 @@ use crate::json::J;
 // .exe name in lower case (bar: 'duskscape' | 'windows' | 'none'; winkey: 'default' | 'off' | 'on'; close; closeGlobal).
 // widgets, weatherCity, weatherUnit: Home's widgets. decor, fonts, fontAll: Edit look's added things and your own fonts.
 const DEFAULTS: &str = r##"{"accent":"#7aa2c8","bg":"#1a2028","hidden":[],"order":[],"pinned":[],"folders":[],"hiddenSections":[],"blankParts":[],
-  "clock24":false,"animations":"","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallInk":"","wallInkCols":"silver","wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":[],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
+  "clock24":false,"animations":"","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"wallAscii":"","wallAsciiSize":9,"wallAsciiMusic":true,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barSide":"","barSize":"","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallInk":"","wallInkCols":"silver","wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":[],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
   "barPins":[],"barHidden":[],"barOrder":[],"barOff":["clock","date"],"barAuto":["media"],"gameClose":[],
   "gameProfiles":{"valorant-win64-shipping.exe":{"name":"Valorant","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
     "valorant.exe":{"name":"Valorant (launcher)","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
@@ -108,10 +108,13 @@ pub fn send_settings() -> super::Resp { let mut h = st(); settle(&mut h.settings
 // picked from favStyles / favLayouts. Your own `style` and `layout` are never touched: the windows get them as styleOwn / layoutOwn.
 pub const STYLES: [&str; 3] = ["mix", "solid", "neon"];   // the ones on offer (an older style or layout, in a settings file, theme or backup, becomes Mix / Cover: `load`, `clean_theme`, `apply`)
 pub const FPS: (u32, u32) = (5, 360);   // the frame rates one can type
+pub fn speed_ok(v: &str) -> bool { v.len() <= 5 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') && v.parse::<f64>().is_ok_and(|n| (0.25..=4.0).contains(&n)) }   // the video's or GIF's speed, as words ("1" is its own)
+#[test]
+fn any_speed_in_range() { for v in ["0.25", "0.5", "1", "1.35", "4"] { assert!(speed_ok(v), "{v}"); } for v in ["", "0", "0.2", "4.05", "-1", "1e0", "NaN", "fast", "1.00000"] { assert!(!speed_ok(v), "{v}"); } }
 fn fps_ok(v: &str) -> bool { v == "max" || v.parse::<u32>().is_ok_and(|n| (FPS.0..=FPS.1).contains(&n) && n.to_string() == v) }
 #[test]
 fn any_frame_rate_in_range() { for v in ["15", "75", "144", "360", "max"] { assert!(fps_ok(v), "{v}"); } for v in ["", "0", "4", "361", "030", "+60", "-5", "6.5", "fast"] { assert!(!fps_ok(v), "{v}"); } }
-pub const LAYOUTS: [&str; 5] = ["minimal", "split", "stage", "headline", "blank"];
+pub const LAYOUTS: [&str; 8] = ["minimal", "split", "stage", "headline", "focus", "edge", "picture", "blank"];
 pub const BLANK_PARTS: [&str; 8] = ["clock", "apps", "music", "sound", "games", "widgets", "folders", "top"];
 const FAVS: [(&str, &str); 2] = [("style", "favStyles"), ("layout", "favLayouts")];
 pub fn shown(s: &J) -> J {
@@ -190,6 +193,7 @@ pub fn apply(h: &mut Hub, s: &J) {
     if s.get("kbBright").is_num() && n("kbBright") >= 10.0 && n("kbBright") <= 100.0 { set.put("kbBright", J::Num(js_round(n("kbBright")))); }   // ...and how bright, in percent
     if s.get("gameClose").is_arr() { set.put("gameClose", J::Arr(s.get("gameClose").arr().iter().filter(|n| n.is_str() && prog_name(n.str())).take(40).cloned().collect())); }
     if s.get("gameProfiles").is_obj() { set.put("gameProfiles", clean_profiles(s.get("gameProfiles"))); }
+    if let J::Bool(_) = s.get("wallAsciiMusic") { set.put("wallAsciiMusic", s.get("wallAsciiMusic").clone()); }
     if let J::Bool(_) = s.get("clock24") { set.put("clock24", s.get("clock24").clone()); }
     if let J::Bool(_) = s.get("updateCheck") { set.put("updateCheck", s.get("updateCheck").clone()); }   // "Tell me when there's a new version" (system.rs update_tick)
     if s.get("updateSkip").is_str() && (s.get("updateSkip").str().is_empty() || super::system::version_of(s.get("updateSkip").str()).is_some()) { set.put("updateSkip", s.get("updateSkip").clone()); }   // ...the version whose notice was closed
@@ -209,24 +213,27 @@ pub fn apply(h: &mut Hub, s: &J) {
     if s.get("wallpaper2").is_str() && s.get("wallpaper2").str().is_empty() { set.put("wallpaper2", J::s("")); }
     pick(set, "wallOther", &["", "none", "own"]);   // other monitors: the same background, the plain colour, or their own picture (wallpaper2)
     pick(set, "wallSize", &["full", "half", "quarter"]);   // the video decoded at the screen's size, half or a quarter of it (less memory and work, softer)
-    pick(set, "wallSpeed", &["0.5", "0.75", "1", "1.5", "2"]);   // the video or GIF played slower or faster
+    if speed_ok(s.get("wallSpeed").str()) { set.put("wallSpeed", s.get("wallSpeed").clone()); }   // the video or GIF played slower or faster
     pick(set, "wallBattery", &["", "pause"]);   // on battery: the background keeps moving, or stops (this PC's own, never in a theme)
     if s.get("wallLayers").is_arr() { let l: Vec<J> = s.get("wallLayers").arr().iter().filter(|f| f.is_str() && super::look::decor_file(f.str())).take(4).cloned().collect(); set.put("wallLayers", J::Arr(l)); } // parallax layers: pictures the hub saved (data\decor), 4 at most
     pick(set, "wallFit", &["fill", "fit", "stretch", "centre"]);   // how the picture or video meets the screen's shape: cropped to fill, whole with bars, stretched, or its own size
     if s.get("wallDim").is_num() && n("wallDim") >= 0.0 && n("wallDim") <= 80.0 { set.put("wallDim", J::Num(js_round(n("wallDim")))); } // ...and how much darker it is drawn, in percent
+    pick(set, "wallAscii", &["", "still", "flicker"]); if s.get("wallAsciiSize").is_num() && n("wallAsciiSize") >= 6.0 && n("wallAsciiSize") <= 24.0 { set.put("wallAsciiSize", J::Num(js_round(n("wallAsciiSize")))); } // the background drawn in letters, and how big they are
     pick(set, "wallMotion", &["", "drift", "mouse"]);
     pick(set, "wallBeat", &["", "glow", "zoom", "both"]);
+    pick(set, "barSide", &["", "top", "left", "right"]); // Settings > Taskbar > Side of the screen (monitors.rs edge)
+    pick(set, "barSize", &["", "s", "m", "l"]); // Settings > Taskbar > Size: as Windows' own, Small, Medium, Large (monitors.rs bar_size)
     pick(set, "barLook", &["", "clear", "blur", "frost", "solid"]); // Settings > Background > Taskbar (nbar.rs paint_back)
     pick(set, "barSearch", &["", "clear", "blur", "frost", "solid"]); // ...its look while the search is open ("": the same)
     if is_color(s.get("barTint")) || s.get("barTint").is_str() && s.get("barTint").str().is_empty() { set.put("barTint", s.get("barTint").clone()); } // ...its own colour ("": the usual near-black)
     if s.get("barSee").is_num() && n("barSee") >= 0.0 && n("barSee") <= 100.0 { set.put("barSee", J::Num(js_round(n("barSee")))); } // ...how see-through, in percent
     // the moving ink (nink.rs) and its colours. It and silk or chrome rings are both the whole background: the one chosen last stays
-    pick(set, "wallInk", &["", "water", "bubble"]); pick(set, "wallInkCols", &["silver", "cover", "change"]);
+    pick(set, "wallInk", &["", "water", "bubble", "edge"]); pick(set, "wallInkCols", &["silver", "cover", "change"]);
     pick(set, "wallRings", &["", "silk", "chrome", "bars"]);   // the music rings (nrings.rs), what they are made of, bands or lines, and whether they stop when nothing plays
     if matches!(s.get("wallRings").str(), "silk" | "chrome") && s.get("wallInk").str().is_empty() { set.put("wallInk", J::s("")); }
     pick(set, "wallRingShape", &["bands", "lines"]);
     pick(set, "wallRingIdle", &["settle", "drift"]);
-    pick(set, "wallDust", &["", "dust", "snow", "bokeh", "stars"]);
+    pick(set, "wallDust", &["", "dust", "snow", "bokeh", "stars", "rain"]);
     if fps_ok(s.get("wallFps").str()) { set.put("wallFps", s.get("wallFps").clone()); }   // the video at most this many frames a second (max: every screen refresh)
     pick(set, "slideMins", &["1", "5", "15", "30", "60"]);   // the slideshow: minutes per picture
     // the two paths: picked in Windows' own picker; kept only if that file or folder is there (a video by its ending; duskscape.exe only ever reads them)

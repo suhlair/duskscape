@@ -320,6 +320,7 @@ pub fn storage_path(names: &J) -> Option<(String, bool)> {
 
 // ---- the internet: only ever these three places, each asked through Windows' own curl.exe (hidden, with a time limit) ----
 //   Deezer's public search, for the Spotify queue's covers (extra 'qcovers', off by default: see queue_cover)
+//   LRCLIB, for the playing song's lyrics (extra 'lyrics', off by default: see lyrics.rs)
 //   Open-Meteo, for Home's weather widget (only the place's name and its map position are sent)
 //   GitHub, for the newest version's number (setting 'updateCheck', off by default; nothing is sent but the question itself)
 fn fetch(url: &str, secs: u64) -> Option<Vec<u8>> {
@@ -328,7 +329,7 @@ fn fetch(url: &str, secs: u64) -> Option<Vec<u8>> {
         .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
-fn fetch_json(url: &str, secs: u64) -> Option<J> { J::strict(&String::from_utf8_lossy(&fetch(url, secs)?)) }
+pub fn fetch_json(url: &str, secs: u64) -> Option<J> { J::strict(&String::from_utf8_lossy(&fetch(url, secs)?)) }
 // ---- "Tell me when there's a new version" ----
 // Only tells: nothing is ever downloaded or installed. Of GitHub's answer only the version's number is used, and the page a
 // click opens is the one written here, never one from the answer.
@@ -358,7 +359,7 @@ pub fn update_tick() {
     if was != Some(v) { super::tell("look"); }
 }
 // "Song (feat. X) - Remix" -> "Song": title.replace(/\s*[([].*?[)\]]/g, '').replace(/\s+-\s+.*$/, '').trim() || title
-fn plain_title(title: &str) -> String {
+pub fn plain_title(title: &str) -> String {
     let (c, mut out, mut i): (Vec<char>, String, usize) = (title.chars().collect(), String::new(), 0);
     while i < c.len() {
         if let Some(n) = Some(&c[i]).filter(|x| **x == '(' || **x == '[').and_then(|_| c[i + 1..].iter().position(|x| *x == ')' || *x == ']')) { out.truncate(out.trim_end().len()); i += n + 2; continue; }
@@ -436,11 +437,14 @@ pub struct Pin { pub name: J, pub lnk: String, pub exe: J, pub own: bool }
 pub struct Pins { pub win: Vec<Pin>, pub task: Vec<Pin>, read_at: Option<(Option<std::time::SystemTime>, u32)> }
 // Ordinary programs have a shortcut in that folder; a Store app (Outlook, Microsoft Store) is only in Windows' own list of pins
 // (Taskband > Favorites: bytes with each pin's name in them, in the order they stand), so its id is picked out of there.
+// Discord's shortcut (and its like) starts Update.exe, told which program to run: that program is the pin's, or its window gets an icon of its own (\x22: a double quote).
 const READ_PINS: &str = r#"[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='SilentlyContinue'; $sh = New-Object -ComObject WScript.Shell;
 $f = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband').Favorites; $t = '', '';
 if ($f) { $t = [Text.Encoding]::Unicode.GetString($f), [Text.Encoding]::Unicode.GetString($f, 1, $f.Length - 1) };
 function Get-Place($n) { $best = 1e9; foreach ($o in 0, 1) { $i = $t[$o].IndexOf($n, [StringComparison]::OrdinalIgnoreCase); if ($i -ge 0) { $best = [Math]::Min($best, $i * 2 + $o) } }; $best };
-$n = 0; $all = @(Get-ChildItem ($env:APPDATA + '\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar') -Filter *.lnk | Sort-Object CreationTime | ForEach-Object { $n++; @{ name = $_.BaseName; lnk = $_.FullName; exe = $sh.CreateShortcut($_.FullName).TargetPath; at = (Get-Place $_.Name); n = $n } });
+$n = 0; $all = @(Get-ChildItem ($env:APPDATA + '\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar') -Filter *.lnk | Sort-Object CreationTime | ForEach-Object { $n++; $l = $sh.CreateShortcut($_.FullName); $x = $l.TargetPath;
+if ($x -like '*\Update.exe' -and $l.Arguments -match '--processStart[= ]+(?:\x22([^\x22\\]+\.exe)|([^\x22 \\]+\.exe))') { $x = $x.Substring(0, $x.Length - 10) + $Matches[1] + $Matches[2] };
+@{ name = $_.BaseName; lnk = $_.FullName; exe = $x; at = (Get-Place $_.Name); n = $n } });
 $ids = @(foreach ($o in 0, 1) { [regex]::Matches($t[$o], '[A-Za-z0-9.\-]{3,}_[a-z0-9]{13}![A-Za-z0-9._\-]+') | ForEach-Object { $_.Value } }) | Sort-Object -Unique;
 if ($ids) { $apps = Get-StartApps; $packs = Get-AppxPackage; foreach ($id in $ids) { $fam, $app = $id -split '!'; $k = $packs | Where-Object { $_.PackageFamilyName -eq $fam } | Select-Object -First 1; $s = $apps | Where-Object { $_.AppID -eq $id } | Select-Object -First 1; if (-not $k -or -not $s) { continue };
 $x = @((Get-AppxPackageManifest $k).Package.Applications.Application | Where-Object { $_.Id -eq $app })[0].Executable; $exe = ''; if ($x) { $exe = Join-Path $k.InstallLocation $x }; $n++; $all += @{ name = $s.Name; lnk = 'shell:AppsFolder\' + $s.AppID; exe = $exe; at = (Get-Place $id); n = $n } } };
@@ -459,14 +463,14 @@ pub fn load_task_pins() {
             h.pins.read_at = Some(at);
         }
     }
-    // a Store app you pinned has updated: its pin follows it to today's folder (asked only while such a pin's file is missing)
-    let gone: Vec<String> = st().settings.get("barPins").arr().iter().map(|p| p.get("exe").str().to_string()).filter(|e| e.to_ascii_lowercase().contains("\\windowsapps\\") && !exists(e)).collect();
+    // a Store app you pinned (or one with a folder per version, as Discord) has updated: its pin follows it to today's folder (asked only while such a pin's file is missing)
+    let gone: Vec<String> = st().settings.get("barPins").arr().iter().map(|p| p.get("exe").str().to_string()).filter(|e| { let l = e.to_ascii_lowercase(); (l.contains("\\windowsapps\\") || l.contains("\\app-")) && !exists(e) }).collect();
     static MISSED: std::sync::Mutex<Missed> = std::sync::Mutex::new((Vec::new(), 0, None));
     if look_again(&mut MISSED.lock().unwrap_or_else(|e| e.into_inner()), &gone, Instant::now()) {
         let (_, packages) = run("reg", &["query", "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages"], &[], 5000);
         let mut h = st();
         for old in gone {
-            let Some(new) = store_moved(&old, &packages).into_iter().find(|n| exists(n)) else { continue };
+            let Some(new) = store_moved(&old, &packages).into_iter().chain(app_moved(&old, names(dirname(dirname(&old))).unwrap_or_default())).find(|n| exists(n)) else { continue };
             let pins = J::Arr(h.settings.get("barPins").arr().iter().map(|p| if p.get("exe").str() == old { obj(vec![("name", p.get("name").clone()), ("exe", J::s(&new))]) } else { p.clone() }).collect());
             let order = J::Arr(h.settings.get("barOrder").arr().iter().map(|o| if o.str() == old.to_lowercase() { J::Str(new.to_lowercase()) } else { o.clone() }).collect());   // (it keeps its place on the bar)
             h.settings.put("barPins", pins); h.settings.put("barOrder", order); h.save_settings();
@@ -491,6 +495,14 @@ fn store_moved(old: &str, packages: &str) -> Vec<String> {
     let ends = |f: &str| (f.split('_').next().unwrap_or("").to_lowercase(), f.rsplit('_').next().unwrap_or("").to_lowercase());
     packages.lines().map(|l| basename(l.trim())).filter(|f| f.split('_').count() == 5 && *f != folder && ends(f) == ends(folder)).map(|f| format!("{}{f}\\{rest}", &old[..at])).collect()
 }
+// The same for a program in a folder per version (...\Discord\app-1.0.9\Discord.exe): the app- folders beside that one, newest first.
+fn app_moved(old: &str, mut folders: Vec<String>) -> Vec<String> {
+    let dir = dirname(old);
+    if !basename(dir).starts_with("app-") { return vec![]; }
+    folders.retain(|f| f.starts_with("app-"));
+    folders.sort_by_key(|f| std::cmp::Reverse(f[4..].split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u64>>()));
+    folders.iter().map(|f| join(&[dirname(dir), f, basename(old)])).collect()
+}
 impl super::Hub {
     pub fn order_task_pins(&mut self) {
         // Windows' own pins (minus any you unpinned from duskscape.'s bar), then the ones you pinned in duskscape.
@@ -507,7 +519,7 @@ impl super::Hub {
 // ---- first-run setup: find this person's apps, games and folders so they don't start from someone else's list ----
 const POPULAR: [&str; 20] = ["spotify", "discord", "steam", "brave", "firefox", "google chrome", "microsoft edge", "visual studio code", "blender", "roblox studio", "obs studio", "file explorer", "notepad", "calculator", "capcut", "paint",
     "epic games launcher", "nvidia app", "vlc", "task manager"];
-pub struct Detected { pub games: Vec<games::Game>, pub folders: Vec<(String, String)> }
+pub struct Detected { pub apps: Vec<(String, String)>, pub games: Vec<games::Game>, pub folders: Vec<(String, String)> }
 // The biggest .exe within two folders of a game's own folder is nearly always the game itself: used for its icon.
 fn best_exe(dir: &str) -> Option<String> {
     fn look(d: &str, depth: u32, best: &mut Option<(String, u64)>) {
@@ -530,7 +542,8 @@ pub fn detect() -> J {
     let mut h = st();
     let apps = J::Arr(h.start_apps.iter().enumerate().map(|(i, a)| obj(vec![("i", J::Num(i as f64)), ("name", J::s(&a.0)), ("on", J::Bool(POPULAR.iter().any(|p| a.0.to_lowercase().starts_with(p))))])).collect());
     let out = obj(vec![("apps", apps), ("games", J::Arr(found.iter().map(|g| J::s(&g.name)).collect())), ("folders", J::Arr(folders.iter().map(|f| J::s(&f.0)).collect()))]);
-    h.detected = Some(Detected { games: found, folders });
+    let shown = h.start_apps.clone();   // (as the setup shows them: the list is read again every 10 minutes, and the picks are positions in this one)
+    h.detected = Some(Detected { apps: shown, games: found, folders });
     out
 }
 
@@ -544,6 +557,12 @@ mod tests {
         // two windows of one app, a helper of each (2's through 4), one whose starter is gone, another app, a loop
         let tree = t(&[(1, 99, "a.exe"), (2, 1, "a.exe"), (3, 1, "a.exe"), (4, 2, "a.exe"), (5, 4, "a.exe"), (6, 77, "a.exe"), (7, 1, "b.exe"), (8, 9, "c.exe"), (9, 8, "c.exe")]);
         assert_eq!(whole_apps(&[1, 2, 7], &tree, &mem), vec![1001010.0, 110100.0, 1e7]);
+    }
+    #[test]
+    fn a_pin_in_a_version_folder_follows_its_update() {
+        let f = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(app_moved("C:\\D\\app-1.0.8\\Discord.exe", f(&["app-1.0.9", "packages", "app-1.0.10"])), f(&["C:\\D\\app-1.0.10\\Discord.exe", "C:\\D\\app-1.0.9\\Discord.exe"]));
+        assert!(app_moved("C:\\D\\Discord.exe", f(&["app-1.0.9"])).is_empty());
     }
     #[test]
     fn a_store_app_pin_follows_its_update() {

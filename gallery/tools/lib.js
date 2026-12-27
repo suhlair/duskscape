@@ -2,7 +2,7 @@
 const fs = require('fs'), path = require('path'), cp = require('child_process');
 const MB = 1 << 20;
 // Copied from app\src\hub\look.rs, THEME_KNOWN (a test there fails when one is missing here).
-const KNOWN = ["duskscapeTheme", "perchTheme", "name", "author", "accent", "bg", "style", "layout", "tileSize", "nav", "queueStyle", "coverDetail", "gamesView", "homeGames", "clock24", "coverBright", "hiddenSections", "blankParts", "looks", "styles", "decor", "wallpaper", "barLook", "barSearch", "barTint", "barSee", "wallpaperNote", "neonPair", "wallMotion", "wallBeat", "wallDust", "wallRings", "wallRingShape", "wallRingIdle", "wallRingVoice", "wallFps", "wallSize", "wallFit", "wallDim", "wallSpeed", "wallLayers", "wallInk", "wallInkCols", "video", "pictures", "shot"];
+const KNOWN = ["duskscapeTheme", "perchTheme", "name", "author", "accent", "bg", "style", "layout", "tileSize", "nav", "queueStyle", "coverDetail", "gamesView", "homeGames", "clock24", "coverBright", "hiddenSections", "blankParts", "looks", "styles", "decor", "wallpaper", "barLook", "barSearch", "barTint", "barSee", "wallpaperNote", "neonPair", "wallMotion", "wallBeat", "wallDust", "wallRings", "wallRingShape", "wallRingIdle", "wallRingVoice", "wallFps", "wallSize", "wallFit", "wallDim", "wallSpeed", "wallLayers", "wallAscii", "wallAsciiSize", "wallInk", "wallInkCols", "video", "pictures", "shot"];
 const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4' };
 const FIELDS = { // field: [allowed types, max MB]
   wallpaper: [['image/png', 'image/jpeg', 'image/webp'], 8], video: [['video/mp4', 'image/gif'], 30],

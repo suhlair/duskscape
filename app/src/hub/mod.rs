@@ -14,10 +14,11 @@
 pub mod util;
 mod backup;
 mod games;
+mod lyrics; // the playing song's words, with their times (LRCLIB)
 pub mod look;
 mod routes;
 mod search;
-mod settings; pub use settings::FPS;
+mod settings; pub use settings::FPS; #[cfg(test)] pub use settings::speed_ok;
 pub mod system;
 
 use crate::json::J;
@@ -344,6 +345,27 @@ mod tests {
         assert!(!theme(r#"{"duskscapeTheme":1,"wallRings":"silk"}"#.into()) && now("wallpaper").str() == "image/png");   // (nothing said: the picture stays)
         assert!(!theme(r#"{"duskscapeTheme":1,"wallpaper":""}"#.into()) && now("wallpaper").str().is_empty());
         assert!(!post("/theme/undo", String::new())); assert_eq!(look(), before);
+        // a preset: saved with its picture, still there after a reset and other themes, all of it back when used, gone only when deleted
+        let ask = |get: bool, url: &str, body: &[u8]| super::J::parse(&String::from_utf8_lossy(&handle(&Req { get, post: !get, url: url.into(), ctype: String::new(), body: body.to_vec() }).body));
+        std::fs::write(super::data("wallpaper.img"), b"my picture").unwrap(); st().settings.put("wallpaper", super::J::s("image/png"));
+        st().settings.put("wallVideo", super::J::s("")); st().settings.put("shuffle", super::J::s("")); st().settings.put("beta", super::J::parse(r#"["flyin","big","vinyl"]"#));
+        let mine = look(); let l = ask(false, "/preset/save", b""); st().settings.put("beta", super::J::parse(r#"["flyin","big","visualizer"]"#)); /* (the record, not the bars, when it is used) */ let id = l.get("presets").at(0).get("id").str().to_string();
+        let pic = super::util::join(&[&super::data("presets"), &format!("{id}.jpg")]); ask(false, &format!("/preset/{id}/shot"), b"not a picture"); assert!(!super::util::exists(&pic)); ask(false, &format!("/preset/{id}/shot"), &[0xff, 0xd8, 0xff, 1]); assert!(super::util::exists(&pic));
+        assert_eq!((l.get("presets").arr().len(), l.get("presets").at(0).get("name").str()), (1, "My look 1"));
+        assert!(!post("/theme/reset", String::new()) && !theme(format!(r##"{{"duskscapeTheme":1,"accent":"#abcdef","wallpaper":{{"type":"image/png","data":"{PNG}"}},"decor":[]}}"##)) && !post("/theme/forget", String::new()));
+        assert!(look() != mine && std::fs::read(super::data("wallpaper.img")).unwrap() != b"my picture");
+        assert!(!post(&format!("/preset/{id}/use"), String::new()) && look() == mine && std::fs::read(super::data("wallpaper.img")).unwrap() == b"my picture");
+        assert_eq!(ask(false, "/preset/save", b"").get("presets").at(1).get("name").str(), "My look 2");
+        assert!(ask(false, &format!("/preset/{id}/delete"), b"").get("presets").arr().len() == 1 && post(&format!("/preset/{id}/use"), String::new()));
+        ask(false, &format!("/preset/{id}/shot"), &[0xff, 0xd8, 0xff, 1]); assert!(!super::util::exists(&pic)); // (a picture that comes after its preset was deleted stays nowhere)
+        // ...and with its video, though the file it was chosen from is gone; the copy goes with the preset, but not from under the screen
+        let clip = super::data("clip.mp4"); std::fs::write(&clip, b"a video").unwrap(); st().settings.put("wallVideo", super::J::s(&clip));
+        let l = ask(false, "/preset/save", b""); let id = l.get("presets").arr().last().unwrap().get("id").str().to_string(); let own = super::util::join(&[&super::data("presets"), &format!("{id}.mp4")]);
+        std::fs::remove_file(&clip).unwrap(); assert!(!ask(false, "/preset/save", b"").get("bad").str().is_empty()); /* (not saved without it, silently) */ st().settings.put("wallVideo", super::J::s(""));
+        assert!(!post(&format!("/preset/{id}/use"), String::new()) && now("wallVideo").str() == own && std::fs::read(&own).unwrap() == b"a video");
+        ask(false, &format!("/preset/{id}/delete"), b""); assert!(super::util::exists(&own)); st().settings.put("wallVideo", super::J::s(""));
+        assert!(!post("/theme/forget", String::new())); st().settings.put("wallpaper", super::J::s(""));
+        let l = ask(false, "/preset/save", b""); let n = l.get("presets").arr().last().unwrap().get("id").str().to_string(); ask(false, &format!("/preset/{n}/delete"), b""); assert!(!super::util::exists(&own));
         // an exported look says when it has no picture behind it, but not when one was only left out; layout Empty takes its parts along
         let export = || super::J::parse(&String::from_utf8_lossy(&handle(&Req { get: false, post: true, url: "/theme/export".into(), ctype: String::new(), body: vec![] }).body));
         for (video, slides, has, note) in [("", "", true, false), ("", "C:\\pics", false, true), ("C:\\not-here.mp4", "", false, true)] {

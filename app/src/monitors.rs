@@ -9,9 +9,39 @@ struct Screen { full: Rect, work: Rect, dpi: i32, name: [u16; 32] } // whole mon
 fn monitor_for(list: &[Screen], name: &[u16; 32], number: usize) -> usize {
     list.iter().position(|s| s.name == *name && name[0] != 0).unwrap_or(if number < list.len() { number } else { 0 })
 }
+// Which side duskscape.'s taskbar is on (Settings > Taskbar): 0 the bottom, 1 the top, 2 the left, 3 the right; with its taskbar off, or Windows' own shown, the bottom.
+static SIDE: AtomicU8 = AtomicU8::new(0);
+static THICK: AtomicIsize = AtomicIsize::new(BAR_HEIGHT as isize); // how thick the bar is there (at 100% zoom): as Windows' own taskbar is at the bottom (32 where that is set to small)
+static BAR_HIDES: AtomicBool = AtomicBool::new(false); // "Hide it until needed": windows get the bar's strip too
+static BAR_SIZE: AtomicU8 = AtomicU8::new(0); // Settings > Taskbar > Size: 0 as thick as Windows' own, 1 Small, 2 Medium, 3 Large
+fn size_of_bar(s: &json::J) -> u8 { match s.get("barSize").str() { "s" => 1, "m" => 2, "l" => 3, _ => 0 } }
+pub fn bar_size() -> u8 {
+    #[cfg(test)] { return SIZE_TEST.get(); }
+    #[cfg(not(test))] if BAR_ON.load(Relaxed) { BAR_SIZE.load(Relaxed) } else { 0 }
+}
+// how thick duskscape.'s bar is (at 100% zoom), and how much bigger everything on it is drawn (Small: the bar's own short layout, nbar.rs)
+fn thick() -> isize { match bar_size() { 1 => 36, 2 => 48, 3 => 60, _ => THICK.load(Relaxed) } }
+pub fn bar_zoom() -> f32 { if bar_size() == 3 { 1.25 } else { 1.0 } }
+// the strip windows keep free is not where, or not as thick as, Windows has it: duskscape. sets it (settle_area)
+fn own_strip() -> bool { edge() != 0 || bar_size() != 0 }
+fn side_of(s: &json::J) -> u8 { match s.get("barSide").str() { "top" => 1, "left" => 2, "right" => 3, _ => 0 } }
+#[cfg(test)] thread_local! { pub static EDGE_TEST: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; pub static SIZE_TEST: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+pub fn edge() -> u8 {
+    #[cfg(test)] { return EDGE_TEST.get(); }
+    #[cfg(not(test))] if BAR_ON.load(Relaxed) { SIDE.load(Relaxed) } else { 0 }
+}
+// the room (left, top, right; CSS pixels) that bar takes from a window made by `main` below (which starts, or ends, one screen pixel late there). At the bottom: none, that is bottom_pad
+pub fn pads(k: f32) -> [f32; 3] { let p = thick() as f32 - 1.0 / k; match edge() { 1 => [0.0, p, 0.0], 2 => [p, 0.0, 0.0], 3 => [0.0, 0.0, p], _ => [0.0; 3] } }
 impl Screen {
+    // the monitor without duskscape.'s bar on that side
+    fn free(&self, side: u8) -> Rect { self.without(side, thick()) }
+    fn without(&self, side: u8, thick: isize) -> Rect { let (f, t) = (self.full, thick as i32 * self.dpi / 96); match side { 1 => Rect { t: f.t + t, ..f }, 2 => Rect { l: f.l + t, ..f }, 3 => Rect { r: f.r - t, ..f }, _ => Rect { b: f.b - t, ..f } } }
     // Where duskscape.'s taskbar goes: the strip Windows keeps free for its own taskbar, else the bottom 48 pixels (more on a zoomed monitor).
     fn bar(&self) -> Rect {
+        let (f, w) = (self.full, self.free(edge()));
+        match edge() { 1 => Rect { b: w.t, ..f }, 2 => Rect { r: w.l, ..f }, 3 => Rect { l: w.r, ..f }, _ if bar_size() != 0 => Rect { t: w.b, ..f }, _ => self.bottom_strip() }
+    }
+    fn bottom_strip(&self) -> Rect {
         if self.work.b < self.full.b { Rect { l: self.full.l, t: self.work.b, r: self.full.r, b: self.full.b } }
         else { Rect { l: self.full.l, t: self.full.b - BAR_HEIGHT * self.dpi / 96, r: self.full.r, b: self.full.b } }
     }
@@ -20,8 +50,8 @@ impl Screen {
     // window filling the monitor for a full-screen game and switched G-Sync on and off as duskscape. came and went, and a
     // 270 Hz monitor lost its picture for a second each time.
     fn main(&self, full: bool) -> Rect {
-        let mut r = if full { self.full } else { self.work };
-        if r.b - r.t >= self.full.b - self.full.t { r.b -= 1; }
+        let mut r = if full || edge() != 0 { self.full } else { self.work };
+        if r == self.full { match edge() { 1 => r.t += 1, 2 => r.l += 1, 3 => r.r -= 1, _ => r.b -= 1 } } // (the missing pixel is under the taskbar, whichever side that is)
         r
     }
 }
@@ -36,8 +66,22 @@ unsafe extern "system" fn add_monitor(monitor: isize, _hdc: isize, _rect: *mut R
     }
     1
 }
-// Main monitor first, then left to right.
+// Main monitor first, then left to right. With the bar on another side than the bottom, or of another size, `work` is what it leaves, whatever Windows has set at that moment.
 fn monitors() -> Vec<Screen> {
+    let (e, own, now, moved) = (edge(), own_strip(), monitors_now(), area_mark().0);
+    let strip = now.first().filter(|s| !own && moved == 0 && Rect { b: s.full.b, ..s.work } == s.full).map_or(moved, |s| ((s.full.b - s.work.b) * 96 / s.dpi) as isize);
+    if (24..=72).contains(&strip) { THICK.store(strip, Relaxed); }
+    now.into_iter().map(|s| if !own { s } else { Screen { work: s.free(e), ..s } }).collect()
+}
+// How thick Windows' own strip was before duskscape. moved or resized it (0: it did not), and how thick duskscape.'s is. Noted on Windows' taskbar itself: still there if duskscape. crashed (the
+// watchdog puts the strip back), and gone if Explorer started again, which puts the strip back too.
+#[link(name = "user32")] extern "system" { fn SetPropW(h: isize, name: *const u16, v: isize) -> i32; fn GetPropW(h: isize, name: *const u16) -> isize; fn RemovePropW(h: isize, name: *const u16) -> isize; }
+fn windows_tray() -> isize { // (not the "^" panel's own catcher of the same name, tray.rs)
+    let (class, mut h) = (wide("Shell_TrayWnd"), 0);
+    loop { h = unsafe { FindWindowExW(0, h, class.as_ptr(), std::ptr::null()) }; let mut pid = 0; unsafe { GetWindowThreadProcessId(h, &mut pid) }; if h == 0 || pid != unsafe { GetCurrentProcessId() } { return h; } }
+}
+fn area_mark() -> (isize, isize) { let v = unsafe { GetPropW(windows_tray(), wide("duskscape.area").as_ptr()) }; (v & 0xFF, if v >> 8 != 0 { v >> 8 } else { v & 0xFF }) }
+fn monitors_now() -> Vec<Screen> {
     let mut list: Vec<(bool, Screen)> = Vec::new();
     unsafe { EnumDisplayMonitors(0, std::ptr::null(), add_monitor, &mut list as *mut _ as isize) };
     list.sort_by_key(|(primary, s)| (!*primary, s.full.l, s.full.t));
@@ -58,9 +102,63 @@ fn windows_taskbars() -> Vec<isize> {
     }
     found
 }
-fn show_windows_taskbar(show: bool) {
+fn show_windows_taskbar(show: bool) { windows_taskbar(show); settle_area(show); }
+fn windows_taskbar(show: bool) { // (alone for a peek of a few seconds: your windows are not moved for that)
     for h in windows_taskbars() {
         if show || unsafe { IsWindowVisible(h) } != 0 { unsafe { ShowWindowAsync(h, if show { SW_SHOWNA } else { SW_HIDE }) }; } // (Async: Explorer hanging must not hang duskscape., or the "get me out" key; it does it once it answers, also if duskscape. has ended by then. Showing is always asked: a hide may still be waiting there)
+    }
+}
+// The strip Windows keeps free for its taskbar, at the bottom even while that is hidden: moved to the side duskscape.'s bar is on, and made as thick, while it shows, and back
+// whenever Windows' taskbar does (every way duskscape. ends comes through here, the watchdog too). Never saved by Windows: a restart or Explorer starting again undoes it as well.
+// shortcut: a third program docked to an edge loses its own strip meanwhile, keep each monitor's first area if someone has one.
+fn settle_area(windows_bar: bool) {
+    #[link(name = "user32")] extern "system" { fn SystemParametersInfoW(action: u32, n: u32, out: *mut i32, flags: u32) -> i32; }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static LAST_WAY: AtomicU8 = AtomicU8::new(0);
+    let (tray, mark, was) = (windows_tray(), wide("duskscape.area"), area_mark());
+    let (side, own) = (edge(), !windows_bar && own_strip());
+    if tray == 0 || !own && was.0 == 0 { return; }
+    let (now, hides) = (unsafe { GetTickCount64() }, BAR_HIDES.load(Relaxed));
+    let way = side | (hides as u8) << 3 | bar_size() << 4;
+    if own {
+        if LAST_WAY.swap(way, Relaxed) == way && now - LAST.load(Relaxed) < 3000 { return; } // (should Explorer keep setting it back: no tug of war)
+        if unsafe { SetPropW(tray, mark.as_ptr(), THICK.load(Relaxed) | thick() << 8) } == 0 { return; } // (no mark, no move: nothing would put it back after a crash)
+    } else { LAST_WAY.store(0, Relaxed); unsafe { RemovePropW(tray, mark.as_ptr()) }; }
+    for (i, s) in monitors_now().into_iter().enumerate() {
+        let want = if !own { s.windows_area(was.0 as i32) } else if hides && i == MAIN_AT.load(Relaxed) { s.full } else { s.free(side) }; // (only duskscape.'s own screen's bar hides)
+        if want == s.work || !own && !(s.work.b > want.b || (0..=3).any(|n| s.work == s.without(n, was.1))) { continue; } // (only what duskscape. moved is put back)
+        LAST.store(now, Relaxed);
+        let ok = unsafe { SystemParametersInfoW(0x002F, 0, &want as *const Rect as *mut i32, 0) }; // SPI_SETWORKAREA: the monitor this rectangle is on
+        bar_log(&format!("free area: side {side} {},{},{},{} -> {},{},{},{} ok={ok}", s.work.l, s.work.t, s.work.r, s.work.b, want.l, want.t, want.r, want.b));
+        if ok != 0 { refit(&s.work, &want); }
+    }
+}
+// maximised windows follow: Windows leaves them as big as they were
+fn refit(was: &Rect, now: &Rect) {
+    let mut all: Vec<isize> = Vec::new();
+    unsafe { EnumWindows(add_window, &mut all as *mut _ as isize) };
+    for h in all { unsafe {
+        let mut r = Rect::default();
+        if IsWindowVisible(h) == 0 || IsZoomed(h) == 0 || IsIconic(h) != 0 || GetWindowRect(h, &mut r) == 0 { continue; }
+        if let Some(n) = refitted(&r, was, now) { SetWindowPos(h, 0, n.l, n.t, n.r - n.l, n.b - n.t, 0x0004 | 0x0010 | 0x4000); } // same order | no focus | asked, not waited for
+    } }
+}
+// Is this window up against the bar's side of the free area, along (nearly) all of it?
+fn against(f: &Rect, w: &Rect) -> bool {
+    let (wide, tall) = (f.l <= w.l + 8 && f.r >= w.r - 8, f.t <= w.t + 8 && f.b >= w.b - 8);
+    match edge() { 1 => wide && f.t <= w.t + 2, 2 => tall && f.l <= w.l + 2, 3 => tall && f.r >= w.r - 2, _ => wide && f.b >= w.b - 2 }
+}
+// (a maximised window lies a few pixels over its area on every side: only one that did so with the old area is moved, by as much)
+fn refitted(r: &Rect, was: &Rect, now: &Rect) -> Option<Rect> { let e = was.l - r.l; ((0..=32).contains(&e) && *r == Rect { l: was.l - e, t: was.t - e, r: was.r + e, b: was.b + e }).then(|| Rect { l: now.l - e, t: now.t - e, r: now.r + e, b: now.b + e }) }
+impl Screen {
+    // what Windows itself keeps free here: all but its own taskbar's strip, `thick` at 100% zoom (all of it where that hides by itself, or there is none)
+    fn windows_area(&self, thick: i32) -> Rect {
+        #[link(name = "shell32")] extern "system" { fn SHAppBarMessage(msg: u32, data: *mut [usize; 6]) -> usize; }
+        let mut d = [0usize; 6]; d[0] = 48; // APPBARDATA
+        if unsafe { SHAppBarMessage(4, &mut d) } & 1 != 0 { return self.full; } // ABM_GETSTATE > ABS_AUTOHIDE
+        let f = self.full;
+        let has = windows_taskbars().into_iter().any(|h| { let mut r = Rect::default(); unsafe { GetWindowRect(h, &mut r) }; let x = (r.l + r.r) / 2; x >= f.l && x < f.r && r.b > f.t && r.t < f.b });
+        if has { Rect { b: f.b - thick * self.dpi / 96, ..f } } else { f }
     }
 }
 
@@ -75,6 +173,32 @@ mod screen_tests {
         let none = Screen { full, work: full, dpi: 96, name: [0; 32] };
         assert!(none.bar() == Rect { l: 0, t: 1080 - BAR_HEIGHT, r: 1920, b: 1080 });
         assert!(Screen { dpi: 144, ..none }.bar().t == 1080 - 72); // (150%: as tall as everything else)
+    }
+    #[test]
+    fn a_bar_on_every_side() {
+        let full = Rect { l: 1920, t: 0, r: 3840, b: 1080 };
+        let s = Screen { full, work: full, dpi: 144, name: [0; 32] };
+        for (side, bar, free, main) in [(1, Rect { b: 72, ..full }, Rect { t: 72, ..full }, Rect { t: 1, ..full }), (2, Rect { r: 1992, ..full }, Rect { l: 1992, ..full }, Rect { l: 1921, ..full }), (3, Rect { l: 3768, ..full }, Rect { r: 3768, ..full }, Rect { r: 3839, ..full })] {
+            EDGE_TEST.set(side);
+            assert!(s.bar() == bar && s.free(side) == free && s.main(true) == main && s.main(false) == main, "{side}");
+            let p = pads(1.5); assert!((p.iter().sum::<f32>() * 1.5 - 71.0).abs() < 0.01 && (side != 1) == (p[1] == 0.0));
+        }
+        // Small, Medium and Large, on every side: the bar and what it leaves are the whole monitor, and Home keeps just that room
+        for (size, px) in [(1, 54), (2, 72), (3, 90)] {
+            SIZE_TEST.set(size);
+            for (side, bar) in [(0, Rect { t: 1080 - px, ..full }), (1, Rect { b: px, ..full }), (2, Rect { r: 1920 + px, ..full }), (3, Rect { l: 3840 - px, ..full })] {
+                EDGE_TEST.set(side);
+                let f = s.free(side);
+                assert!(s.bar() == bar && own_strip() && ((f.r - f.l) * (f.b - f.t) + (bar.r - bar.l) * (bar.b - bar.t) == 1920 * 1080), "{size} {side}");
+                assert!((pads(1.5).iter().sum::<f32>() * 1.5 - if side == 0 { 0.0 } else { px as f32 - 1.0 }).abs() < 0.01);
+            }
+        }
+        SIZE_TEST.set(0);
+        EDGE_TEST.set(0); assert!(!own_strip()); assert!(pads(1.0) == [0.0; 3] && s.main(true) == Rect { b: 1079, ..full });
+        // a maximised window follows the area; a full-screen or snapped one is left alone
+        let (was, now) = (Rect { b: 1032, ..full }, Rect { t: 48, ..full });
+        assert!(refitted(&Rect { l: 1912, t: -8, r: 3848, b: 1040 }, &was, &now) == Some(Rect { l: 1912, t: 40, r: 3848, b: 1088 }));
+        assert!(refitted(&was, &was, &now) == Some(now) && refitted(&full, &was, &now).is_none() && refitted(&Rect { r: 2880, ..was }, &was, &now).is_none());
     }
     #[test]
     fn duskscape_stays_on_the_monitor_you_chose() {

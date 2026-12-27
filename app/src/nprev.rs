@@ -177,7 +177,7 @@ impl Preview {
             let mut r = crate::Rect { l: 0, t: 0, r: 0, b: 0 };
             if crate::GetWindowRect(self.hwnd, &mut r) != 0 {
                 let dw = ((W + GAP) as f64 * k).round() as i32;
-                crate::SetWindowPos(self.hwnd, 0, r.l + dw / 2, r.t, r.r - r.l - dw, r.b - r.t, 0x0004 | 0x0010); // keep order, don't take focus
+                crate::SetWindowPos(self.hwnd, 0, r.l + match crate::edge() { 2 => 0, 3 => dw, _ => dw / 2 }, r.t, r.r - r.l - dw, r.b - r.t, 0x0004 | 0x0010); // keep order, don't take focus
             }
         }
         self.mouse = None; self.hover = None; // (the cards moved under a still mouse: the next move says where it is, so a click without moving can't hit the wrong card)

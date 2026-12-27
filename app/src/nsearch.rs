@@ -35,6 +35,16 @@ fn power_found(q: &str) -> Vec<(usize, bool)> {
     if q.len() < 3 { return vec![]; }
     POWERS.iter().enumerate().filter(|(_, p)| p.words.iter().any(|w| w.starts_with(&q))).map(|(i, p)| (i, p.words.contains(&q.as_str()))).collect()
 }
+// the A-Z list's heading for an app: its first letter without its accent (Windows sorts Élan among the E's), or #
+fn heading(name: &str) -> char {
+    let c = name.chars().flat_map(char::to_lowercase).next().unwrap_or('#');
+    match c {
+        'a'..='z' => c.to_ascii_uppercase(),
+        'à'..='å' | 'ą' | 'ă' => 'A', 'ç' | 'ć' | 'č' => 'C', 'è'..='ë' | 'ę' | 'ě' => 'E', 'ğ' => 'G', 'ì'..='ï' | 'ı' => 'I', 'ł' => 'L', 'ñ' | 'ń' => 'N',
+        'ò'..='ö' | 'ø' | 'ő' => 'O', 'ř' => 'R', 'ś' | 'š' | 'ş' | 'ș' => 'S', 'ț' => 'T', 'ù'..='ü' | 'ů' | 'ű' => 'U', 'ý' | 'ÿ' => 'Y', 'ź' | 'ż' | 'ž' => 'Z',
+        _ => '#',
+    }
+}
 
 // what the caller (nhome.rs) does after an event
 pub enum Action {
@@ -62,7 +72,7 @@ pub struct Search {
     scroll: f32, scroll_max: f32,
     fonts: Option<Fonts>,
     icons: gfx::IconCache,
-    spots: Vec<(D2D_RECT_F, Spot)>, pub mouse: Option<(f32, f32)>, down: Option<Spot>,
+    spots: Vec<(D2D_RECT_F, Spot)>, pub mouse: Option<(f32, f32)>, off: (f32, f32), down: Option<Spot>, // (off: how far the panel is moved from the top left, layout Edge)
     caret_at: Instant, pub caret_on: bool,
     shadow: Option<((u32, u32), Option<(ID2D1Bitmap, f32)>)>,
     pub tab: usize,                    // 0: Apps, 2: Clipboard
@@ -78,7 +88,7 @@ use crate::gfx::lu;
 impl Search {
     pub fn new() -> Search {
         Search { open: false, q: TextField::new(PLACEHOLDER), apps: vec![], sid: 0.0, results: vec![], sel: 0, seq: 0, asked_at: None, enter: None, scroll: 0.0, scroll_max: 0.0,
-            fonts: None, icons: gfx::IconCache::default(), spots: vec![], mouse: None, down: None, caret_at: Instant::now(), caret_on: true, shadow: None, tab: 0, demo: false, csel: 0, sure: None, clip: vec![], last_hv: None, last_q: String::new(), reveal: false }
+            fonts: None, icons: gfx::IconCache::default(), spots: vec![], mouse: None, off: (0.0, 0.0), down: None, caret_at: Instant::now(), caret_on: true, shadow: None, tab: 0, demo: false, csel: 0, sure: None, clip: vec![], last_hv: None, last_q: String::new(), reveal: false }
     }
     // None when DirectWrite can't make a font: the caller skips the frame
     fn fonts(&mut self) -> Option<&Fonts> {
@@ -156,28 +166,47 @@ impl Search {
     // ---- drawing (search.css): over everything; returns hub requests for icons not here yet ----
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, bottom_pad: f32, bg: D2D1_COLOR_F, acc: D2D1_COLOR_F, s: &J) -> Vec<Action> {
+        self.off = (0.0, 0.0); if !crate::nhome::panels(s) { return self.draw_in(rt, w, h, bottom_pad, bg, acc, s, false); }
+        // layout Edge: the same panel, lower, standing on the bottom in the middle. Drawn as ever, moved there; the mouse is moved back (`at`)
+        let (k, room) = (gfx::scale_of(rt), h - bottom_pad); let ph = (room * 0.74).clamp(480.0, 800.0).min(room - 40.0);
+        self.off = (gfx::px((w - self.wide_now(w)) / 2.0 - 3.0, k), gfx::px(room - ph, k));
+        let mut old = gfx::Matrix3x2::identity();
+        unsafe { rt.GetTransform(&mut old); rt.SetTransform(&(gfx::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: self.off.0, M32: self.off.1 } * old)); }
+        let out = self.draw_in(rt, w, ph + 12.0, 0.0, bg, acc, s, true);
+        self.spots.push((rect(16.0 - self.off.0, 12.0 - self.off.1, 44.0, 44.0), Spot::Menu)); // (Home's own menu button shuts it too, as in the other layouts)
+        unsafe { rt.SetTransform(&old); } out
+    }
+    fn wide_now(&self, w: f32) -> f32 { if self.tab == 0 && !self.q.value.trim().is_empty() { 880.0f32.min(w - 6.0) } else { 469.0 } }
+    fn at(&self) -> Option<(f32, f32)> { self.mouse.map(|(x, y)| (x - self.off.0, y - self.off.1)) } // the mouse, from the panel's own corner
+    #[allow(clippy::too_many_arguments)]
+    fn draw_in(&mut self, rt: &ID2D1RenderTarget, w: f32, h: f32, bottom_pad: f32, bg: D2D1_COLOR_F, acc: D2D1_COLOR_F, s: &J, low: bool) -> Vec<Action> {
         let mut out = vec![];
         let k = gfx::scale_of(rt);
         self.spots.clear();
         let wide = self.tab == 0 && !self.q.value.trim().is_empty();
-        let dw: f32 = if wide { 880.0f32.min(w - 6.0) } else { 469.0 };
+        let dw = self.wide_now(w);
         let (dx, dy, dh) = (3.0, -1.0, h - 12.0 - bottom_pad + 1.0);
         let panel = rect(dx, dy, dw, dh);
         // its shadow (34px -24px 64px -30px .65: to the right and up, gone before the taskbar)
         let key = ((dw * k) as u32, (dh * k) as u32);
-        if self.shadow.as_ref().map_or(true, |s| s.0 != key) {
+        if !low && self.shadow.as_ref().map_or(true, |s| s.0 != key) {
             let (sw, sh) = (((dw - 60.0) * k).max(1.0) as u32, ((dh - 60.0) * k).max(1.0) as u32);
             let (px, pad) = gfx::box_shadow(sw, sh, 0.0, 64.0 * k, rgba(0, 0, 0, 0.65));
             self.shadow = Some((key, gfx::bitmap(rt, &px, k).map(|b| (b, pad as f32 / k))));
         }
-        if let Some((_, Some((b, pad)))) = &self.shadow { gfx::draw(rt, b, rect(dx + 30.0 + 34.0 - pad, dy + 30.0 - 24.0 - pad, dw - 60.0 + 2.0 * pad, dh - 60.0 + 2.0 * pad), 1.0); }
+        if let (Some((_, Some((b, pad)))), false) = (&self.shadow, low) { gfx::draw(rt, b, rect(dx + 30.0 + 34.0 - pad, dy + 30.0 - 24.0 - pad, dw - 60.0 + 2.0 * pad, dh - 60.0 + 2.0 * pad), 1.0); }
         // the panel: near-solid dark glass (color-mix(var(--bg) 70%, #000000f2)), a faint edge, round at the bottom
         let fill = D2D1_COLOR_F { r: bg.r * 0.711, g: bg.g * 0.711, b: bg.b * 0.711, a: 0.985 };
         // (Edit look > Side menu: its background, edge and roundness; neditor.rs)
         let st = crate::neditor::Sty::of(s.get("styles"), "menu", "");
         let rad = st.rad(22.0);
+        if low { // (Edge: round at the top, growing out of the bottom, in the panels' colour)
+            let c = st.bg(crate::nhome::panel_col(s)); gfx::fill_corners(rt, panel, [rad, rad, 0.0, 0.0], c);
+            gfx::fillet(rt, panel.left, panel.bottom, 22.0, -1.0, -1.0, c); gfx::fillet(rt, panel.right, panel.bottom, 22.0, 1.0, -1.0, c);
+        } else {
         gfx::fill_corners(rt, panel, [0.0, 0.0, rad, rad], st.bg(fill));
         gfx::border_corners(rt, panel, [0.0, 0.0, rad, rad], st.col_of("border", hex("#ffffff14", 1.0)));
+        }
         self.spots.push((panel, Spot::Panel));
         let Some(f) = self.fonts().map(|f| f as *const Fonts) else { return out };
         let f = unsafe { &*f };
@@ -258,7 +287,7 @@ impl Search {
             let mut letter = ' ';
             let apps = std::mem::take(&mut self.apps); // (put back after the loop; nothing in it returns or reads self.apps)
             for (i, name) in apps.iter().enumerate() {
-                let first = name.chars().next().filter(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_uppercase()).unwrap_or('#');
+                let first = heading(name);
                 if first != letter {
                     yy += if letter == ' ' { 0.0 } else { 12.0 };
                     letter = first;
@@ -268,7 +297,7 @@ impl Search {
                 let rh = 44.4;
                 if yy + rh > list.top && yy < list.bottom {
                     let row = rect(lx, yy, lw - if self.scroll_max > 0.0 { 10.0 } else { 0.0 }, rh);
-                    let on_row = self.mouse.is_some_and(|(x, my)| x >= row.left && x < row.right && my >= row.top && my < row.bottom && my >= list.top && my < list.bottom);
+                    let on_row = self.at().is_some_and(|(x, my)| x >= row.left && x < row.right && my >= row.top && my < row.bottom && my >= list.top && my < list.bottom);
                     let added = pinned.iter().any(|p| p == name);
                     let pin_t = if added { "\u{2713} Added" } else { "\u{ff0b} Add" };
                     let pl = gfx::line(&f.pin, pin_t, 200.0, lu(16.8), 0.0);
@@ -416,7 +445,7 @@ impl Search {
         if r.get("appIndex") != &J::Null && !s.get("pinned").arr().iter().any(|p| p.get("name").str() == r.get("name").str()) { v.push("Add to main screen"); }
         v
     }
-    fn hover(&self) -> Option<Spot> { let (x, y) = self.mouse?; self.spots.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|s| s.1) }
+    fn hover(&self) -> Option<Spot> { let (x, y) = self.at()?; self.spots.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|s| s.1) }
     // the cursor blinks, from the last key (solid while typing)
     pub fn blink(&self) -> bool { self.caret_at.elapsed().as_millis() / 530 % 2 == 0 }
     pub fn hand_cursor(&self) -> bool {
@@ -426,7 +455,7 @@ impl Search {
     // ---- the mouse ----
     pub fn mouse_move(&mut self) -> Vec<Action> {
         let dragging = self.q.dragging();
-        if let (true, Some((x, y))) = (dragging, self.mouse) { self.q.on_mouse(Mouse::Drag, x, y, false); self.caret_at = Instant::now(); } // (selecting across the search box)
+        if let (true, Some((x, y))) = (dragging, self.at()) { self.q.on_mouse(Mouse::Drag, x, y, false); self.caret_at = Instant::now(); } // (selecting across the search box)
         let h = self.hover(); let changed = h != self.last_hv; self.last_hv = h;
         if let Some(Spot::Res(n)) = h { self.sel = n; }
         if let Some(Spot::Clip(n)) = h { self.csel = n; }   // pointing at a result picks it (search.js onmouseenter)
@@ -438,7 +467,7 @@ impl Search {
     }
     pub fn press(&mut self, shift: bool) {
         self.down = self.hover();
-        if let (Some(Spot::Box), Some((x, y))) = (self.down, self.mouse) { self.q.on_mouse(Mouse::Down, x, y, shift); self.caret_at = Instant::now(); } // the caret where it was pressed
+        if let (Some(Spot::Box), Some((x, y))) = (self.down, self.at()) { self.q.on_mouse(Mouse::Down, x, y, shift); self.caret_at = Instant::now(); } // the caret where it was pressed
     }
     // a click (press and release on the same thing); outside the panel it shuts, staying in front
     pub fn release(&mut self, s: &J) -> Vec<Action> {
@@ -448,8 +477,8 @@ impl Search {
         match at {
             None => { self.open = false; vec![Action::Close { pin: false }] }
             Some(Spot::Menu) => { self.open = false; vec![Action::Close { pin: true }] }
-            Some(Spot::Tabs(3)) => { crate::nclip::screenshot(); self.open = false; vec![Action::Opened("Starting the snipping tool\u{2026}".into())] }
-            Some(Spot::Tabs(n)) if self.tab != n => { self.tab = n; self.scroll = 0.0; self.caret_at = Instant::now(); vec![Action::Redraw] }
+            Some(Spot::Tabs(3)) => { crate::nclip::screenshot(); self.open = false; vec![Action::Close { pin: true }] } // (no message: it would be in the picture)
+            Some(Spot::Tabs(n)) if self.tab != n => { self.tab = n; self.scroll = 0.0; self.csel = 0; self.caret_at = Instant::now(); vec![Action::Redraw] }
             Some(Spot::Clip(i)) => self.copy_clip(i),
             Some(Spot::App(i)) => { let name = self.apps.get(i).cloned().unwrap_or_default(); self.open = false; vec![Action::Ask(format!("s:opened:{name}"), format!("/app/{i}"), true), Action::Opened(format!("Opening {name}\u{2026}"))] }
             Some(Spot::Pin(i)) => vec![Action::Ask("s:pinned".into(), format!("/pin/{i}"), true)],
@@ -537,6 +566,8 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accents_share_a_heading() { assert_eq!(["Edge", "Élan", "excel", "Öl", "7-Zip", "", "日本"].map(heading), ['E', 'E', 'E', 'O', '#', '#', '#']); }
     #[test]
     fn power_asks_twice() {
         assert_eq!(power_found("sl"), vec![]);

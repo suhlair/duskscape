@@ -221,21 +221,6 @@ pub fn dashed(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, width: f32, c:
         rt.DrawRoundedRectangle(&rr, &b, width, &ss);
     })
 }
-// CSS linear-gradient(DEG, a, b) in a rounded box: 180deg runs top to bottom, 90deg left to right, the line as long as CSS makes it.
-pub fn linear_at(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, a: D2D1_COLOR_F, b: D2D1_COLOR_F, deg: f32, hard: f32) { // hard: a sharp split there (0..1), or -1
-    let t = deg.to_radians();
-    let (dx, dy) = (t.sin(), -t.cos());
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    let len = (w * dx).abs() + (h * dy).abs();
-    let (cx, cy) = (r.left + w / 2.0, r.top + h / 2.0);
-    unsafe {
-        let stops: Vec<D2D1_GRADIENT_STOP> = if hard >= 0.0 { vec![D2D1_GRADIENT_STOP { position: 0.0, color: a }, D2D1_GRADIENT_STOP { position: hard, color: a }, D2D1_GRADIENT_STOP { position: hard, color: b }, D2D1_GRADIENT_STOP { position: 1.0, color: b }] }
-            else { vec![D2D1_GRADIENT_STOP { position: 0.0, color: a }, D2D1_GRADIENT_STOP { position: 1.0, color: b }] };
-        let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
-        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(cx - dx * len / 2.0, cy - dy * len / 2.0), endPoint: v2(cx + dx * len / 2.0, cy + dy * len / 2.0) };
-        if let Ok(br) = rt.CreateLinearGradientBrush(&props, None, &coll) { rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &br); }
-    }
-}
 // A border `w` thick just inside a rounded box (border() is the 1px one).
 pub fn ring_box(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, w: f32, c: D2D1_COLOR_F) {
     let Some(b) = brush(rt, c) else { return };
@@ -271,6 +256,18 @@ pub fn border_corners(rt: &ID2D1RenderTarget, r: D2D_RECT_F, c: [f32; 4], col: D
     let (Some(geo), Some(b)) = (corners_geo(inner, c.map(|v| (v - 0.5).max(0.0))), brush(rt, col)) else { return };
     unsafe { rt.DrawGeometry(&geo, &b, 1.0, None); }
 }
+// The hollow corner where a panel meets an edge it grows out of: the corner of a square `r` wide at (x, y), going `dx`, `dy` (1 or -1) from there, less a quarter circle
+pub fn fillet(rt: &ID2D1RenderTarget, x: f32, y: f32, r: f32, dx: f32, dy: f32, c: D2D1_COLOR_F) {
+    let geo = with(|g| unsafe {
+        let geo = g.d2d.CreatePathGeometry().ok()?; let s = geo.Open().ok()?;
+        s.BeginFigure(v2(x, y), D2D1_FIGURE_BEGIN_FILLED); s.AddLine(v2(x + dx * r, y));
+        s.AddArc(&D2D1_ARC_SEGMENT { point: v2(x, y + dy * r), size: D2D_SIZE_F { width: r, height: r }, rotationAngle: 0.0, sweepDirection: if dx * dy > 0.0 { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_CLOCKWISE }, arcSize: D2D1_ARC_SIZE_SMALL });
+        s.EndFigure(D2D1_FIGURE_END_CLOSED); s.Close().ok()?; Some(geo) });
+    if let (Some(geo), Some(b)) = (geo, brush(rt, c)) { unsafe { rt.FillGeometry(&geo, &b, None); } }
+}
+// where a page starts in its window (not 0, 0 with the taskbar at the top or left): Home and the backdrops set it while they draw; click areas are noted from there
+thread_local! { pub static BASE: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) }; }
+pub fn shift(rt: &ID2D1RenderTarget, dx: f32, dy: f32) { let b = BASE.get(); unsafe { rt.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: b.0 + dx, M32: b.1 + dy }) } }
 // backdrop-filter: blur(px) over `r`: what is drawn there so far, copied, shrunk (one pixel per blur radius) and
 // stretched back smoothly, which reads as a soft blur. shortcut: a tent blur, not CSS's Gaussian; fine under the dark
 // layer that always sits over it (the scan results, the setup), upgrade to the Gaussian blur effect if one shows bare.
@@ -278,7 +275,8 @@ pub fn backdrop_blur(rt: &ID2D1RenderTarget, r: D2D_RECT_F, blur: f32) {
     unsafe {
         if r.right <= r.left || r.bottom <= r.top { return; }
         let k = scale_of(rt);
-        let src = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { left: (r.left * k).max(0.0) as u32, top: (r.top * k).max(0.0) as u32, right: (r.right * k) as u32, bottom: (r.bottom * k) as u32 };
+        let mut m = Matrix3x2::identity(); rt.GetTransform(&mut m); // (only ever moved here, never zoomed)
+        let src = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { left: ((r.left + m.M31) * k).max(0.0) as u32, top: ((r.top + m.M32) * k).max(0.0) as u32, right: ((r.right + m.M31) * k) as u32, bottom: ((r.bottom + m.M32) * k) as u32 };
         let size = D2D_SIZE_U { width: src.right.saturating_sub(src.left).max(1), height: src.bottom.saturating_sub(src.top).max(1) };
         let props = D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0 * k, dpiY: 96.0 * k };
         let Ok(copy) = rt.CreateBitmap(size, None, 0, &props) else { return };

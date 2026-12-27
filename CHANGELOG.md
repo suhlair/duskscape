@@ -2,6 +2,122 @@
 
 What changed in duskscape., newest first. One plain line per change.
 
+## 1.0.2 (2026-12-27)
+
+- **New layout "Edge"** (Settings > Layout > Edge): panels grow out of the screen's edges. The song pill at the top opens into the player under the mouse, your apps are in a slim panel on the right side, and search rises from the bottom.
+- **New layout "Picture"** (Settings > Layout > Picture): only your background, with a small clock and the song in the corner, and the page dots at the top right. Move the mouse to the top or the right side of the screen and the panels slide in.
+- **Three new themes with pictures:** Great Wave, Last Light and Aurora. The pictures are free to use; their sources are in gallery/PICTURES.md.
+- **The taskbar can go on any side of the screen:** bottom, top, left or right, in Settings > Taskbar > Side of the screen. At the left or right it is a slim strip of icons with a small time and the music buttons.
+- **Taskbar sizes:** Small, Medium or Large in Settings > Taskbar > Size. "Like Windows" keeps it as tall as Windows' own, as before. Your windows make room for the size you pick.
+- **Rain on the glass:** Settings > Background > Particles > Rain. Drops land on the screen like on a window, and now and then one runs down and leaves a wet trail. It works over any background, and loud parts of a song bring more drops. The Rainy Window theme uses it.
+- **ASCII letters:** Settings > Background > Effects > ASCII letters draws your background (picture, video, GIF, rings or ink) in small letters in its own colours, whatever song is playing. Pick Still or Flicker, and set how big the letters are. "ASCII on the Music page" turns them off for that page only.
+- **Speed slider for videos and GIFs:** Settings > Background, from a quarter of the speed to four times it, live while you drag. It was five fixed steps behind "More".
+- **Video backgrounds use far less RAM:** a short, calm loop (a GIF saved as a video, say) is read once and kept in a few MB, and Windows' video player is closed. Longer videos no longer keep a stock of frames ready. With ASCII letters on, a video is read at half size, which is all the letters can show.
+- Fixed: a saved look came back without its background video or GIF when that file had been moved or deleted, and nothing said so. A preset keeps its own copy now, and says when an older one has lost its video.
+- Fixed: page changes that were laggy only sometimes. With more than 60 MB in use, duskscape. handed its memory back to Windows every minute and had to fetch it again on the next page change. Now only a real spike is handed back, once, and never during a page change.
+- Fixed: a looping video skipped over its last frame, a small hitch at every turn.
+- Fixed: the Windows key opened Windows' own search while Task Manager, or a game running as administrator, was in front. duskscape.'s search comes up there too now. Valorant and League of Legends still keep the key to themselves.
+- **Less graphics memory with two monitors:** the same picture or video is now kept once for all monitors instead of once for each, and rain on the glass needs one copy of the screen instead of two.
+- **Clearer music rings:** they flow slowly between beats and push out hard on the real drum hits. In loud songs they used to move all the time, so the beat was hard to see. Songs without drums move as before.
+- The "Edge" and "Picture" layouts have your apps on the right side instead of the bottom, so the taskbar can't cover them any more (with your taskbar on the right, they go to the left side). Edge's icons are smaller too.
+- Right-clicking a taskbar icon (to end a task, say) no longer brings the little window picture up as well.
+- Presets save at once: the button says so, one click makes one preset, and its small picture follows a few seconds later. Deleting one takes two clicks, however quick. A preset also brings back your Visualizer, Vinyl record and ring choices now.
+- Fixed: "Up next" sometimes had no album cover. If the lookup failed once, it stayed empty until the next song; now it tries again.
+- Fixed: a Clear taskbar was not fully clear. It kept a tint of the theme's colour, and with the Edge and Picture layouts it showed as a lighter strip on Settings and the other pages.
+- Fixed: a see-through taskbar over a video of another shape than the screen, over Neon's shards, and on a second monitor set to Plain, now matches the screen above it.
+- Fixed: after a crash on a zoomed screen (125% or more), the space kept free for the taskbar could be put back wrong.
+- Fixed: many app icons on a small screen no longer fall off the end of a centred taskbar.
+- Settings that do nothing in the Edge and Picture layouts now say so.
+- In the "Edge" and "Picture" layouts the page dots are at the top right on every page, so they don't jump when you change page.
+- Fixed: Game Mode can now be switched off from the Tweaks page, instead of the switch jumping back on.
+- Fixed: "Check my PC" on the Tweaks page no longer gets stuck on "Checking..." when what it found is already switched on.
+- Fixed: "Remove built-in apps" now says when the list couldn't be read and tries again when you reopen it, instead of showing "Looking..." forever.
+- Fixed: the taskbar no longer keeps the last theme's colour when you switch from Great Wave, Last Light or Aurora to another theme.
+- Fixed: Neon Night no longer keeps the blurrier album cover background from Album Glow.
+- Fixed: on battery with "Pause" chosen, the music rings now take the new song's colour, or the new ring style's colours, straight away.
+- Fixed: on battery with "Pause" chosen, the moving ink now follows a new Ink colours choice and the album cover's colour.
+- Fixed: the moving ink no longer jumps to a different picture when you plug the charger in after starting on battery.
+- Fixed: with the cover glitch switched on, the main screen no longer skips frames on big beats after the screen's resolution or zoom changes or the graphics card resets.
+- Fixed: the taskbar shows the right time and song straight away when the screens come back on, instead of up to a minute later.
+- Fixed: after the screen's refresh rate changes, moving backgrounds, the spinning record and the music rings follow the new rate within a few seconds, without a restart.
+- Fixed: a to-do list placed on another monitor now shows the ✕ that removes a task, instead of an invisible one you could click by accident.
+- Fixed: a long to-do list placed on another monitor can now be scrolled with the mouse wheel.
+- Fixed: things placed on another monitor no longer sit in the wrong place or size for up to a minute after starting or moving duskscape. to a monitor of another size.
+- Fixed: app and music buttons placed on another monitor work right after you close Edit look, instead of up to a minute later.
+- Fixed: a visualizer on another monitor could now and then freeze that monitor's background after its resolution changed.
+- Fixed: a to-do list with more than five tasks can now be scrolled on the Music, Games and System pages too, not only on Home.
+- Fixed: a colour picked in Edit look now goes to the thing you opened the colour window for, even if you clicked something else in the meantime.
+- Fixed: "Bring forward" and "Send back" in Edit look no longer need extra clicks that seem to do nothing when you have added things on several pages.
+- Fixed: with the Empty layout, "Whole part" in Edit look's Add list now shows only on Home, the only page where it does anything.
+- Fixed: "Maximise" no longer stretches small fixed-size windows over the whole screen; they are centred at their own size instead.
+- Fixed: in the Picture layout with a hiding taskbar at the top, the top panels now open when you move the mouse to the top of the screen and back off the taskbar.
+- Fixed: in the Picture layout, no dark smudge stays in the bottom left corner when the clock, date and song are all hidden.
+- Fixed: in the Edge layout, the song player closes again after you drag the progress bar and let go outside it.
+- Fixed: the time bar no longer jumps when you pause or resume right after skipping to another spot in the song.
+- Fixed: double-clicking "What's using it" or "View storage" no longer opens the card and shuts it again at once.
+- Fixed: double-clicking a folder in "What's using C:" goes into that folder only, not one further.
+- Fixed: the Memory list left open no longer keeps checking your programs every 5 seconds while duskscape. is covered or you are in a game.
+- Fixed: apps ticked in the first setup are no longer left out if a program is installed or removed while the setup is open.
+- Fixed: "duskscape. settings" and "Add things" in the background's right-click menu now bring the main screen forward, so they no longer open hidden behind other windows or when picked on a second monitor.
+- Fixed: "New folder" on the background now says so when the folder can't be made.
+- Fixed: messages about Recycle and Show in the scan results are now drawn on top of the results, so you can read them.
+- Fixed: a file you already deleted in Explorer now leaves the scan results when you press Recycle, instead of being blamed on an open file.
+- Fixed: small files in the scan results show their size in KB instead of "0 MB".
+- Fixed: "Open file location" on a game stored on a sleeping drive no longer holds up the music, settings and app launches until the drive wakes.
+- Fixed: in the Stage and Headline layouts, a long list of games or apps now goes onto more lines instead of running off the edge of the screen.
+- Fixed: Output and Mic can still be clicked in Stage and Headline after you hide the clock card or the music player.
+- Fixed: after resizing the Home widgets in Edit look, clicks on your to-do list and in its typing box land where they should.
+- Fixed: hiding the music player or the clock card no longer leaves an invisible album cover that still reacts to clicks.
+- Fixed: searching Settings for "theme" shows the ready-made themes with their pictures, and your own presets too.
+- Fixed: text left in the Tweaks search box no longer shows up as a search when you open Settings.
+- Fixed: searching for "Pinned apps" with duskscape.'s taskbar off now says it needs the taskbar, instead of opening an empty page.
+- Fixed: opening "Hide the taskbar on some pages" from Settings' search now opens the Taskbar page with its More part unfolded, so the setting is there.
+- Fixed: searching for "Hide the taskbar on some pages" now says what is in its way instead of "Nothing found."
+- Fixed: a screenshot started from search no longer has duskscape.'s own "Starting the snipping tool" message in the picture.
+- Fixed: the Clipboard tab in search always opens with the newest text picked, so Enter can't copy an old one you can't see.
+- Fixed: search no longer offers "Run as administrator" for .msi and .ps1 files, where Windows can't do it and nothing opened.
+- Fixed: apps whose name starts with an accented letter now sit under the right letter in the A-Z list, instead of splitting it with a # heading.
+- Fixed: opening the taskbar's size setting from search now shows that setting. It is called "Taskbar size" now.
+- Fixed: the privacy note that comes with duskscape. now also says that Lyrics looks songs up online, on LRCLIB.
+- Fixed: a backup with very large background pictures can always be restored; a picture that does not fit is left out and you are told.
+- Fixed: adding the Bold file of a font no longer deletes the Regular one you added before.
+- Fixed: a good picture saved with the wrong file ending (a WEBP named .jpg, for example) can now be added in Edit look, as a background and as a layer.
+- Fixed: "Start with Windows" now shows off if duskscape. was disabled in Task Manager, and switching it on really makes it start again.
+- Fixed: "Start with Windows" now also works when your user folder's name has letters from another alphabet.
+- Fixed: with Up next set to an icon, the Music page now always has its queue button, not only after the queue was opened once from Home.
+- Fixed: picking a song from the queue no longer makes Up next disappear for a while when Windows spells the song's name a little differently.
+- Fixed: the clock's panel now shows your current notifications even while a game or video fills another monitor.
+- Fixed: clicking the clock or the "^" button again now closes its panel instead of closing and reopening it.
+- Fixed: after switching the sound output or microphone, the volume and mute shown are the new device's right away, so the mouse wheel no longer puts the old device's level on it.
+- Fixed: muting a program in the volume mixer now silences all of its sounds, even when some were muted already.
+- Fixed: when more programs make sound than fit on the screen, the volume mixer can now be scrolled with the mouse wheel over a program's name.
+- Fixed: the Games page now updates "Jump back in", the last played time and the playtime when you come back from a game.
+- Fixed: "Remove from games" no longer shows for installed Steam games, where it only deleted the cover you chose and the Home tile while the game stayed on the page.
+- Fixed: Game mode no longer mistakes a full-screen video in a Store app such as Media Player for a game, and profiles made for Store games are now followed.
+- Fixed: duskscape. no longer keeps every game's cover ready in memory all the time, only the first screenful, which saves memory with a big game library.
+- Fixed: middle click, "Close active window" and "End task" on a taskbar icon now act on the window you used last, not a random one, when none of that app's windows is in front.
+- Fixed: Discord and similar apps pinned in Windows no longer show twice on the taskbar, once as a pin and once as an open app.
+- Fixed: apps like Discord that you pinned from duskscape.'s own taskbar keep working after they update, and a dead pin can be pinned again.
+- Fixed: some programs' icons in the "^" panel could ignore a click or a right-click.
+- Fixed: on a small or scaled screen, the song title on the taskbar now makes room before the last open apps are cut off.
+- Fixed: in the Neon style, the pink shard at the bottom left of another monitor no longer breaks where it meets the taskbar.
+- Fixed: a taskbar that hides itself no longer slides across the monitor next to it; on that side it now just disappears and comes back.
+- Fixed: with Animations off, song lyrics now keep up with the singing instead of moving only once a second.
+- Fixed: long Chinese and Japanese lyric lines now wrap onto new rows and fill in letter by letter instead of running off the screen.
+- Fixed: lyrics timed by syllable no longer show a gap in the middle of a word.
+- Fixed: a song could stay on "No lyrics", or use another version's timing, when Windows was slow to report its length after a skip.
+- Fixed: in the Focus layout, the old lyric line no longer flashes back just before the singing starts again after a long break.
+- Fixed: Arabic and Hebrew lyrics now show their words in the right order, from right to left.
+- **Lyrics and karaoke.** Turn on Lyrics in Settings > Music, then the microphone by the music buttons: every line beside the cover, filling in word by word. Click a line to jump there. The song's name is looked up on LRCLIB, so it is off until you turn it on.
+- **Afterglow, a new theme:** black, with a soft light round the screen's edge, and the cover alone in the middle. A bar of light goes slowly round the cover, faster when the song gets loud or hits a beat, slower when it is quiet, and the Music page shows the cover much bigger in this look. With Lyrics on, the words pop in as they are sung.
+- New layout "Focus": just the clock, the cover (or the words) and the music buttons.
+- **The moving ink runs with the song:** it slows down in the quiet parts, speeds up in the loud ones and gets a push on every beat. With nothing playing it moves as it always did.
+- New background "Edge light", and a switch that makes the cover glitch on big beats. Both can be used with any theme.
+- **A calmer Tweaks page.** It works like Settings now: a short list, click a group to open it. The stronger tweaks are under More in each group, and "Details" shows while the mouse is on a tweak.
+- **Right-click the background** for one menu: New folder, Display settings, Personalize, Open in Terminal, duskscape.'s settings and Close duskscape. "Show more options" opens everything Windows' own menu has (View, Sort by, Paste, New, and what other programs add) in one click, in duskscape.'s look.
+- **Save as preset:** Settings > Themes keeps your look as a picture you can click to get back. Resetting or trying other themes never touches it; only Delete does.
+- Maximised windows fill the screen up to the bar, whichever side it is on. Windows' own setup is put back when duskscape. closes.
+
 ## 1.0.1 (2026-12-26)
 
 - **Moving ink, a new background.** Two kinds: ink in water, and pools of ink with bubbles. Off until you pick it in Settings > Background > Moving ink.

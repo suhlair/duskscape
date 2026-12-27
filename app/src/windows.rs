@@ -48,17 +48,17 @@ unsafe extern "system" fn window_rules(hwnd: isize, msg: u32, w: usize, l: isize
 
 // Hands the memory pages duskscape. is not using right now back to Windows, so a game or another app can have
 // them (if duskscape. needs one again, it comes back from Windows' standby list, near instantly).
-pub fn trim_memory() { trim_over(0) }
-// From the top of this window to the bottom of its monitor, in CSS pixels (at least h): the whole screen below it, the
-// taskbar's strip included. Home, the taskbar and the backdrops measure the album glow over this, so they line up.
-// how much of its monitor lies from the top of this window down (less than the window's height while the taskbar is sliding away)
-pub fn from_top(hwnd: isize, k: f32) -> Option<f32> {
+pub fn trim_memory() { trim_over(0); }
+// where this window is on its monitor, from its top left corner (moving while the taskbar slides away)
+pub fn seat(hwnd: isize, k: f32) -> Option<(f32, f32)> {
     unsafe {
         let mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, monitor: Rect::default(), work: Rect::default(), flags: 0 };
         let mut me = Rect::default();
-        (GetWindowRect(hwnd, &mut me) != 0 && GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) != 0).then(|| (info.monitor.b - me.t) as f32 / k)
+        (GetWindowRect(hwnd, &mut me) != 0 && GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) != 0).then(|| ((me.l - info.monitor.l) as f32 / k, (me.t - info.monitor.t) as f32 / k))
     }
 }
+// From the top of this window to the bottom of its monitor, in CSS pixels (at least h): the whole screen below it, the
+// taskbar's strip included. Home, the taskbar and the backdrops measure the album glow over this, so they line up.
 pub fn to_screen_end(hwnd: isize, k: f32, h: f32) -> f32 {
     unsafe {
         let mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, monitor: Rect::default(), work: Rect::default(), flags: 0 };
@@ -112,9 +112,21 @@ pub fn process_tree() -> Vec<(u32, u32, String)> {
     }
     list
 }
-// The same, when duskscape. is using more than `mb` MB of RAM right now (0: whatever it uses). Run once a minute
-// (main.rs), it keeps duskscape. small the whole time, not only once it is hidden.
-pub fn trim_over(mb: usize) {
+// The minute's check: is this much RAM (MB) a spike to hand back? Only once per rise: what is there again a minute after a trim is really in use, and trimming
+// that every minute made duskscape. fetch it all back each time, a hitch in the next page change ("sometimes laggy", with a video background).
+pub fn spike(mb: usize, usual: &mut usize, trimmed: &mut bool) -> bool {
+    if std::mem::take(trimmed) { *usual = mb; return false; }
+    if mb > 60.max(*usual * 13 / 10) { *trimmed = true; return true; }
+    *usual = (*usual).min(mb); false
+}
+#[test]
+fn a_spike_is_trimmed_once() {
+    let (mut usual, mut trimmed) = (0, false);
+    let got: Vec<bool> = [50, 90, 85, 88, 90, 130, 90, 50, 70].map(|mb| spike(mb, &mut usual, &mut trimmed)).into();
+    assert_eq!(got, [false, true, false, false, false, true, false, false, true]);
+}
+// Hands memory back when duskscape. is using more than `mb` MB of RAM right now (0: whatever it uses); gives how many MB it was
+pub fn trim_over(mb: usize) -> usize {
     #[link(name = "kernel32")]
     extern "system" {
         fn K32EmptyWorkingSet(h: isize) -> i32;
@@ -123,12 +135,13 @@ pub fn trim_over(mb: usize) {
     unsafe {
         {
             let h = OpenProcess(0x0100 | 0x0400 | 0x0010, 0, GetCurrentProcessId()); // set quota, query, read (its memory counters)
-            if h == 0 { return; }
+            if h == 0 { return 0; }
             // PROCESS_MEMORY_COUNTERS: cb + page faults (two u32 = one usize here), peak working set, working set, ...
             let mut c = [0usize; 9]; c[0] = 72; // (cb = 72, the struct's size on 64-bit; the page-fault count shares that usize)
-            let over = mb == 0 || K32GetProcessMemoryInfo(h, &mut c, 72) != 0 && c[2] > mb << 20;
-            if over { K32EmptyWorkingSet(h); }
+            let got = K32GetProcessMemoryInfo(h, &mut c, 72) != 0;
+            if mb == 0 || got && c[2] >> 20 > mb { K32EmptyWorkingSet(h); }
             CloseHandle(h);
+            c[2] >> 20
         }
     }
 }

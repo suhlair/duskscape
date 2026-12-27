@@ -50,7 +50,7 @@ $Tweaks = @(
      reg = @((Reg 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' 'SwapEffectUpgradeEnable=1;')) }
   @{ id = 'gamemode'; group = 'Faster games'; level = 'safe'; rec = $true; stock = $true; name = 'Game Mode'
      gain = 'Windows gives the game you are playing first call on the PC and holds back updates meanwhile.'
-     reg = @((Reg 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 $null 1)) }
+     reg = @((Reg 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 0 1)) }   # (off = 0: with the value gone, Windows has it on)
   @{ id = 'gamedvr'; fits = { param($pc) if ($pc.gaming) { 'You have a graphics card made for games.' } }; group = 'Faster games'; level = 'safe'; name = 'No background game recording'
      gain = 'Windows stops quietly recording your games, which gives back a few frames.'
      cost = 'Game Bar clips stop. Windows may ask for an "ms-gamingoverlay" app if a game or controller opens Game Bar.'
@@ -578,7 +578,7 @@ if ($Hardware) {
   if ($gpus.Count -ge 2 -and ($gpus -match 'NVIDIA|GeForce|Radeon RX|Arc A|Arc B') -and ($gpus -match 'Intel\(R\) (UHD|Iris|Graphics)|AMD Radeon\(TM\) Graphics|Radeon Graphics$')) {
     Tip 'do' 'Two graphics chips: games should use the fast one' 'This PC has a built-in graphics chip as well as the graphics card. A game left on the built-in one can run at half the frame rate or worse. Settings > System > Display > Graphics: add each game, choose Options, then High performance.' }
   Tip 'info' 'Check your screen''s refresh rate' 'A 144 Hz screen left at 60 Hz wastes half of it. Settings > Display > Advanced display, and pick the highest refresh rate in the list.'
-  Tip 'info' 'Fewer startup apps' 'Each app that opens with Windows slows sign-in and keeps using memory. The Startup apps tab on this page shows them; switch off what you do not need straight away.'
+  Tip 'info' 'Fewer startup apps' 'Each app that opens with Windows slows sign-in and keeps using memory. Startup apps, on the Tweaks page, shows them; switch off what you do not need straight away.'
   $age = ((Get-Date) - $bios.ReleaseDate).Days
   if ($age -gt 730) { Tip 'info' "BIOS is from $($bios.ReleaseDate.ToString('MMMM yyyy'))" "A newer one from $($board.Manufacturer) can fix stability and memory problems, but only update if something is wrong or a new part needs it. A power cut during the update can leave the board unable to start." }
   Out @{ pc = @{ cpu = $cpu; memory = "$gb GB$(if ($ddr) { " $ddr" }), $($ram.Count) stick(s), $mhz MHz"; graphics = ($gpus -join ', '); board = "$($board.Manufacturer) $($board.Product)"; laptop = $laptop }; tips = $tips }

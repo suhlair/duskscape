@@ -16,39 +16,41 @@ impl Home {
         let fly = self.fly_pages();
         let none = !self.song.get("title").truthy();
         let ph = h - self.bottom_pad;
-        let mw = (w - 112.0).min(1100.0);
+        let side = self.media_side(w, h); // (the cover's)
+        let mw = (w - 112.0).min(700.0 + side);
         let mx = (w - mw) / 2.0;
         let go = |i: usize, y: f32| { let o = if fly == 0.0 { 0.0 } else { (1.0 - crate::anim::after(("page.fly", i), [0.0, 0.15, 0.22, 0.35, 0.42][i], 0.45, 0.9)) * fly };
-            match i { 0 => fr.shift(-o * (mx + 440.0), fr.pg_dy), 1 | 2 => fr.shift(o * (w - mx - 456.0 + 40.0), fr.pg_dy), _ => fr.shift(0.0, fr.pg_dy + o * (h - y + 40.0)) } }; // (each starts 40px past the screen's edge; y: where that part lands)
-        let tw = mw - 400.0 - 56.0;
+            match i { 0 => fr.shift(-o * (mx + side + 40.0), fr.pg_dy), 1 | 2 => fr.shift(o * (w - mx - side - 56.0 + 40.0), fr.pg_dy), _ => fr.shift(0.0, fr.pg_dy + o * (h - y + 40.0)) } }; // (each starts 40px past the screen's edge; y: where that part lands)
+        let tw = mw - side - 56.0;
         let title = if none { "Nothing playing".to_string() } else { self.song.get("title").str().to_string() };
         let artist = if none { String::new() } else { let a = self.song.get("artist").str(); if a.is_empty() { self.song.get("album").str().to_string() } else { a.to_string() } };
         let tlh = lu(50.6); // 44px, line-height 1.15, at most two lines
         let (tl, tn) = gfx::lines(&f.m_title, &title, tw, tlh, -0.88, 2).map(|(l, n)| (Some(l), n as f32)).unwrap_or((None, 1.0));
         let alh = lu(30.8);
         let col_h = 2.0 * tlh + 8.0 + alh + 30.0 + 25.0 + 14.0 + 68.0; // title, artist, the time row, the buttons
-        let row_h = col_h.max(400.0);
+        let row_h = col_h.max(side);
         let my = (10.0 + ((ph - 34.0) - row_h) / 2.0).max(10.0); // the page's padding: 10 above, 24 below
         // the cover and its shadow
-        go(0, my + (row_h - 400.0) / 2.0);
-        let cy = my + (row_h - 400.0) / 2.0;
+        go(0, my + (row_h - side) / 2.0);
+        let cy = my + (row_h - side) / 2.0;
         let off = if self.beta("nowplaying") { 30.0 } else { 10.0 };
         let (st_mp, mp_r) = ed("music", "#p-media", "Music player", rect(mx, my, mw, row_h));
         let sc_mp = begin(rt, &st_mp, mp_r); st_mp.decor_r(rt, mp_r, 22.0);
-        let p_cov = part("cover", "#p-media .np-art", "Album cover", rect(mx, cy, 400.0, 400.0), 22.0);
-        let cr = sn(rect(mx, cy, 400.0, 400.0));
+        let p_cov = part("cover", "#p-media .np-art", "Album cover", rect(mx, cy, side, side), 22.0);
+        let cr = sn(rect(mx, cy, side, side));
         self.rings_at((p_cov.vis.left + p_cov.vis.right) / 2.0, (p_cov.vis.top + p_cov.vis.bottom) / 2.0, p_cov.vis.right - p_cov.vis.left, w, h, false);
         if self.beta("visualizer") || self.no_cover() { self.bars(rt, cr, p_cov.st.rad(22.0), acc); self.mid_vinyl(rt, cr, none, k, acc); } // (look switch "visualizer": bars instead of the cover)
-        else if self.beta("vinyl") { gfx::vinyl(rt, if none { None } else { self.label(rt, 400.0 * 0.72, k) }.as_ref(), cr, self.spin(), if gfx::neon() { acc } else { hex("#ffffff1f", 1.0) }); } // (look switch "vinyl": a record, the cover its label)
+        else if self.beta("vinyl") { gfx::vinyl(rt, if none { None } else { self.label(rt, side * 0.72, k) }.as_ref(), cr, self.spin(), if gfx::neon() { acc } else { hex("#ffffff1f", 1.0) }); } // (look switch "vinyl": a record, the cover its label)
         else if gfx::neon() { crate::neon::cover(rt, if none { None } else { self.media_cover.as_ref() }, cr, acc, gfx::second_now()); } else { // (Style "Neon": the cut-corner cover, as on Home)
-        if let Some((b, pad)) = &self.media_shadow { gfx::draw(rt, b, rect(mx - pad, cy + off - pad, 400.0 + 2.0 * pad, 400.0 + 2.0 * pad), 1.0); }
+        if crate::nink::on(&self.s, false) && crate::nink::edge(&self.s) { if !p_cov.st.hidden() && !st_mp.hidden() { let (at, z) = crate::neditor::seen(rt, cr); self.light_at(at, p_cov.st.rad(22.0) * z, w, h); } } // (a light round it instead of a shadow, where it shows: flying in, or moved in Edit look; none round a hidden cover)
+        else if let Some((b, pad)) = &self.media_shadow { gfx::draw(rt, b, rect(mx - pad, cy + off - pad, side + 2.0 * pad, side + 2.0 * pad), 1.0); }
         gfx::fill(rt, cr, p_cov.st.rad(22.0), hex("#1c1c21", 1.0));
         if let (Some(b), false) = (&self.media_cover, none) { gfx::draw_rounded(rt, b, cr, p_cov.st.rad(22.0)); }
         }
         p_cov.end(rt);
         // the song
         go(1, my + (row_h - col_h) / 2.0);
-        let tx = mx + 456.0;
+        let tx = mx + side + 56.0;
         let ty = my + (row_h - col_h) / 2.0 + (2.0 - tn) * tlh; // room for two title lines is always kept and a one-line title sits at its bottom, so the artist, bar and buttons never move between songs
         { let (st, r) = ed("songtitle", "#p-media .np-title", "Song title", rect(tx, ty, tw, tn * tlh)); let sc = begin(rt, &st, r); st.decor(rt, r);
           let own = st.font(&f.m_title).and_then(|fo| gfx::lines(&fo, &title, tw, st.lh(&f.m_title, tlh), -0.88, 2).map(|x| x.0));
@@ -77,7 +79,7 @@ impl Home {
         go(4, y0 + 25.0 + 14.0);
         let y1 = y0 + 25.0 + 14.0;
         let mut bxs = vec![(54.0, PREV, Hit::Prev), (68.0, if !none && self.song.get("playing").truthy() { PAUSE } else { PLAY }, Hit::Toggle), (54.0, NEXT, Hit::Next)];
-        if self.has("queue") && !self.queue_list.is_empty() { bxs.push((54.0, QUEUE, Hit::Queue)); } // (nothing queued: no button, as on Home)
+        if self.has("queue") && (self.queue_style() != "line" || !self.queue_list.is_empty()) { bxs.push((54.0, QUEUE, Hit::Queue)); } // (as on Home: the line goes away with nothing queued; an icon always shows, as its list is only read at the click)
         let mut x = tx;
         for (i, (d, icon, hit)) in bxs.iter().enumerate() {
             let up = lift(*hit);

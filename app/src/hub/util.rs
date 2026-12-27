@@ -23,6 +23,12 @@ pub fn js_len(s: &str) -> usize { s.encode_utf16().count() }
 pub fn js_slice(s: &str, n: usize) -> String { let mut used = 0; s.chars().take_while(|c| { used += c.len_utf16(); used <= n }).collect() }
 pub fn js_trim(s: &str) -> &str { s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') }
 pub fn js_round(v: f64) -> f64 { (v + 0.5).floor() }                                        // Math.round (halves go up)
+// a Chinese or Japanese letter that stands as a word of its own in lyrics (written without spaces); not the small kana, which belong to the letter before them
+pub fn alone(c: char) -> bool {
+    let k = if ('\u{30a1}'..='\u{30f6}').contains(&c) { c as u32 - 0x60 } else { c as u32 }; // (katakana: the same places as hiragana)
+    match k { 0x3041 | 0x3043 | 0x3045 | 0x3047 | 0x3049 | 0x3063 | 0x3083 | 0x3085 | 0x3087 | 0x308e | 0x3095 | 0x3096 => false,
+        0x3042..=0x3094 | 0x30f7..=0x30fa | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0xff66 | 0xff71..=0xff9d | 0x20000..=0x3ffff => true, _ => false }
+}
 // "+text" used as a place in a list: Some(n) for a whole number 0 or over ("" counts as 0, as in JavaScript)
 pub fn js_index(s: &str) -> Option<usize> {
     let t = js_trim(s);

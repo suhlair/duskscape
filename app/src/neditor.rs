@@ -149,7 +149,7 @@ pub fn place_hits<T>(hits: &mut [(D2D_RECT_F, T)], spots: &[Spot], other: impl F
 // where `r` is seen on screen: through the page's scroll and zoom and any moved thing it is being drawn inside
 pub fn seen(rt: &ID2D1RenderTarget, r: D2D_RECT_F) -> (D2D_RECT_F, f32) {
     let mut m = Matrix3x2::default();
-    unsafe { rt.GetTransform(&mut m); }
+    unsafe { rt.GetTransform(&mut m); } let b = gfx::BASE.get(); m.M31 -= b.0; m.M32 -= b.1;
     (D2D_RECT_F { left: r.left * m.M11 + m.M31, right: r.right * m.M11 + m.M31, top: r.top * m.M22 + m.M32, bottom: r.bottom * m.M22 + m.M32 }, m.M11)
 }
 // One thing about to be drawn at `r`: its Edit look, its box (with a dragged size), and its Spot noted. The caller
@@ -244,7 +244,7 @@ const LIVE: [(&str, &str); 4] = [("weather", "Weather"), ("cal", "Calendar"), ("
 // layout Empty's parts, added back whole (settings.blankParts; hub\settings.rs BLANK_PARTS)
 const WHOLE: [(&str, &str); 8] = [("clock", "Clock and date"), ("apps", "Apps"), ("music", "Music player"), ("sound", "Sound (Output and Mic)"), ("games", "Games"), ("widgets", "Widgets"), ("folders", "Folders"), ("top", "Top strip (pages, menu, power)")];
 // the Add list's lines: every one, but "Whole part" only on Home in layout Empty
-fn adds(s: &J) -> Vec<usize> { (0..ADD.len()).filter(|&i| ADD[i].0 != "whole" || s.get("layout").str() == "blank").collect() }
+fn adds(s: &J, page: &str) -> Vec<usize> { (0..ADD.len()).filter(|&i| ADD[i].0 != "whole" || page == "home" && s.get("layout").str() == "blank").collect() }
 #[derive(Clone, Copy, PartialEq)]
 enum B { Head, Prev, Next, Done, Undo, Redo, Add, AddItem(usize), One, All, Part, Crumb(usize), Ctl(&'static str), X(&'static str), Num(&'static str), ResetBox, ResetPart, ResetAll, Hide,
     Fwd, Back, Dup, Del, SaveW, ExportW, Apart, Other, EveryPage, FontAll, FontX(usize), Icon(u32), IconBox, IconClose, Quiet }
@@ -677,7 +677,7 @@ impl Editor {
                 out.push(Action::Redraw); out
             }
             B::Ctl(f) => match rows(self.kind(s)).iter().find(|r| r.f == f).map(|r| r.kind) {
-                Some(Kind::Color) => vec![Action::Dialog(format!("color:ed:c:{f}"), if m.get(f).str().is_empty() { "#000000".into() } else { m.get(f).str().to_string() })],
+                Some(Kind::Color) => vec![Action::Dialog(format!("color:ed:c:{f}:{}", self.key), if m.get(f).str().is_empty() { "#000000".into() } else { m.get(f).str().to_string() })],
                 Some(Kind::Font) => { self.font_for = "font"; vec![Action::Menu("ed:font".into(), DropDown::new(Self::font_items(s, "(normal)"), m.get("font").str()).labels())] }
                 Some(Kind::Pick(l)) => vec![Action::Menu(format!("ed:pick:{f}"), l.iter().map(|i| i.1.to_string()).collect())],
                 Some(Kind::Check) => { let on = m.get(f) == &J::Bool(true); self.change(s, f, Some(J::Bool(!on))) }
@@ -744,7 +744,8 @@ impl Editor {
     // the font list: normal, "Add a font…", your own, then Windows'
     fn font_items(s: &J, first: &str) -> Vec<(String, String)> {
         let mut items = vec![(String::new(), first.to_string()), ("+".to_string(), "Add a font\u{2026}".to_string())];
-        items.extend(s.get("fonts").arr().iter().map(|f| (f.get("name").str().to_string(), format!("{}  \u{b7}  yours", f.get("name").str()))));
+        let own = s.get("fonts").arr();
+        items.extend(own.iter().enumerate().filter(|(i, f)| !own[..*i].iter().any(|o| o.get("name") == f.get("name"))).map(|(_, f)| (f.get("name").str().to_string(), format!("{}  \u{b7}  yours", f.get("name").str()))));
         items.extend(FONTS.iter().map(|f| (f.to_string(), f.to_string())));
         items
     }
@@ -842,8 +843,7 @@ impl Editor {
                 Ok(name.into_bytes())
             }
             "ed:picfile" => { // a picture: the hub keeps a copy (data\decor); its name there and its size
-                let ctype = match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "gif" => "image/gif", _ => "" };
-                let b = crate::hub::util::read_max(&path, 8 << 20).filter(|_| !ctype.is_empty()).ok_or("That is not a PNG, JPG, WEBP or GIF picture of 8 MB at most")?;
+                let (b, ctype) = crate::hub::util::read_max(&path, 8 << 20).and_then(|b| crate::hub::look::picture_type(&b).map(|t| (b, t))).ok_or("That is not a PNG, JPG, WEBP or GIF picture of 8 MB at most")?;
                 let (pw, ph) = gfx::size_of(&b).filter(|p| p.0 > 0 && p.1 > 0).ok_or("That picture can't be read")?;
                 let r = crate::net::send_bin("/decor/picture", ctype, &b).map(|r| J::parse(&String::from_utf8_lossy(&r))).filter(|r| !r.get("file").str().is_empty()).ok_or("Could not add that picture")?;
                 Ok(r.set("w", num(pw as f32)).set("h", num(ph as f32)).js().into_bytes())
@@ -851,14 +851,17 @@ impl Editor {
             _ => Ok(path.into_bytes()),
         }
     }
-    // a colour picked in Windows' window ("c:FIELD"), a line picked in a list, a file picked, a picture's or font's bytes
+    // a colour picked in Windows' window ("c:FIELD:KEY"), a line picked in a list, a file picked, a picture's or font's bytes
     pub fn on_net(&mut self, what: &str, body: Vec<u8>, s: &mut J) -> Vec<Action> {
         if let Some(f) = what.strip_prefix("pic:") { self.decor.has_pic(f, &body); return vec![Action::Redraw]; }
         if let Some(f) = what.strip_prefix("font:") { self.decor.has_font(f, &body, s); self.fonts = None; return vec![Action::Redraw]; }
         let text = String::from_utf8_lossy(&body).to_string();
-        if let Some(field) = what.strip_prefix("c:") {
-            if text.len() == 7 && text.starts_with('#') { return self.change(s, &field.to_string(), Some(J::Str(text.to_lowercase()))); }
-            return vec![];
+        if let Some((field, key)) = what.strip_prefix("c:").and_then(|w| w.split_once(':')) {
+            if text.len() != 7 || !text.starts_with('#') { return vec![]; }
+            let own = std::mem::replace(&mut self.key, key.to_string()); // (for what it was picked for, not what has been clicked meanwhile; that thing gone: nothing)
+            let out = if self.dc().is_some() && self.mine(s) == J::Null { vec![] } else { self.change(s, field, Some(J::Str(text.to_lowercase()))) };
+            self.key = own;
+            return out;
         }
         if let Some(f) = what.strip_prefix("pick:") {
             let l: &[(&str, &str)] = if f == "what" { &crate::npieces::STATS } else { &crate::npieces::SHOWS };
@@ -1201,7 +1204,7 @@ impl Editor {
         gfx::fill(rt, gfx::snap(rect(p.left + 1.0, p.top + hh - 1.0, pw - 2.0, 1.0), k), 0.0, hex("#ffffff14", 1.0));
         // the Add list, under its button
         if self.add_open {
-            let list = adds(s);
+            let list = adds(s, &self.decor.page);
             let lh_all = list.len() as f32 * 30.0 + 10.0;
             let top = if cy + bh + 4.0 + lh_all > h - 8.0 { (cy - 4.0 - lh_all).max(8.0) } else { cy + bh + 4.0 }; // (no room under the button: it opens upward)
             let r = gfx::snap(rect((ax + bw_of("+ Add") - 200.0).max(0.0), top, 200.0, lh_all), k);
@@ -1341,6 +1344,9 @@ mod tests {
         let at = Editor::state(&s); e.font_for = "font"; e.font_to = Some(("dc:d1".into(), "font")); e.key = "music".into(); e.on_net("fontfile", b"Georgia".to_vec(), &mut s);
         assert_eq!((s.get("decor").at(0).get("font").str(), e.key.as_str(), styles(&s).get("music")), ("Georgia", "music", &J::Null)); e.undo(&mut s, false); assert_eq!(Editor::state(&s), at);
         e.font_to = Some(("dc:gone".into(), "font")); e.on_net("fontfile", b"Georgia".to_vec(), &mut s); assert_eq!(Editor::state(&s), at); e.key = "dc:d1".into();
+        // ...and so does a colour
+        e.key = "music".into(); e.on_net("c:color:dc:d1", b"#AABBCC".to_vec(), &mut s); assert_eq!((s.get("decor").at(0).get("color").str(), e.key.as_str(), styles(&s).get("music")), ("#aabbcc", "music", &J::Null)); e.undo(&mut s, false);
+        e.on_net("c:color:dc:gone", b"#AABBCC".to_vec(), &mut s); assert_eq!(Editor::state(&s), at); e.key = "dc:d1".into();
         // a typed number is taken when "Save as widget" is pressed, and the name box then stays open for a second press
         e.button(B::Num("w"), &mut s); for c in ["3", "0", "0"] { e.key(c, false, false, &mut s); }
         e.panel = rect(0.0, 0.0, 300.0, 300.0); e.btns = vec![(rect(0.0, 0.0, 50.0, 20.0), B::SaveW)]; e.mouse = Some((5.0, 5.0));

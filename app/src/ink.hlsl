@@ -1,8 +1,8 @@
 // The moving ink (nink.rs), a background of its own: drops of ink pulled into threads by water, or pools of ink with bubbles.
 cbuffer C : register(b0) {                // (the same fields as rings.hlsl's: both are sent the same way)
   float2 size; float time; float fade;    // picture size in pixels; seconds; 0..1, how much of the ink shows
-  float beat; float kind; float lines; float glow; // kind: 3 in water, 4 bubbles; the others: not used here
-  float2 mid_; float round_; float long_;
+  float beat; float kind; float head; float lit; // beat: the hit ringing now, 0..1 (the edge light); kind: 3 in water, 4 bubbles, 5 the edge light. The light round the album cover: head, how far round its middle is (0..8, half a side each), lit, how much of it shows
+  float2 seat; float half_; float corner;   // the cover: its middle, half its side, its corners' radius
   float4 main_, second, none;             // the main ink and the second one
   float4 bars[10];
 };
@@ -89,9 +89,30 @@ float3 pour(float3 c, float2 p, float k, float level, float3 tint) {
   }
   return lerp(c, s, smoothstep(-px, px, d));
 }
+// ---- the edge light ---- (black, with light running round the screen's border; a hit makes it flare inward)
+float3 rim(float2 p, float wide) {
+  float2 q = float2(wide, 1) - abs(p); float r = .03; float2 k = max(r - q, 0);
+  float d = max(min(max(q.x, r), max(q.y, r)) - length(k), 0); // (how far in from the border, its corners rounded)
+  float2 u = normalize(p / float2(wide, 1) + 1e-5); float t = time * .22; // (a place on the border is a direction: no seam where it closes)
+  float run = noise(u * 1.7 + float2(t, -t * .7)) * .65 + noise(u * 3.1 - float2(t * 1.3, t) + 9) * .35; run = smoothstep(.28, .78, run);
+  float far = .013 + .020 * run + .018 * beat * (.35 + run), lit = .07 + .62 * run + .16 * beat; // (softer than the light round the cover)
+  float wisp = .72 + .56 * noise(float2(dot(u, float2(3, 5)) * 2.3 + t * 2, d * 9 - time * .35));
+  float3 c = lerp(main_.rgb, second.rgb, smoothstep(.30, .72, noise(u * 1.3 + float2(-t * .8, t * .5) + 4)));
+  return c * lit * (exp(-d / far) * .62 * wisp + exp(-d / .26) * (.03 + .02 * beat)) + lerp(c, 1, .30) * lit * .80 * exp(-d / .0055);
+}
+// a bar of light half a side long, going round the album cover: brightest along the cover's edge, fading outward and towards its two ends
+float3 round_cover(float2 p) {
+  p -= seat; float2 q = abs(p) - half_ + corner; float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - corner; // (how far out from the cover's edge; below 0 is under the cover)
+  float2 u = p / max(max(abs(p.x), abs(p.y)), 1e-4); // (the place on the edge it belongs to, clockwise from the top left corner)
+  float at = u.y > .9999 ? 1 + u.x : u.x > .9999 ? 3 - u.y : u.y < -.9999 ? 5 - u.x : 7 + u.y;
+  float off = abs(frac((at - head) / 8 + .5) - .5) * 8, bar = smoothstep(.95, .10, off), o = max(d, 0);
+  float3 c = lerp(main_.rgb, second.rgb, smoothstep(0, 1, .5 + .5 * sin(head * .785)));
+  return lit * smoothstep(-.02, 0, d) * bar * (c * (.85 * exp(-o / .030) + .22 * exp(-o / .110)) + lerp(c, 1, .55) * 1.1 * exp(-o / .0045));
+}
 float4 ps(float4 on_card : SV_Position, float4 scene : SCENE_POSITION) : SV_Target {
   float2 at = floor(scene.xy) + .5, p = float2(at.x * 2 - size.x, size.y - at.y * 2) / size.y; float3 c = .046;
-  [branch] if (kind < 3.5) c = water(p, max(size.x / size.y, .62));
+  [branch] if (kind > 4.5) { c = rim(p, size.x / size.y) + .008; if (lit > 0) c += round_cover(p); c = c * fade + .008 * (1 - fade); }
+  else [branch] if (kind < 3.5) c = water(p, max(size.x / size.y, .62));
   else { float3 dark = c; if (size.x < size.y) p *= 1.25; c = pour(pour(c, p, 1, .525, main_.rgb * float3(.90, .86, .82)), p + .3, 2, .560, main_.rgb * float3(.94, .92, .82)); c = lerp(dark, c, fade); }
   c += (frac(sin(dot(at, float2(12.9898, 78.233))) * 43758.5453) - .5) / 170; // hides colour bands
   return float4(saturate(c), 1);

@@ -46,6 +46,38 @@ fn point_at(items: &J, renamed: &[(String, String)]) -> J {
 }
 // the look kept from before the first theme ("Put my old look back"), if there is one
 fn old_look() -> Option<J> { std::fs::read(data("theme-undo.json")).ok().and_then(|b| J::strict(&text_of(&b))) }
+// Your presets: looks you saved under a name, kept until you delete them (data\presets: ID.json {name, look}, ID.img the background picture, ID.jpg how it looks)
+fn preset_file(id: &str, ext: &str) -> String { join(&[&data("presets"), &format!("{id}.{ext}")]) }
+fn presets() -> Vec<(String, J)> {   // (oldest first: an id is the time it was saved)
+    let mut ids: Vec<String> = names(&data("presets")).unwrap_or_default().iter().filter_map(|f| f.strip_suffix(".json")).filter(|i| is_id80(i)).map(|i| i.to_string()).collect(); ids.sort();
+    ids.into_iter().filter_map(|i| { let p = std::fs::read(preset_file(&i, "json")).ok().and_then(|b| J::strict(&text_of(&b)))?; p.get("look").is_obj().then_some((i, p)) }).collect()
+}
+// A preset's own copy of its background video or GIF (data\presets\ID.mp4...): yours in Downloads can be moved or deleted, and the look must still come back whole.
+// On the same drive it is a second name for the same bytes (a hard link): no more disk used, there at once, and it stays when the first name goes.
+fn preset_video(id: &str) -> Option<String> { names(&data("presets")).unwrap_or_default().into_iter().find(|f| f.strip_prefix(id).is_some_and(|e| e.starts_with('.') && settings::is_video(e))).map(|f| join(&[&data("presets"), &f])) }
+fn keep_video(id: &str, v: &str) -> bool {
+    let low = v.to_lowercase(); if v.is_empty() || preset_video(id).is_some() { return true; }
+    if !settings::is_video(&low) || !exists(v) { return false; }
+    let to = preset_file(id, low.rsplit('.').next().unwrap_or("mp4"));
+    let part = format!("{to}.part"); // (another drive: a real copy, under its own name only once it is whole)
+    std::fs::hard_link(v, &to).is_ok() || std::fs::copy(v, &part).is_ok() && std::fs::rename(&part, &to).is_ok() || { let _ = std::fs::remove_file(&part); false }
+}
+// the copies whose preset is gone; one still on screen, or in the look kept for "Put my old look back", or in another preset, waits
+fn sweep_videos() {
+    let all = presets(); let mut used: Vec<String> = all.iter().map(|p| p.1.get("look").get("wallVideo").str().to_string()).collect();
+    { let h = st(); for k in ["wallVideo", "wallVideo2"] { used.push(h.settings.get(k).str().to_string()); } } if let Some(o) = old_look() { used.push(o.get("wallVideo").str().to_string()); }
+    let files = names(&data("presets")).unwrap_or_default(); if files.iter().filter(|f| f.ends_with(".json")).count() != all.len() { return; }   // (one could not be read just now: it may need any of them)
+    for f in &files { let p = join(&[&data("presets"), f]); if settings::is_video(f) && !used.contains(&p) && !all.iter().any(|a| f.starts_with(&format!("{}.", a.0))) { let _ = std::fs::remove_file(p); } }
+}
+fn preset_list() -> Resp { json(obj(vec![("presets", J::Arr(presets().iter().map(|(i, p)| obj(vec![("id", J::s(i)), ("name", p.get("name").clone())])).collect()))]).js()) }
+// a kept look back on screen ("Put my old look back", a preset); false: its picture could not be put back, nothing changed
+const OWN_LOOKS: [&str; 9] = ["visualizer", "vinyl", "nocover", "barsbare", "barsmid", "barsspin", "barsvinyl", "ringglow", "nowplaying"]; // switches a theme may not touch, but your own kept look has them as they were
+fn put_look(l: &J, img: &str) -> bool {
+    if exists(img) { if std::fs::copy(img, data("wallpaper.img")).is_err() { return false; } } else if l.get("wallpaper").truthy() { return false; }
+    let mut h = st();
+    for k in look::look_keys().filter(|k| l.has(k)) { let v = l.get(k); let v = if k == "beta" { let mut b = look::swap_looks(h.settings.get(k), v).arr().to_vec(); b.retain(|x| !OWN_LOOKS.contains(&x.str())); b.extend(v.arr().iter().filter(|x| OWN_LOOKS.contains(&x.str())).cloned()); J::Arr(b) } else { v.clone() }; h.settings.put(k, v); }   // (the sound bars and the record come back too: a theme's rings switched them off, `settle`)
+    h.settings.put("wallpaperV", J::Num(now_ms() as f64)); true
+}
 // Keeps the look as it is now. One already kept stays: trying several themes in a row must not lose the look from before them all.
 fn keep_look() -> bool {
     if let Some(mut old) = old_look() {   // (kept by an older duskscape.: a setting it did not know is still yours, so it joins)
@@ -100,7 +132,9 @@ fn spot_log(want: &str, j: &J) {
 fn audio(set: &str, capture: bool) -> String {
     let ok = set.strip_prefix('{').and_then(|r| r.strip_suffix('}')).and_then(|r| r.split_once("}.{")).is_some_and(|(a, b)| !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit() || c == b'.') && !b.is_empty() && b.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'));
     if !set.is_empty() && !ok { return "[]".into(); }
-    crate::jobs::devices(capture, Some(set).filter(|s| !s.is_empty()))
+    let r = crate::jobs::devices(capture, Some(set).filter(|s| !s.is_empty()));
+    if !set.is_empty() { crate::media::VOLS_STALE.store(true, std::sync::atomic::Ordering::Relaxed); super::SONG_AT.store(0, std::sync::atomic::Ordering::Relaxed); } // (another device: the next /media read must not answer with the old one's volume)
+    r
 }
 // a game by its tile id: (run, name). A Home game, or one the Games page listed
 fn game_of(h: &Hub, id: &str) -> Option<(String, String)> {
@@ -169,7 +203,7 @@ pub fn handle(req: &Req) -> Resp {
             o
         }).collect());
         return json(obj(vec![("apps", list("apps", "pinned", false)), ("games", list("games", "games", true)), ("folders", list("folders", "folders", false)), ("tools", cfg.get("tools").clone()),
-            ("startup", J::Bool(exists(&startup_lnk()))), ("pages", pages(s))]).js());
+            ("startup", J::Bool(crate::ninstall::starts())), ("pages", pages(s))]).js());
     }
     if let Some(id) = url.strip_prefix("/icons/").and_then(|r| r.strip_suffix(".png")).filter(|id| get && is_id(id)) { return file(&icon(id), "image/png"); }
     // a game's cover: the picture you chose, else Steam's own art, else the Epic launcher's (with ?v=... after it to skip the cache)
@@ -220,7 +254,8 @@ pub fn handle(req: &Req) -> Resp {
         return send(200, "text/plain", "ok");
     }
     if let Some(appid) = url.strip_prefix("/library/where/").filter(|n| post && digits(n)) {
-        let Some(dir) = st().games.library.iter().find(|g| g.appid == appid).map(|g| g.dir.clone()).filter(|d| exists(d)) else { return send(404, "text/plain", "missing") };
+        let dir = st().games.library.iter().find(|g| g.appid == appid).map(|g| g.dir.clone());
+        let Some(dir) = dir.filter(|d| exists(d)) else { return send(404, "text/plain", "missing") };   // (perhaps on a sleeping drive: not with the hub's lock held)
         reveal(move || launch(&dir, &[], true));
         return send(200, "text/plain", "ok");
     }
@@ -292,15 +327,14 @@ pub fn handle(req: &Req) -> Resp {
     }
     if let Some(id) = url.strip_prefix("/folder/remove/").filter(|_| post) { return take_off("folders", id); }
     if post && url == "/update/open" { reveal(|| launch(system::LATEST_PAGE, &[], false)); return send(200, "text/plain", "ok"); }   // the new version's page, in your browser
-    if post && url == "/startup/off" { let _ = std::fs::remove_file(startup_lnk()); return json(exists(&startup_lnk()).to_string()); }
+    if post && url == "/startup/off" { let _ = std::fs::remove_file(startup_lnk()); return json(crate::ninstall::starts().to_string()); }
     if post && url == "/startup/on" {   // duskscape. starts with Windows: a shortcut to duskscape.exe itself in your Startup folder
-        let script = "$ErrorActionPreference = 'Stop'; $l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:HUB_LNK); $l.TargetPath = $env:HUB_EXE; $l.WorkingDirectory = $env:HUB_DIR; $l.IconLocation = $env:HUB_ICO; $l.Description = 'duskscape.'; $l.Save()";
-        let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-        ps(&["-Command", script], &[("HUB_LNK", &startup_lnk()), ("HUB_EXE", &exe), ("HUB_DIR", root()), ("HUB_ICO", &join(&[root(), "assets", "duskscape.ico"]))], 30000);
-        return json(exists(&startup_lnk()).to_string());
+        if crate::ninstall::make_link(&startup_lnk(), std::path::Path::new(root())) { crate::ninstall::startup_mark_gone(); }   // (Task Manager's "disabled" outlives the shortcut: Windows would skip the new one)
+        return json(crate::ninstall::starts().to_string());
     }
 
     // ---- music, stats, power (was routes\music.js) ----
+    if get && url == "/lyrics" { return match super::lyrics::playing(&song_now()) { Some(j) => json(j.js()), None => none() }; } // (extra "lyrics"; only ever the song playing now)
     if get && url == "/media" { return json(song_now().js()); }   // a read under 400ms old is shared
     if let Some(cmd) = url.strip_prefix("/media/").filter(|c| post && ["toggle", "next", "prev", "mute"].contains(c)) { media(cmd); if cmd == "next" || cmd == "prev" { super::chase_song(); } return empty(); }
     // Home's "Add to Liked Songs": the heart in Spotify's own now-playing bar is pressed (like() in app\src\spotify.rs)
@@ -338,6 +372,22 @@ pub fn handle(req: &Req) -> Resp {
     if post && url == "/bin/empty" { let r = crate::jobs::recycle_bin(true); forget("bin"); return json(r); }
     if get && path == "/art" { return file(&data("nowplaying.img"), "image/jpeg"); }
     if get && url == "/stats" { return json(system::stats().js()); }
+    // the background's right-click menu (nhome\menus.rs, DESK)
+    if let Some(what) = url.strip_prefix("/desk/").filter(|_| post) {
+        let desk = system::my_folder("Desktop");
+        match what {
+            "folder" => { let Some(f) = new_folder(&desk) else { return send(500, "text/plain", "could not make a folder") }; reveal(move || explorer(&format!("/select,{f}"))); }
+            "display" => reveal(|| explorer("ms-settings:display")),
+            "personalize" => reveal(|| explorer("ms-settings:personalization")),
+            "terminal" => reveal(move || { // Windows Terminal where it is installed, else PowerShell; both start in the Desktop folder
+                let wt = format!("{}\\Microsoft\\WindowsApps\\wt.exe", std::env::var("LOCALAPPDATA").unwrap_or_default());
+                if std::fs::symlink_metadata(&wt).is_ok() { launch(&wt, &["-d".into(), desk], false) }
+                else { launch("powershell.exe", &["-NoExit".into(), "-Command".into(), "Set-Location ([Environment]::GetFolderPath('Desktop'))".into()], false) }
+            }),
+            _ => return unknown(),
+        }
+        return empty();
+    }
     if let Some(what) = url.strip_prefix("/power/").filter(|_| post) { return if system::power(what) { empty() } else { unknown() }; }
 
     // ---- optional extras (was routes\extras.js) ----
@@ -395,7 +445,8 @@ pub fn handle(req: &Req) -> Resp {
         let mut h = st();
         let hidden = h.pins.win.iter().find(|p| !p.exe.str().is_empty() && same(p.exe.str()) && h.settings.get("barHidden").has_str(&p.lnk.to_lowercase())).map(|p| p.lnk.to_lowercase());
         if let Some(lnk) = hidden { let l = settings::list_of(h.settings.get("barHidden"), |l| l.str() != lnk); h.settings.put("barHidden", l); }       // it was a Windows pin you had unpinned: bring it back
-        else if !h.settings.get("barPins").arr().iter().any(|p| same(p.get("exe").str())) { let mut l = h.settings.get("barPins").arr().to_vec(); l.push(obj(vec![("name", J::s(&basename(exe)[..basename(exe).len() - 4])), ("exe", J::s(exe))])); h.settings.put("barPins", J::Arr(l)); }
+        else if !h.settings.get("barPins").arr().iter().any(|p| same(p.get("exe").str()) && exists(p.get("exe").str())) { let mut l = h.settings.get("barPins").arr().to_vec(); l.retain(|p| !same(p.get("exe").str()));   // (a pin of that name whose file is gone makes way)
+            l.push(obj(vec![("name", J::s(&basename(exe)[..basename(exe).len() - 4])), ("exe", J::s(exe))])); h.settings.put("barPins", J::Arr(l)); }
         h.save_settings(); return empty();
     }
     // an icon dragged to a new place on duskscape.'s bar: /^\/barpin\/move\?from=(\d+)&to=(\d+)$/
@@ -537,7 +588,8 @@ pub fn handle(req: &Req) -> Resp {
     if post && url == "/theme/export" {                       // the file's text; duskscape.exe saves it where the person chose
         let s = &settings::shown(&st().settings);   // (a copy, so the wallpaper is read without holding the hub; with Shuffle favourites the look on screen, as in the file's picture)
         let mut t = obj(vec![("duskscapeTheme", J::Num(1.0)), ("name", J::s("My duskscape. look"))]);
-        for k in ["accent", "bg"].into_iter().chain(look::THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint"]) { if *s.get(k) != J::Null && !(k == "wallFps" && !look::THEME_PICK.iter().any(|p| p.0 == k && p.1.contains(&s.get(k).str()))) { t.put(k, s.get(k).clone()); } } // (a frame rate of your own stays out of the file: another copy may not take it)
+        for k in ["accent", "bg"].into_iter().chain(look::THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint"]) { if *s.get(k) != J::Null && !(k == "wallAscii" && !s.get(k).truthy()) && !(k == "wallFps" && !look::THEME_PICK.iter().any(|p| p.0 == k && p.1.contains(&s.get(k).str()))) { t.put(k, s.get(k).clone()); } } // (a frame rate of your own stays out of the file: another copy may not take it)
+        if s.get("wallAscii").truthy() { t.put("wallAsciiSize", s.get("wallAsciiSize").clone()); }   // (only while the letters are on, as wallAscii: an older duskscape. refuses a file with them)
         if s.get("barSee").num() != 100.0 { t.put("barSee", s.get("barSee").clone()); }   // (only when moved: an older duskscape. refuses a file with it)
         t.put("hiddenSections", settings::list_of(s.get("hiddenSections"), |x| look::THEME_SECTIONS.contains(&x.str()))); t.put("looks", settings::list_of(s.get("beta"), |b| look::THEME_LOOKS.contains(&b.str())));
         if s.get("layout").str() == "blank" { t.put("blankParts", settings::list_of(s.get("blankParts"), |x| settings::BLANK_PARTS.contains(&x.str()))); }   // (layout Empty: the parts added back. Only then: an older duskscape. refuses a file with it)
@@ -625,10 +677,39 @@ pub fn handle(req: &Req) -> Resp {
     }
     if post && url == "/theme/undo" {
         let Some(old) = old_look() else { return bad("there is no earlier look to go back to".into()) };
-        if std::fs::metadata(data("theme-undo.img")).is_ok() && std::fs::copy(data("theme-undo.img"), data("wallpaper.img")).is_err() { return bad("your picture could not be put back, so nothing was changed (the kept look is still there: try again)".into()); }
-        { let mut h = st(); for (k, v) in old.obj() { let v = if k == "beta" { let mut b = look::swap_looks(h.settings.get(k), v).arr().to_vec(); for id in ["visualizer", "vinyl"] { if v.has_str(id) && !b.contains(&J::s(id)) { b.push(J::s(id)); } } J::Arr(b) } else { v.clone() }; h.settings.put(k, v); } h.settings.put("wallpaperV", J::Num(now_ms() as f64)); }   // (the sound bars and the record come back too: a theme's rings switched them off, `settle`)
+        if !put_look(&old, &data("theme-undo.img")) { return bad("your picture could not be put back, so nothing was changed (the kept look is still there: try again)".into()); }
         forget_look();
         return settings::send_settings();
+    }
+    // ---- your presets: the look saved beside the ready-made themes, so a reset or another theme can't lose it ----
+    if get && path == "/presets" { return preset_list(); }
+    if post && url == "/preset/save" {   // (its picture follows, "/preset/ID/shot": it takes seconds to make, and the look is safe before that)
+        let all = presets(); if all.len() >= 24 { return bad("you have 24 presets: delete one first".into()); }
+        let s = settings::shown(&st().settings); let mut l = J::Obj(vec![]); // (as on screen: with Shuffle favourites the style and layout of the moment, kept)
+        for k in look::look_keys() { l.put(k, s.get(k).clone()); } l.put("shuffle", J::s(""));
+        let v = s.get("wallVideo").str().to_string(); if !v.is_empty() && !exists(&v) { return bad("your background video was moved or deleted: choose it again, or remove it, first".into()); }
+        let _ = std::fs::create_dir_all(data("presets"));
+        let id = (now_ms()..).map(|n| n.to_string()).find(|i| !exists(&preset_file(i, "json"))).unwrap_or_default();
+        let n = all.iter().filter_map(|(_, p)| p.get("name").str().strip_prefix("My look ")?.parse::<u32>().ok()).max().unwrap_or(0) + 1;
+        let gone = |why: &str| { for e in ["img", "jpg"] { let _ = std::fs::remove_file(preset_file(&id, e)); } if let Some(v) = preset_video(&id) { let _ = std::fs::remove_file(v); } bad(why.into()) };
+        if s.get("wallpaper").truthy() && std::fs::copy(data("wallpaper.img"), preset_file(&id, "img")).is_err() { return gone("your background picture could not be copied (is the disk full?)"); }
+        if !keep_video(&id, &v) { return gone("your background video could not be copied (is the disk full?)"); }
+        if !write_safe(&preset_file(&id, "json"), obj(vec![("name", J::Str(format!("My look {n}"))), ("look", l)]).js()) { return gone("it could not be saved (is the disk full?)"); }   // (last: a preset is there whole or not at all)
+        return preset_list();
+    }
+    if let Some((id, what)) = path.strip_prefix("/preset/").and_then(|r| r.split_once(['/', '.'])).filter(|r| is_id80(r.0)) {
+        if get && what == "jpg" { return file(&preset_file(id, "jpg"), "image/jpeg"); }
+        if post && what == "shot" { let b = body!(2 << 20); if exists(&preset_file(id, "json")) && b.starts_with(&[0xff, 0xd8, 0xff]) && !write_safe(&preset_file(id, "jpg"), b) { return bad("its picture could not be saved".into()); } return preset_list(); } // a small JPEG of how it looks
+        if post && what == "delete" { let _ = std::fs::remove_file(preset_file(id, "json")); if !exists(&preset_file(id, "json")) { for e in ["img", "jpg"] { let _ = std::fs::remove_file(preset_file(id, e)); } sweep_videos(); } return preset_list(); }
+        if post && what == "use" {
+            let Some((_, p)) = presets().into_iter().find(|p| p.0 == id) else { return bad("that preset is gone".into()) };
+            let mut l = p.get("look").clone(); let v = l.get("wallVideo").str().to_string();
+            if !v.is_empty() { if exists(&v) { keep_video(id, &v); } else if let Some(own) = preset_video(id) { l.put("wallVideo", J::Str(own)); } else { return bad(format!("its background video is gone: {v} was moved or deleted")); } }   // (saved before presets kept a copy: it gets one now)
+            if !keep_look() { return not_kept(); }
+            if !l.has("wallAscii") { l.put("wallAscii", J::s("")); }   // (saved before there were letters: it had none)
+            if !put_look(&l, &preset_file(id, "img")) { return bad("its background picture could not be put back, so nothing was changed".into()); }
+            return settings::send_settings();
+        }
     }
     if post && url == "/widget/export" {   // the things with these ids as a .duskscapewidget file's text, their pictures inside; duskscape.exe saves it where the person chose
         let q = J::strict(&text_of(body!(20000))).unwrap_or(J::Null);
@@ -665,7 +746,7 @@ pub fn handle(req: &Req) -> Resp {
             let n = join(&[&vdir, &format!("{}.{}", md5_10(buf), look::type_ext(ty))]);
             if !write_safe(&n, buf) { return no_room(); }
             let now = st().settings.get("wallVideo").str().to_string(); let old = old_look().map_or(String::new(), |o| o.get("wallVideo").str().to_string());
-            for f in names(&vdir).unwrap_or_default() { let p = join(&[&vdir, &f]); if p != n && p != now && p != old { let _ = std::fs::remove_file(p); } }
+            for f in names(&vdir).unwrap_or_default() { let p = join(&[&vdir, &f]); if p != n && p != now && p != old && !presets().iter().any(|q| q.1.get("look").get("wallVideo").str() == p) { let _ = std::fs::remove_file(p); } }
             Some(n) }, None => None };
         if let look::Wall::Picture(_, buf) = &wall { if !write_safe(&data("wallpaper.img"), buf) { return no_room(); } }   // the file first, no lock held; the setting that points at it after (and after the theme's other files: one of those failing must not leave its picture over yours)
         let kept = old_look().map_or(J::Null, |o| o.get("decor").clone());
@@ -676,6 +757,7 @@ pub fn handle(req: &Req) -> Resp {
             let mut h = st();
             // a theme that brings its own background (a picture, or none): your video, slideshow and layers would play over it, so they go ("Put my old look back" has them)
             if video.is_some() || !matches!(wall, look::Wall::Keep) { h.settings.put("slideDir", J::s("")); h.settings.put("wallLayers", J::Arr(vec![])); if video.is_none() { h.settings.put("wallVideo", J::s("")); } }
+            if !set.has("wallAscii") && (video.is_some() || !matches!(wall, look::Wall::Keep) || !set.get("wallRings").str().is_empty() || !set.get("wallInk").str().is_empty()) { h.settings.put("wallAscii", J::s("")); } // (a theme with a background of its own is not drawn in letters unless it says so)
             if !set.has("wallInk") && (video.is_some() || !matches!(wall, look::Wall::Keep) || matches!(set.get("wallRings").str(), "silk" | "chrome")) { h.settings.put("wallInk", J::s("")); } // (your moving ink too)
             if let Some(v) = video { h.settings.put("wallVideo", J::Str(v)); }
             for (k, v) in set.obj() {
@@ -707,7 +789,7 @@ pub fn handle(req: &Req) -> Resp {
         let _ = std::fs::create_dir_all(&dir);
         let mut old = names(&dir).unwrap_or_default();
         old.retain(|f| !f.contains(".tmp"));   // (a save in progress is not a picture)
-        if old.len() >= 60 { let kept = old_look().unwrap_or(J::Null); let now = st().settings.clone(); let fresh = |f: &str| std::fs::metadata(join(&[&dir, f])).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() < 60); for f in look::pics_unused(&old, &now, &kept, fresh) { let _ = std::fs::remove_file(join(&[&dir, &f])); } old = names(&dir).unwrap_or_default(); old.retain(|f| !f.contains(".tmp")); }   // (pictures of things since deleted)
+        if old.len() >= 60 { let kept = old_look().unwrap_or(J::Null); let now = st().settings.clone(); let fresh = |f: &str| std::fs::metadata(join(&[&dir, f])).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() < 60); let saved: Vec<String> = presets().iter().flat_map(|p| look::pics_used(p.1.get("look"))).collect(); for f in look::pics_unused(&old, &now, &kept, fresh).into_iter().filter(|f| !saved.contains(f)) { let _ = std::fs::remove_file(join(&[&dir, &f])); } old = names(&dir).unwrap_or_default(); old.retain(|f| !f.contains(".tmp")); }   // (pictures of things since deleted)
         if old.len() >= 60 { return send(413, "text/plain", "too many pictures"); }
         let name = format!("{}.{}", md5_10(buf), look::type_ext(&req.ctype));
         if !write_safe(&join(&[&dir, &name]), buf) { return send(500, "text/plain", "could not save"); }
@@ -722,17 +804,15 @@ pub fn handle(req: &Req) -> Resp {
         if !look::font_name(&name) { return send(400, "text/plain", "bad name"); }
         let buf = body!(10 << 20);
         let Some(ext) = look::font_ext(buf) else { return send(415, "text/plain", "not a font") };
-        if st().settings.get("fonts").arr().iter().filter(|f| f.get("name").str() != name).count() >= 30 { return send(413, "text/plain", "too many fonts"); }
-        let _ = std::fs::create_dir_all(data("fonts"));
         let file = format!("{}.{ext}", md5_10(buf));
+        if st().settings.get("fonts").arr().iter().filter(|f| f.get("file").str() != file).count() >= 30 { return send(413, "text/plain", "too many fonts"); }
+        let _ = std::fs::create_dir_all(data("fonts"));
         if !write_safe(&join(&[&data("fonts"), &file]), buf) { return send(500, "text/plain", "could not save"); }   // the file first, no lock held; the list entry after
         {
             let mut h = st();
-            let mut fonts: Vec<J> = h.settings.get("fonts").arr().iter().filter(|f| f.get("name").str() != name).cloned().collect();
-            let old: Vec<String> = h.settings.get("fonts").arr().iter().filter(|f| f.get("name").str() == name).map(|f| f.get("file").str().to_string()).collect();
-            fonts.push(obj(vec![("file", J::Str(file.clone())), ("name", J::Str(name))]));
-            // the replaced font's old file goes (only one this hub made, and not one another entry still uses)
-            for o in old { if o != file && look::font_file(&o) && !fonts.iter().any(|f| f.get("file").str() == o) { let _ = std::fs::remove_file(join(&[&data("fonts"), &o])); } }
+            // (by its file, not its name: Regular and Bold are two files of one name, and both stay)
+            let mut fonts: Vec<J> = h.settings.get("fonts").arr().iter().filter(|f| f.get("file").str() != file).cloned().collect();
+            fonts.push(obj(vec![("file", J::Str(file)), ("name", J::Str(name))]));
             h.settings.put("fonts", J::Arr(fonts));
         }
         return settings::send_settings();
@@ -741,8 +821,8 @@ pub fn handle(req: &Req) -> Resp {
         {
             let mut h = st();
             let Some(font) = h.settings.get("fonts").arr().iter().find(|o| o.get("file").is_str() && o.get("file").str() == f).cloned() else { return unknown() };
-            let l = settings::list_of(h.settings.get("fonts"), |o| *o != font); h.settings.put("fonts", l);
-            if h.settings.get("fontAll") == font.get("name") { h.settings.put("fontAll", J::s("")); }
+            let l = settings::list_of(h.settings.get("fonts"), |o| *o != font); let more = l.arr().iter().any(|o| o.get("name") == font.get("name")); h.settings.put("fonts", l);
+            if !more && h.settings.get("fontAll") == font.get("name") { h.settings.put("fontAll", J::s("")); }   // (more: another file of that font, its Bold say, is still here)
             let _ = std::fs::remove_file(join(&[&data("fonts"), f]));
         }
         return settings::send_settings();
@@ -793,7 +873,8 @@ pub fn handle(req: &Req) -> Resp {
     }
     if let Some(p) = after(url, "/scanitem/").filter(|p| post && p.len() == 3 && digits(p[0]) && digits(p[1]) && (p[2] == "where" || p[2] == "recycle")) {
         let picked = { let h = st(); Some(&h.scan).filter(|s| Some(s.0) == p[0].parse().ok()).and_then(|s| s.1.get(p[1].parse::<usize>().ok()?)).cloned() };
-        let Some(f) = picked.filter(|f| exists(f)) else { return unknown() };
+        let Some(f) = picked else { return unknown() };
+        if !exists(&f) { return if p[2] == "recycle" { json("{\"gone\":true,\"missing\":true}") } else { unknown() }; }   // (deleted in Explorer since the scan: its row can go)
         if p[2] == "where" { reveal(move || explorer(&format!("/select,{f}"))); return empty(); }
         // to the Recycle Bin, so it can be put back (a file too big for it: Windows asks first). The page asks twice before calling this.
         let no = crate::jobs::recycle(&f);
@@ -816,7 +897,7 @@ pub fn handle(req: &Req) -> Resp {
         let add = |list: &str, item: J| { let mut h = st(); let mut l = h.settings.get(list).arr().to_vec(); l.push(item); h.settings.put(list, J::Arr(l)); };
         let same = |k: &str, n: usize, name: &str| pick.get(k).arr().get(n).is_some_and(|x| x.str() == name); // (the list may have changed since the page read it: the name it saw must still be at that position)
         for (n, i) in want("apps").into_iter().enumerate() {
-            let Some((name, app_id)) = st().start_apps.get(i).cloned() else { continue };
+            let Some((name, app_id)) = st().detected.as_ref().and_then(|d| d.apps.get(i).cloned()) else { continue };
             if !same("an", n, &name) { continue; }
             let id = format!("p-{}", md5_10(app_id.as_bytes()));
             if !has("pinned", "id", &id) { search::icon_for(&format!("shell:AppsFolder\\{app_id}"), &id); add("pinned", obj(vec![("id", J::Str(id)), ("name", J::Str(name)), ("appId", J::Str(app_id))])); }
@@ -874,4 +955,22 @@ pub fn handle(req: &Req) -> Resp {
     // Closing on purpose: the keyboard's lights and Windows' taskbar go back, then duskscape. ends (and is not started again).
     if post && url == "/quit" { quit(); return send(200, "text/plain", "bye"); }
     none()
+}
+
+// "New folder", then "New folder (2)"... as Windows names them; never one that is already there
+fn new_folder(dir: &str) -> Option<String> {
+    for n in 1..1000 {
+        let f = if n == 1 { format!("{dir}\\New folder") } else { format!("{dir}\\New folder ({n})") };
+        match std::fs::create_dir(&f) { Ok(()) => return Some(f), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {} Err(_) => return None }
+    }
+    None
+}
+#[cfg(test)]
+#[test]
+fn new_folder_never_reuses_one() {
+    let d = std::env::temp_dir().join(format!("duskscape-nf-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
+    let d = d.to_string_lossy().to_string();
+    assert!(new_folder(&d).unwrap().ends_with("\\New folder") && new_folder(&d).unwrap().ends_with("\\New folder (2)"));
+    assert!(new_folder(&format!("{d}\\gone")).is_none());
+    std::fs::remove_dir_all(&d).unwrap();
 }

@@ -46,7 +46,9 @@ the file.
                       "widgets" still imports, as "mix")
   "neonPair"        One of: "capri", "blue", "purple", "orange", "gold", "cover" (the two colours of the
                       Style "neon"; "cover" = taken from the album cover).
-  "layout"          One of: "split" (Cover), "minimal", "stage", "headline",
+  "layout"          One of: "split" (Cover), "minimal", "stage", "headline", "focus",
+                      "edge" (panels growing out of the screen's edges, the background between them),
+                      "picture" (only the background, a small clock and the song; the panels come out at the screen's edges),
                       "blank" (Empty: nothing on Home but the parts in "blankParts")
                       (an older theme's "centre", "side", "dock" or "glance" still imports, as "split")
   "tileSize"        One of: "s", "m", "l"   (small, medium, large app tiles)
@@ -67,9 +69,9 @@ the file.
                       (parts of Home to hide; [] shows them all).
   "blankParts"      A list, any of: "clock", "apps", "music", "sound", "games", "widgets", "folders", "top"
                       (only used with layout "blank": the parts of Home that show).
-  "looks"           A list, any of: "artcolor", "covers", "big", "contrast", "noline", "nextsong",
+  "looks"           A list, any of: "glitch", "artcolor", "covers", "big", "contrast", "noline", "nextsong",
                       "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername"
-                      artcolor = colours follow the album cover, covers = the same as
+                      glitch = the cover breaks up for a moment on big beats, artcolor = colours follow the album cover, covers = the same as
                       "gamesView": "covers" (older theme files; a "gamesView" in the file wins),
                       big = larger text and tiles, contrast = high contrast,
                       noline = no line under the top strip, nextsong = "Up next" shows the next song,
@@ -88,8 +90,12 @@ the file.
   "wallDim"         A number from 0 to 80 (how much darker the wallpaper, video or rings are drawn, percent).
   "wallMotion"      One of: "", "drift" (moves slowly by itself), "mouse" (shifts with the mouse). "" = off.
   "wallBeat"        One of: "", "glow", "zoom", "both" (what the background does on each bass beat).
-  "wallDust"        One of: "", "dust", "snow", "bokeh" (soft lights), "stars" (things drifting over it).
-  "wallInk"         One of: "", "water", "bubble" (moving ink, shown instead of a wallpaper or video;
+  "wallDust"        One of: "", "dust", "snow", "bokeh" (soft lights), "stars",
+                    "rain" (drops on the glass): things moving over it.
+  "wallAscii"       One of: "", "still", "flicker" (the background drawn in small letters; versions of duskscape. before
+                      1.0.2 refuse a file that has it).
+  "wallAsciiSize"   A number from 6 to 24 (how big those letters are).
+  "wallInk"         One of: "", "water", "bubble" or "edge" (moving ink, or a light round the screen's edge; shown instead of a wallpaper or video;
                       versions of duskscape. before 1.0.1 refuse a file that has it).
   "wallInkCols"     One of: "silver" (silver and gold), "cover" (the song's), "change" (they take turns).
   "wallRings"       One of: "", "silk", "chrome", "bars" (rings that move with the music. Silk and chrome
@@ -99,7 +105,7 @@ the file.
   "wallFps"         One of: "15", "24", "30", "60", "max" (text, not a number: frames a second for the
                       video and the effects; fewer is less work for the PC).
   "wallSize"        One of: "full", "half", "quarter" (the video's size: smaller is softer, less memory).
-  "wallSpeed"       One of: "0.5", "0.75", "1", "1.5", "2" (text: how fast the video or GIF plays).
+  "wallSpeed"       From "0.25" to "4", "1" is its own speed (text: how fast the video or GIF plays).
   "styles"          An object of Edit-look changes. See section 2.
   "decor"           A list of things added to the screen (text, shapes, icons, PC stats, widgets). See section 2b.
   "wallpaper"       The wallpaper picture. See section 3.
@@ -331,7 +337,7 @@ THE HANDS-ON WAY: EDIT THE EXAMPLE IN NOTEPAD
      - colours are "#" plus six digits/letters 0-9 a-f. Any colour picker website or app
        shows this "hex" code.
      - "style" can be mix, solid or neon.
-     - "layout" can be split, minimal, stage, headline or blank (Empty).
+     - "layout" can be split, minimal, stage, headline, focus, edge, picture or blank (Empty).
      - "coverDetail" is soft, medium or sharp (or a number from 0 to 1).
      - "coverBright" is a number from 0.4 (dark) to 1.6 (bright); 1 is normal.
      - all the allowed words and number ranges are listed in PART 1, sections 1 and 2.

@@ -33,8 +33,9 @@ What it changes on your PC
     tells Windows, for your account only, that a double-click on a .duskscapetheme file
     opens it in duskscape. (shown before it is used). Switching it off takes that out again.
 
-What goes online (nothing else does; all three are off until you turn them on)
+What goes online (nothing else does; all four are off until you turn them on)
   - Album covers in Spotify's queue ("qcovers"): the song name and artist go to Deezer.
+  - Lyrics (Settings > Music): the playing song's name and artist go to LRCLIB.
   - The weather widget on Home: the town you typed goes to Open-Meteo.
   - "Tell me when there's a new version": asks GitHub for the newest version's number when duskscape. starts, then once
     a day. It never downloads or installs anything.
@@ -42,7 +43,7 @@ What goes online (nothing else does; all three are off until you turn them on)
 
 What it never does
   No account, and no admin rights needed to install or run it. Nothing is sent
-  anywhere except the three things above.
+  anywhere except the four things above.
 
 Where its files are, and removing it
   Everything lives in one folder: %LOCALAPPDATA%\Programs\duskscape (paste that into File

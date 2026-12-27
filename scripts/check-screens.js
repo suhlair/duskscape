@@ -26,11 +26,11 @@ fs.writeFileSync(styles, JSON.stringify({ hero: { radius: 24, bg: '#0d1626', bor
 const home = (name, ...more) => [name, ['--snapshot-home', 'FILE', ...more], 'home'];
 const SCREENS = [
   home('style-mix'), ...['solid', 'neon'].map(s => home('style-' + s, '--set', 'style', s)),
-  ...['minimal', 'stage', 'headline', 'blank'].map(l => home('layout-' + l, '--layout', l)),
+  ...['minimal', 'stage', 'headline', 'blank', 'edge', 'picture'].map(l => home('layout-' + l, '--layout', l)), home('picture-top', '999', '--layout', 'picture'), home('picture-apps', '1', '--layout', 'picture'),
   home('home'), home('home-hover', '2'), home('home-scrolled', '--home-scroll', '300'), home('home-barpad', '--barpad', '48'), home('home-widgets', '--widgets', widgets), home('home-styles', '--styles', styles),
   ...['line', 'left', 'volume', 'round'].map(q => home('queue-' + q, '--queue-style', q)),
   home('music', '--page-media'), home('games', '--page-games'), home('system', '--page-system'), home('sheet-mem', '--sheet', 'mem'), home('sheet-disk', '--sheet', 'disk'),
-  home('customize', '--page', 'custom'), ...[0, 1, 2].map(m => home('tweaks-' + m, '--page', 'tweaks', '--tw-mode', String(m))),
+  home('customize', '--page', 'custom'), ...[0, 1, 2, 3, 4, 5].map(m => home('tweaks-' + m, '--page', 'tweaks', '--tw-mode', String(m))),
   home('search', '--search', 'display'), home('search-list', '--search', '-'), home('search-clipboard', '--search', '-', '--clip'),
   ...['home', 'features', 'taskbar', 'tools', 'system'].map(t => home('settings-' + t, '--settings', t)),
   home('setup', '--setup'), home('scan-big', '--scan', 'big'), home('scan-dupes', '--scan', 'dupes'), home('edit', '--edit', 'apptile'),

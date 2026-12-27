@@ -120,15 +120,17 @@ fn pack(ver: u32, x: i32, y: i32, uid: u32, m: u32) -> (usize, isize) {
 
 // The invisible "Shell_TrayWnd": note what programs say about their icons, then pass everything on to Windows' own.
 unsafe extern "system" fn catcher(h: isize, m: u32, w: usize, l: isize) -> isize {
-    if m == WM_COPYDATA { note(&*(l as *const CopyData)); }
+    let added = m == WM_COPYDATA && note(&*(l as *const CopyData));
     if m == WM_COPYDATA || m == 0x111 || (0x400..0xC000).contains(&m) { // (not registered messages: those are broadcasts, which reach Windows' own anyway. Sent after `note` has let go of the list: passing on can bring other messages in)
         let real = windows_tray(h);
         let mut r = 0isize;
         // (one wait that ran out ends the look: each program's messages waited 300 ms in turn, and duskscape. drew nothing for seconds)
         if real == 0 || S.with_borrow(|s| s.stuck) { return 0; }
         let t0 = Instant::now();
-        if crate::SendMessageTimeoutW(real, m, w, l, 0x2, 300, &mut r) == 0 && t0.elapsed() > Duration::from_millis(250) { S.with_borrow_mut(|s| s.stuck = true); } // 2 = give up if Explorer is hung; 300 ms: long enough for a busy Explorer
-        return r;
+        let heard = crate::SendMessageTimeoutW(real, m, w, l, 0x2, 300, &mut r) != 0;
+        if !heard && t0.elapsed() > Duration::from_millis(250) { S.with_borrow_mut(|s| s.stuck = true); } // 2 = give up if Explorer is hung; 300 ms: long enough for a busy Explorer
+        // (Explorer says no to an icon it already has; a program told so may never say which click messages it wants, NIM_SETVERSION, and then ignores ours)
+        return if added && heard { 1 } else { r };
     }
     DefWindowProcW(h, m, w, l)
 }
@@ -138,8 +140,9 @@ fn windows_tray(me: isize) -> isize {
     loop { h = unsafe { crate::FindWindowExW(0, h, c.as_ptr(), std::ptr::null()) }; if h != me { return h; } }
 }
 // Shell_NotifyIcon's message: "TRAYNOTIFYDATA" (signature, NIM_ what, then NOTIFYICONDATA with 32-bit handles)
-fn note(cd: &CopyData) {
-    if cd.data != 1 || (cd.len as usize) < 8 + 952 || cd.ptr.is_null() { return; }
+// True: a program adding an icon (NIM_ADD)
+fn note(cd: &CopyData) -> bool {
+    if cd.data != 1 || (cd.len as usize) < 8 + 952 || cd.ptr.is_null() { return false; }
     let b = unsafe { std::slice::from_raw_parts(cd.ptr, cd.len as usize) };
     let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let n = 8;
@@ -172,6 +175,7 @@ fn note(cd: &CopyData) {
         if flags & 8 != 0 { let mask = u(n + 284); if mask & 1 != 0 { it.hidden = u(n + 280) & 1 != 0; } } // NIS_HIDDEN
         s.changed = true;
     });
+    what == 0
 }
 // A program's icon as pixels (premultiplied BGRA, ICON_PX square): drawn onto a clear picture; an old icon without
 // see-through parts is drawn a second time as its mask, to know which pixels are the icon.

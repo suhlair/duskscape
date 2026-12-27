@@ -9,7 +9,7 @@ pub fn port() -> u16 { static PORT: std::sync::OnceLock<u16> = std::sync::OnceLo
 pub fn fetch(path: &str, post: bool) -> Option<Vec<u8>> { send(path, post, "") }
 pub fn send(path: &str, post: bool, body: &str) -> Option<Vec<u8>> {
     // (the walk through C: for "View storage" can take a minute or more the first time; a tweak waits on Windows' admin prompt and app removals one by one: 20s said "Couldn't confirm" for changes that were made; adding a game makes its icon first; Windows may ask about a file too big for the Recycle Bin)
-    let secs = if path.starts_with("/setup") || path.starts_with("/scanitem/") { 600 } else if path.starts_with("/storage") || path.starts_with("/backup") || path.starts_with("/bin/empty") || path.starts_with("/temp/clear") || path.starts_with("/game/add") { 150 } else if path.starts_with("/scan/") || path.starts_with("/tweaks/") { 3600 } else { 20 };
+    let secs = if path.starts_with("/setup") || path.starts_with("/scanitem/") { 600 } else if path.starts_with("/storage") || path.starts_with("/backup") || path.starts_with("/bin/empty") || path.starts_with("/temp/clear") || path.starts_with("/game/add") || path.starts_with("/preset/") { 150 } else if path.starts_with("/scan/") || path.starts_with("/tweaks/") { 3600 } else { 20 };
     request(if post { "POST" } else { "GET" }, path, "", body.as_bytes(), secs)
 }
 

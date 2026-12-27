@@ -141,12 +141,13 @@ fn all_covered(r: &Rect, home: isize) -> bool {
 }
 // Five dots of the screen along the row y, evenly spread from l to r. The row is copied once and the dots read from the copy:
 // each one read from the screen itself waited for Windows, ~20ms for the five, on the thread that draws everything
-unsafe fn dots_at(l: i32, r: i32, y: i32) -> Vec<u32> {
+unsafe fn dots_at(w: &Rect) -> Vec<u32> {
+    let (x, y, cx, cy) = match edge() { 1 => (w.l, w.t + 1, w.r - w.l, 1), 2 => (w.l + 1, w.t, 1, w.b - w.t), 3 => (w.r - 2, w.t, 1, w.b - w.t), _ => (w.l, w.b - 2, w.r - w.l, 1) };
     let screen = GetDC(0);
-    let (dc, bmp) = (CreateCompatibleDC(screen), CreateCompatibleBitmap(screen, r - l, 1));
+    let (dc, bmp) = (CreateCompatibleDC(screen), CreateCompatibleBitmap(screen, cx, cy));
     let old = SelectObject(dc, bmp);
-    let ok = BitBlt(dc, 0, 0, r - l, 1, screen, l, y, 0x00CC_0020) != 0; // SRCCOPY
-    let dots = (1..=5).filter(|_| ok).map(|i| GetPixel(dc, (r - l) * i / 6, 0)).filter(|&c| c != 0xFFFF_FFFF).collect();
+    let ok = BitBlt(dc, 0, 0, cx, cy, screen, x, y, 0x00CC_0020) != 0; // SRCCOPY
+    let dots = (1..=5).filter(|_| ok).map(|i| GetPixel(dc, (cx - 1) * i / 6, (cy - 1) * i / 6)).filter(|&c| c != 0xFFFF_FFFF).collect();
     SelectObject(dc, old); DeleteObject(bmp); DeleteDC(dc); ReleaseDC(0, screen);
     dots
 }

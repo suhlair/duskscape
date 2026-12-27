@@ -219,7 +219,7 @@ pub fn search(q: &str) -> J {
     let files = r.get("files").arr().iter().filter(|f| !repeated(f.get("name").str(), f.get("link").str(), &app_names, &mut links)).filter(|f| f.get("path").truthy() && !run.as_ref().is_some_and(|run| f.get("path").str().to_lowercase() == run.target.to_lowercase())).map(|f| {
         let p = f.get("path").str().to_string();
         Found { group: "file", name: f.get("name").str().into(), sub: if f.get("folder").truthy() { "Folder".into() } else if f.get("type").truthy() { kind_of(f.get("name").str(), f.get("type").str()) } else { "File".into() },
-            admin: [".exe", ".bat", ".cmd", ".msi", ".lnk", ".ps1"].iter().any(|x| ends_ci(&p, x)), where_: Some(p.clone()), path: Some(p.clone()), target: p, app_index: None }
+            admin: [".exe", ".bat", ".cmd", ".lnk"].iter().any(|x| ends_ci(&p, x)), where_: Some(p.clone()), path: Some(p.clone()), target: p, app_index: None } // (not .msi or .ps1: Windows has no "runas" for those)
     });
     // asked for settings ("display settings"): those first; otherwise apps, then settings, then files
     let list: Vec<Found> = if wants_settings { pages.into_iter().chain(apps).chain(files).collect() } else { apps.into_iter().chain(pages).chain(files).collect() };

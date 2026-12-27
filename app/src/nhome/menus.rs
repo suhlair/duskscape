@@ -1,6 +1,10 @@
 // ---- The main screen's right-click menus and pickers: their lines, and what each line does (a part of nhome.rs) ----
 use super::*;
 
+// the background's right-click menu: (its line, what it does). Windows' own menu (View, Sort by, Undo...) is the "more options" line, drawn in the same card (nshell.rs)
+pub const DESK: [(&str, &str); 11] = [("@folder New folder", "folder"), ("-", ""), ("@desktop Display settings", "display"), ("@pencil Personalize", "personalize"), ("@terminal Open in Terminal", "terminal"), ("-", ""),
+    ("@gear duskscape. settings", "custom"), ("@plus Add things (Edit look)", "edit"), ("@win >open\tShow more options", "win"), ("-", ""), ("Close duskscape.", "quit")];
+
 impl Home {
     // Windows' own colour, file or folder picker (ncontrols.rs), on a thread of its own; what was picked comes back as an answer
     pub(super) fn pick_dialog(&self, kind: String, cur: String) {
@@ -23,9 +27,7 @@ impl Home {
                 "wallpaper" | "wallpaper2" => { // the background's picture, or the other monitors' own (Settings > Background > Other monitors)
                     let Some(f) = crate::ncontrols::pick_file("Pictures (PNG, JPG, WEBP)\0*.png;*.jpg;*.jpeg;*.webp\0", if kind == "wallpaper" { "Choose a picture" } else { "Choose a picture for the other monitors" }) else { return };
                     if std::fs::metadata(&f).is_ok_and(|m| m.len() >= 30 << 20) { return send("p:toast", b"That picture is too big (30 MB at most)".to_vec()); }
-                    let ext = f.rsplit('.').next().unwrap_or("").to_lowercase();
-                    let ctype = match ext.as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", _ => "" };
-                    let r = crate::hub::util::read_max(&f, 30 << 20).filter(|_| !ctype.is_empty()).and_then(|b| net::send_bin(&format!("/{kind}"), ctype, &b));
+                    let r = crate::hub::util::read_max(&f, 30 << 20).and_then(|b| { let t = crate::hub::look::picture_type(&b).filter(|t| *t != "image/gif")?; net::send_bin(&format!("/{kind}"), t, &b) });
                     match r { Some(b) => send("settings", b), None => send("p:toast", b"Couldn't save that picture (disk full, or not really a PNG, JPG or WEBP)".to_vec()) }
                 }
                 "video" | "slides" | "video2" | "slides2" => { // a video, or a folder for the slideshow: only its path is saved (duskscape. reads the file where it is; nothing is copied)
@@ -36,12 +38,7 @@ impl Home {
                 "export" => { // the look as a .duskscapetheme file, where the person chooses (the hub writes the text, this saves it)
                     let Some(f) = crate::ncontrols::save_file("duskscape. theme\0*.duskscapetheme\0", "Export theme", "My duskscape theme.duskscapetheme") else { return };
                     let Some(text) = net::fetch("/theme/export", true) else { return send("p:toast", b"Couldn't save the theme there".to_vec()) };
-                    // a screenshot of Home goes inside, for whoever opens it (DUSKSCAPE_SHOT: without your song, to-dos, notes and weather): drawn by a snapshot run of this same duskscape.exe (it only reads, shows nothing), made small, saved fresh as a JPEG
-                    let tmp = std::env::temp_dir().join(format!("duskscape-shot-{}", std::process::id()));
-                    let (png, jpg) = (tmp.with_extension("png"), tmp.with_extension("jpg"));
-                    let shot = std::env::current_exe().ok().and_then(|exe| { use std::os::windows::process::CommandExt; std::process::Command::new(exe).arg("--snapshot-home").arg(&png).env("DUSKSCAPE_SHOT", "1").creation_flags(0x0800_0000).status().ok() })
-                        .and_then(|_| std::fs::read(&png).ok()).filter(|b| crate::gfx::save_small_jpeg(b, 960, &jpg.to_string_lossy())).and_then(|_| std::fs::read(&jpg).ok()).filter(|b| b.len() <= 2 << 20);
-                    for p in [&png, &jpg, &png.with_extension("png.json")] { let _ = std::fs::remove_file(p); }
+                    let shot = home_shot(960); // (for whoever opens it)
                     let mut t = J::parse(&String::from_utf8_lossy(&text));
                     if let Some(b) = shot { t.put("shot", J::Obj(vec![("type".into(), J::Str("image/jpeg".into())), ("data".into(), J::Str(crate::hub::util::b64(&b)))])); }
                     let ok = std::fs::write(&f, t.pretty(2)).is_ok(); let left = if t.get("wallpaperNote").str().is_empty() { "" } else { ", but the background or some pictures were left out" };   // (the hub's note, inside the file: which and why)
@@ -81,17 +78,26 @@ impl Home {
                 "layer" => { // a parallax layer: kept by the hub as Edit look's pictures are (data\decor), then added to the list (cur: the list now)
                     let Some(f) = crate::ncontrols::pick_file("Pictures with see-through parts (PNG, WEBP)\0*.png;*.webp\0", "Add a layer") else { return };
                     if std::fs::metadata(&f).is_ok_and(|m| m.len() > 8 << 20) { return send("p:toast", b"That picture is too big (8 MB at most)".to_vec()); }
-                    let ctype = if f.to_lowercase().ends_with(".webp") { "image/webp" } else { "image/png" };
-                    let file = crate::hub::util::read_max(&f, 8 << 20).and_then(|b| net::send_bin("/decor/picture", ctype, &b)).map(|r| J::parse(&String::from_utf8_lossy(&r)).get("file").str().to_string()).filter(|f| !f.is_empty());
+                    let file = crate::hub::util::read_max(&f, 8 << 20).and_then(|b| { let t = crate::hub::look::picture_type(&b).filter(|t| matches!(*t, "image/png" | "image/webp"))?; net::send_bin("/decor/picture", t, &b) }).map(|r| J::parse(&String::from_utf8_lossy(&r)).get("file").str().to_string()).filter(|f| !f.is_empty());
                     let Some(file) = file else { return send("p:toast", b"Couldn't save that picture (disk full, 60 pictures in use, or not really a PNG or WEBP)".to_vec()) };
                     let list = J::Arr(J::parse(&cur).arr().iter().cloned().chain(std::iter::once(J::Str(file))).collect());
                     match net::send("/settings", true, &format!("{{\"wallLayers\":{}}}", list.js())) { Some(b) => send("settings", b), None => send("p:toast", b"Couldn't add that layer".to_vec()) }
                 }
-                "tuse" | "tundo" | "treset" => { // the theme being looked at, used; the look from before themes, back (the hub kept both); or duskscape.'s own look
-                    let Some(b) = net::send(match kind.as_str() { "tuse" => "/theme/use", "tundo" => "/theme/undo", _ => "/theme/reset" }, true, "") else { return send("p:toast", b"Couldn't reach duskscape.'s hub".to_vec()) };
+                "psave" => { // the look on screen kept as a preset (Settings > Themes), with a small picture of it
+                    let Some(b) = net::send("/preset/save", true, "") else { send("p:psaved", vec![]); return send("p:toast", b"Couldn't save your look".to_vec()) };
+                    let j = J::parse(&String::from_utf8_lossy(&b));
+                    if !j.get("bad").str().is_empty() { send("p:psaved", vec![]); return send("p:toast", format!("Couldn't save it: {}", j.get("bad").str()).into_bytes()); }
+                    let (id, name) = j.get("presets").arr().last().map_or(Default::default(), |p| (p.get("id").str().to_string(), p.get("name").str().to_string()));
+                    send("p:presets", b); send("p:toast", format!("Saved as {name}").into_bytes());
+                    let shot = home_shot(480).unwrap_or_default(); // (a second duskscape. draws it: about 5 seconds, so after the look itself is safe and on the page)
+                    if shot.is_empty() || net::send_bin(&format!("/preset/{id}/shot"), "image/jpeg", &shot).map_or(true, |b| !J::parse(&String::from_utf8_lossy(&b)).get("bad").str().is_empty()) { send("p:toast", format!("{name} is saved, but without its picture").into_bytes()); }
+                    send("p:psaved", id.into_bytes());
+                }
+                "tuse" | "tundo" | "treset" | "puse" => { // the theme being looked at, used; the look from before themes, back (the hub kept both); duskscape.'s own look; or one of your presets (cur: its id)
+                    let Some(b) = net::send(&match kind.as_str() { "tuse" => "/theme/use".into(), "tundo" => "/theme/undo".into(), "puse" => format!("/preset/{cur}/use"), _ => "/theme/reset".to_string() }, true, "") else { return send("p:toast", b"Couldn't reach duskscape.'s hub".to_vec()) };
                     let bad = J::parse(&String::from_utf8_lossy(&b)).get("bad").str().to_string();
                     if !bad.is_empty() { return send("p:toast", format!("Couldn't do that: {bad}").into_bytes()); }
-                    send("settings", b.clone()); send(match kind.as_str() { "tuse" => "p:theme", "tundo" => "p:undone", _ => "p:reset" }, b);
+                    send("settings", b.clone()); send(match kind.as_str() { "tuse" => "p:theme", "puse" => "p:pused", "tundo" => "p:undone", _ => "p:reset" }, b);
                 }
                 _ => { // a theme file (picked here, or "theme:PATH" from a double-click on one): the hub checks every value (look::clean_theme), then it is shown before it is used
                     let Some(f) = (match kind.strip_prefix("theme:") { Some(p) => Some(p.to_string()), None => crate::ncontrols::pick_file("duskscape. theme\0*.duskscapetheme;*.perchtheme;*.json\0", "Import theme") }) else { return };
@@ -126,7 +132,8 @@ impl Home {
             }
             Menu::Queue => self.queue_list.iter().enumerate().map(|(i, (t, a))| (if self.has("qcovers") { format!("@song {t}\t{a}") } else if a.is_empty() { format!("@note {t}") } else { format!("@note {t}  \u{b7}  {a}") }, format!("{i}\u{1}{t}"))).collect(),   // (the title rides along: the pick finds the same song even if the queue moved meanwhile)
             Menu::Song => vec![("@heart Add to Liked Songs".into(), "like".into())], // (right-click on the player: Spotify's own heart, spotify.rs like())
-            Menu::Game | Menu::Drop | Menu::Desk => vec![], // (made by game_menu: it knows which game; by the drop-down)
+            Menu::Desk => DESK.iter().map(|l| (l.0.to_string(), l.1.to_string())).collect(),
+            Menu::Game | Menu::Drop | Menu::Shell => vec![], // (made by game_menu: it knows which game; by the drop-down)
         };
         let lines = if lines.is_empty() { vec![(if m == Menu::Queue { "Nothing is queued up in Spotify." } else { "Nothing found." }.to_string(), String::new())] } else { lines };
         self.show_menu(m, lines);
@@ -136,10 +143,13 @@ impl Home {
         self.menu = Some((m, lines.into_iter().map(|l| l.1).collect()));
         let _ = self.proxy.send_event(Msg::Pop(crate::npop::Owner::Home, labels));
     }
+    // Windows' own desktop menu: its top list, or the one inside a line (nshell.rs)
+    pub fn shell_menu(&mut self, path: &str) { self.show_menu(Menu::Shell, crate::nshell::lines(path)); }
     // a line picked in one of its menus (npop.rs)
     pub fn menu_pick(&mut self, n: usize) {
-        let Some((m, ids)) = self.menu.take() else { return };
+        let Some((m, ids)) = self.menu.take() else { return }; self.window.request_redraw(); // (layout Picture: the panel the menu held out goes)
         let Some(id) = ids.get(n).cloned().filter(|i| !i.is_empty()) else { return };
+        if m == Menu::Desk && id != "win" { crate::nshell::close(); } // (something else picked while "Show more options" was still being read)
         match m {
             Menu::Power => {
                 if ["restart", "shutdown"].contains(&id.as_str()) { if gfx::confirm(&mut self.power_sure, id.clone(), 3.0) < 2 { self.open_menu(Menu::Power); return; } } // (asks once more; a double-click is not a yes)
@@ -151,10 +161,18 @@ impl Home {
                 let (path, what) = if m == Menu::Out { ("audio", "out:set") } else { ("mic", "mic:set") }; // (the answer says whether Windows switched: data.rs)
                 net::ask(&self.proxy, ID, &format!("{what}:{id}"), format!("/{path}/{}", net::enc(&id)), true, 0);
             }
-            Menu::Desk => match id.as_str() { // (layout Empty's right-click)
-                "edit" => self.run_search(vec![crate::nsearch::Action::EditLook]),
-                "custom" => self.open_settings(""),
-                _ => { let _ = self.proxy.send_event(Msg::DeskMenu); }
+            Menu::Desk => match id.as_str() { // the background's right-click, on every monitor
+                "quit" => self.post("/quit".into()),
+                "folder" => net::ask(&self.proxy, ID, "newfolder", "/desk/folder".into(), true, 0), // (its answer says whether it could: data.rs)
+                "display" | "personalize" | "terminal" => self.post(format!("/desk/{id}")),
+                "edit" => { let _ = self.proxy.send_event(Msg::Front); self.run_search(vec![crate::nsearch::Action::EditLook]); } // (picked on another monitor, this window can be under others: it comes forward, as for the settings)
+                "custom" => { let _ = self.proxy.send_event(Msg::Settings); }
+                _ => { self.menu = Some((m, ids)); crate::nshell::open(self.proxy.clone()); } // (this menu stays up until the list is in: main.rs, Msg::ShellMenu)
+            },
+            Menu::Shell => match id.split_once(':') {
+                Some(("in", path)) => self.shell_menu(path),
+                Some((_, n)) => if let Ok(n) = n.parse() { crate::nshell::pick(n) },
+                None => {}
             },
             Menu::Song => { self.menu_at = Instant::now(); net::ask(&self.proxy, ID, "liked", "/media/like".into(), true, 0); }
             Menu::Drop => { if let Some((what, n)) = id.split_once('\n') { let (what, n) = (what.to_string(), n.as_bytes().to_vec()); self.on_net(&what, n); } } // (the page that owns it hears the line's number)
@@ -196,4 +214,14 @@ impl Home {
             }
         }
     }
+}
+
+// Home as a small JPEG, `w` wide, to show what a look is like (DUSKSCAPE_SHOT: without your song, to-dos, notes and weather): drawn by a snapshot run of this same duskscape.exe (it only reads, shows nothing)
+fn home_shot(w: u32) -> Option<Vec<u8>> {
+    let tmp = std::env::temp_dir().join(format!("duskscape-shot-{}", std::process::id()));
+    let (png, jpg) = (tmp.with_extension("png"), tmp.with_extension("jpg"));
+    let shot = std::env::current_exe().ok().and_then(|exe| { use std::os::windows::process::CommandExt; std::process::Command::new(exe).arg("--snapshot-home").arg(&png).env("DUSKSCAPE_SHOT", "1").creation_flags(0x0800_0000).status().ok() })
+        .and_then(|_| std::fs::read(&png).ok()).filter(|b| crate::gfx::save_small_jpeg(b, w, &jpg.to_string_lossy())).and_then(|_| std::fs::read(&jpg).ok()).filter(|b| b.len() <= 2 << 20);
+    for p in [&png, &jpg, &png.with_extension("png.json")] { let _ = std::fs::remove_file(p); }
+    shot
 }

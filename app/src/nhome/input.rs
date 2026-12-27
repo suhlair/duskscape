@@ -7,7 +7,7 @@ impl Home {
         match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
-                let m = ((position.x / k) as f32, (position.y / k) as f32);
+                let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
                 self.mouse = Some(m); self.sheet.mouse = Some(m); self.window.request_redraw();
                 self.window.set_cursor_icon(if self.sheet.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
                 true
@@ -34,7 +34,7 @@ impl Home {
         match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
-                let m = ((position.x / k) as f32, (position.y / k) as f32);
+                let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
                 self.mouse = Some(m); self.window.request_redraw();
                 let hand = if setup { self.setup.mouse = Some(m); self.setup.hand_cursor() } else { self.scan.mouse = Some(m); self.scan.hand_cursor() };
                 self.window.set_cursor_icon(if hand { CursorIcon::Hand } else { CursorIcon::Default });
@@ -69,7 +69,7 @@ impl Home {
         match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
-                let m = ((position.x / k) as f32, (position.y / k) as f32);
+                let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
                 self.pages.mouse = Some(m);
                 if self.pages.mouse_move() {
                     if let Some((k, v)) = self.pages.dragged() { if *self.s.get(k) != v { self.s = self.s.clone().set(k, v); self.glow = None; self.media_shadow = None; } } // (Settings > Background's sliders: the picture follows the mouse, as the volume does)
@@ -98,7 +98,7 @@ impl Home {
         let a = match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
-                let m = ((position.x / k) as f32, (position.y / k) as f32);
+                let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
                 self.mouse = Some(m); self.hover = None; self.editor.ctrl = self.mods.control_key();
                 self.editor.mouse_move(m.0, m.1, self.mods.alt_key(), &mut self.s);
                 self.window.set_cursor_icon(self.editor.cursor());
@@ -135,13 +135,13 @@ impl Home {
         match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
-                let m = ((position.x / k) as f32, (position.y / k) as f32);
+                let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
                 self.mouse = Some(m); self.search.mouse = Some(m);
                 let a = self.search.mouse_move(); self.run_search(a);
                 self.window.set_cursor_icon(if self.search.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
                 true
             }
-            WindowEvent::CursorLeft { .. } => { self.search.mouse = None; self.window.request_redraw(); true }
+            WindowEvent::CursorLeft { .. } => { self.search.mouse = None; self.mouse = None; self.update_hover(); self.window.request_redraw(); true }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta { MouseScrollDelta::LineDelta(_, y) => *y * 100.0, MouseScrollDelta::PixelDelta(p) => p.y as f32, _ => 0.0 };
                 let a = self.search.wheel(d); self.run_search(a); true
@@ -157,6 +157,7 @@ impl Home {
     }
     pub(super) fn hit_at(&self) -> Option<Hit> { let (x, y) = self.mouse?; self.hits.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|h| h.1) }
     pub(super) fn update_hover(&mut self) {
+        if self.peeks() { self.window.request_redraw(); }
         let now = self.hit_at();
         if now == self.hover { return; }
         self.hover = now;
@@ -178,10 +179,10 @@ impl Home {
             WindowEvent::Resized(s) => { self.size_px = (s.width.max(1), s.height.max(1)); self.rt = None; self.fade.reset(); self.window.request_redraw(); }
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
-                let (x, y) = ((position.x / k) as f32, (position.y / k) as f32);
+                let (x, y) = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
                 self.mouse = Some((x, y));
                 if self.vol_drag.is_some() { self.set_vol(x, false); } else if self.seek_drag { self.seek_to(x); } else { self.update_hover(); }
-                let (hx, hy) = self.wg.add_xy(x, y).unwrap_or_else(|| self.home_xy(x, y));
+                let (hx, hy) = self.wg.add_xy(x, y);
                 if self.wg.drag(hx, hy) { self.window.request_redraw(); } // (selecting in the to-do's add box)
                 if self.notes.field.dragging() && !matches!(self.notes.field.on_mouse(crate::ncontrols::Mouse::Drag, x, y, false), crate::ncontrols::Did::No) { self.window.request_redraw(); } // (selecting in Quick notes)
                 if self.find.dragging() && !matches!(self.find.on_mouse(crate::ncontrols::Mouse::Drag, x, y, false), crate::ncontrols::Did::No) { self.window.request_redraw(); } // (selecting in the Games page's search)
@@ -189,10 +190,11 @@ impl Home {
             }
             WindowEvent::CursorLeft { .. } => { if self.vol_drag.is_none() && !self.seek_drag { self.mouse = None; self.update_hover(); } }
             WindowEvent::ModifiersChanged(m) => self.mods = *m,
-            // the to-do list scrolls in its box; else Home itself when taller than the screen, 100px a notch
+            // the to-do list scrolls in its box, on every page (it can be placed on any); at its end the page's own scrolling below takes over
+            WindowEvent::MouseWheel { delta, .. } if self.wg_hit(self.hit_at()).is_some() && self.wg.wheel(match delta { MouseScrollDelta::LineDelta(_, y) => *y * 100.0, MouseScrollDelta::PixelDelta(p) => p.y as f32, _ => 0.0 }) => self.window.request_redraw(),
+            // Home itself when taller than the screen, 100px a notch
             WindowEvent::MouseWheel { delta, .. } if self.page == "home" => {
                 let d = match delta { MouseScrollDelta::LineDelta(_, y) => *y * 100.0, MouseScrollDelta::PixelDelta(p) => p.y as f32, _ => 0.0 };
-                if self.wg_hit(self.hit_at()).is_some() && self.wg.wheel(d) { self.window.request_redraw(); return; }
                 self.page_wheel(d);
             }
             WindowEvent::MouseWheel { delta, .. } if self.page == "system" => { // the open apps list scrolls inside its box (Quick notes in theirs)
@@ -214,7 +216,7 @@ impl Home {
                 let at = self.hit_at();
                 let (x, y) = self.mouse.unwrap_or((0.0, 0.0));
                 // the to-do's add box takes the keys when pressed, and lets them go on a press anywhere else
-                let (hx, hy) = self.wg.add_xy(x, y).unwrap_or_else(|| self.home_xy(x, y));
+                let (hx, hy) = self.wg.add_xy(x, y);
                 if *state == ElementState::Pressed && *button == MouseButton::Left && self.wg.press(self.wg_hit(at), hx, hy, self.mods.shift_key()) { self.window.request_redraw(); }
                 if *state == ElementState::Released && *button == MouseButton::Left { self.wg.mouse_up(); }
                 if *button == MouseButton::Left && self.page == "system" { // Quick notes: a press in it gives it the keys and places the caret; anywhere else takes them away
@@ -242,9 +244,14 @@ impl Home {
                     (ElementState::Pressed, MouseButton::Left) => { self.down = at; self.down_id = self.row_id(at); if let Some(h) = at { crate::anim::set(("press", h), 1.0); self.window.request_redraw(); } if at == Some(Hit::Vol) { self.vol_drag = Some((rect(0.0, 0.0, 0.0, 0.0), Instant::now() - Duration::from_secs(1))); self.set_vol(x, false); }
                         if at == Some(Hit::Seek) && self.song.get("dur").num() > 0.0 && self.song.get("title").truthy() && self.song.get("canSeek") != &J::Bool(false) { self.seek_drag = true; self.seek_to(x); } }
                     (ElementState::Released, MouseButton::Left) => {
+                        let dragged = self.vol_drag.is_some() || self.seek_drag;
                         if self.vol_drag.is_some() { self.set_vol(x, true); self.vol_drag = None; }
                         else if self.seek_drag { self.seek_drag = false; self.seek_to(x); self.click(Hit::Seek, x, y); } // ONE seek, to where it was let go (the same route as a plain click)
                         else if at.is_some() && at == self.down && self.row_id(at) == self.down_id { self.click(at.unwrap(), x, y); }
+                        if dragged { // (a drag held on to the hover: what is under the mouse now; let go outside the page, as over the taskbar, nothing is)
+                            let (w, h) = self.css(self.window.scale_factor() as f32); if x < 0.0 || x >= w || y < 0.0 || y >= h - self.bottom_pad { self.mouse = None; }
+                            self.update_hover();
+                        }
                         self.down = None;
                     }
                     (ElementState::Released, MouseButton::Right) => match at {
@@ -255,12 +262,11 @@ impl Home {
                                 let mut l = vec![("Choose cover picture\u{2026}".to_string(), format!("cover:{}", g.id))];
                                 if self.lib.get("custom").has_str(&g.id) { l.push(("Use the usual picture".into(), format!("plain:{}", g.id))); }
                                 if !g.steam.is_empty() { l.push(("-".into(), String::new())); l.push(("Open its folder".into(), format!("where:{}", g.steam))); }
-                                if self.s.get("games").arr().iter().any(|h| h.get("id").str() == g.id) { l.push(("-".into(), String::new())); l.push(("Remove from games".into(), format!("remove:{}", g.id))); }
+                                if g.steam.is_empty() && self.s.get("games").arr().iter().any(|h| h.get("id").str() == g.id) { l.push(("-".into(), String::new())); l.push(("Remove from games".into(), format!("remove:{}", g.id))); }
                                 self.show_menu(Menu::Game, l);
                             }
                         }
-                        None if self.bare() => self.show_menu(Menu::Desk, vec![("Add things (Edit look)".into(), "edit".into()), ("Settings".into(), "custom".into()), ("-".into(), String::new()), ("Windows' menu".into(), "win".into())]), // (layout Empty may have no strip left: the way back)
-                        None => { let _ = self.proxy.send_event(Msg::DeskMenu); }                                    // the desktop's own menu
+                        None => self.open_menu(Menu::Desk), // (on layout Empty it is also the way back to Settings)
                         _ => {}
                     },
                     _ => {}
@@ -268,6 +274,7 @@ impl Home {
             }
             // keys go to the page as they are (typed into the search box there, Esc, Enter, the arrows...)
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if event.logical_key == Key::Escape && crate::npop::HOME_UP.load(std::sync::atomic::Ordering::Relaxed) { return; } // (Esc shuts the open menu, npop.rs, and only that)
                 let key = crate::ncontrols::key_name(&event.logical_key, event.physical_key, self.mods);
                 if matches!(event.logical_key, Key::Shift | Key::Control | Key::Alt | Key::Super) { return; }
                 let (ctrl, shift) = (self.mods.control_key(), self.mods.shift_key());
@@ -305,7 +312,7 @@ impl Home {
                     if !matches!(d, Did::No) { self.window.request_redraw(); }
                     return;
                 }
-                if event.logical_key == Key::Escape && self.page == "custom" && self.pages.page_back() { self.window.request_redraw(); return; } // (one Settings page back)
+                if event.logical_key == Key::Escape && (self.page == "custom" && self.pages.page_back() || self.page == "tweaks" && self.pages.tweaks_back()) { self.window.request_redraw(); return; } // (one page back in Settings or Tweaks)
                 if !ctrl && key.chars().count() == 1 && key != " " && !(self.has("numkeys") && key.chars().all(|c| c.is_ascii_digit())) {
                     let a = self.search.show(&key); self.run_search(a); return;
                 }
@@ -382,6 +389,8 @@ impl Home {
                     let playing = self.song.get("playing").truthy();
                     let pos = self.song.get("pos").num() + if playing { self.song_at.elapsed().as_secs_f64() } else { 0.0 };
                     let dur = self.song.get("dur").num();
+                    let pos = self.seek_pos(pos as f32, dur as f32) as f64; // (just after a seek: on from what the bar shows, or it jumped back and forth; held 2s more, as Windows may still report the place from before the seek)
+                    if dur > 0.0 && self.seek_mine.is_some_and(|s| s.1.elapsed() < Duration::from_secs(2)) { self.seek_mine = Some(((pos / dur) as f32, Instant::now())); }
                     self.song = self.song.clone().set("playing", J::Bool(!playing)).set("pos", J::Num(pos.min(dur)));
                     self.song_at = Instant::now(); self.window.request_redraw();
                 }
@@ -431,10 +440,13 @@ impl Home {
             Hit::Out => self.open_menu(Menu::Out),
             Hit::Mic => self.open_menu(Menu::Mic),
             Hit::Queue => { self.menu_at = Instant::now(); net::ask(&self.proxy, ID, "qmenu", "/queue".into(), false, 0); } // (a full read: it opens Spotify's Queue panel if it is shut, as the page did)
+            Hit::Sing => self.toggle_sing(),
+            Hit::Lyric(n) => self.sing_to(n),
             Hit::Cover => { if let Some(i) = self.home.get("pages").arr().iter().position(|p| p.at(0).str() == "media") { self.click(Hit::Page(i), -1.0, -1.0); } } // (music.js: the cover opens the Music page)
             // the System page's buttons: the closer looks (nsheet.rs), "Delete for good? Click again"
-            Hit::SysBtn(0) => { let a = self.sheet.show(crate::nsheet::Kind::Mem, false); self.run_search(a); }
-            Hit::SysBtn(1) => { let a = self.sheet.show(crate::nsheet::Kind::Disk, false); self.run_search(a); }
+            // (the card gets the mouse's place now: held still, it had none, or the one from the last time it was open)
+            Hit::SysBtn(0) => { self.sheet.mouse = self.mouse; let a = self.sheet.show(crate::nsheet::Kind::Mem, false); self.run_search(a); }
+            Hit::SysBtn(1) => { self.sheet.mouse = self.mouse; let a = self.sheet.show(crate::nsheet::Kind::Disk, false); self.run_search(a); }
             Hit::SysBtn(n) => { // Empty it (the Recycle Bin), Clear them (old temp files): "Delete for good? Click again"
                 if !self.sys_sure.as_ref().is_some_and(|s| s.0 == Hit::SysBtn(n)) { self.sys_sure = Some((Hit::SysBtn(n), 0.0, Instant::now())); self.window.request_redraw(); return; }
                 if self.sys_sure.as_ref().is_some_and(|s| s.2.elapsed().as_millis() < 500) { return; } // (the second half of a double-click is not a "yes")
@@ -458,12 +470,14 @@ impl Home {
                 let id = self.home.get("pages").at(i).at(0).str().to_string();
                 if id.is_empty() || id == self.page { return; } // (already there: nothing to do)
                 if id == "system" { self.load_system(); }
-                if id == "games" { self.games_scroll = 0.0; self.find.set(""); self.find_on = false; self.lib_cache.replace(None); self.load_library(); }
+                if id == "games" || self.page == "games" { self.games_scroll = 0.0; self.find.set(""); self.find_on = false; self.lib_cache.replace(None); } // (on leaving too: the covers kept ready are then the ones the page opens with)
+                if id == "games" { self.load_library(); }
+                if id == "custom" { self.pages.set_section(""); } // (Tweaks shares its search box: what was typed there is not a search of Settings)
                 // (anim.rs: the page before crossfades into this one, which rises into place, or comes down going back)
                 self.page_dir = if self.home.get("pages").arr().iter().position(|p| p.at(0).str() == self.page).is_some_and(|was| was > i) { -1.0 } else { 1.0 };
                 self.fade.ask(0.18); // (one clean crossfade, nothing moving: a 20px rise and Home's parts settling in turn under a fading old page showed two pages out of line, a flash)
                 self.page = id; self.prefs_dirty = true; self.page_at = Instant::now(); self.hover = None; self.window.request_redraw();
-                if self.page == "home" { self.came_back(); if self.beta("flyin") { page_in(); } } // (fly-in: only on clicking over to Home, not on switching windows)
+                if self.page == "home" { self.peek.0 = self.mouse.is_some_and(|(_, y)| y < 68.0); self.came_back(); /* (layout Picture: the dot just clicked is on the top panel, so it stays out) */ if self.beta("flyin") { page_in(); } } // (fly-in: only on clicking over to Home, not on switching windows)
                 if flies_in(&self.page) && self.beta("flyinpages") { pages_in(); }
             }
             _ => {} // (SysList is only the scrolling box)

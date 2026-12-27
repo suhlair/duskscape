@@ -112,13 +112,16 @@ pub fn mode_name() -> &'static str { match mode() { Mode::Full if amp() => "aniv
 fn amp() -> bool { STORE.with(|s| s.borrow().amp) }
 // the curve for code that times itself (staggered fly-ins, the toast, the taskbar's slide): aniv2's when that is picked
 pub fn ease(t: f32) -> f32 { shape(if amp() { 1 } else { 0 }, t) }
-// One frame of the screen (its refresh rate, read once): how soon a window that is animating wakes again, so it never
+// One frame of the screen (its refresh rate, kept in HZ): how soon a window that is animating wakes again, so it never
 // draws faster than the screen shows.
-pub fn frame() -> Duration {
+pub fn frame() -> Duration { Duration::from_micros(1_000_000 / HZ.with(|h| h.get()) as u64) }
+thread_local! { static HZ: std::cell::Cell<u32> = std::cell::Cell::new(screen_hz()); }
+fn screen_hz() -> u32 {
     #[link(name = "gdi32")] extern "system" { fn GetDeviceCaps(dc: isize, what: i32) -> i32; }
-    thread_local! { static HZ: u32 = unsafe { let dc = crate::GetDC(0); let hz = GetDeviceCaps(dc, 116); crate::ReleaseDC(0, dc); if (30..=360).contains(&hz) { hz as u32 } else { 60 } }; } // 116 = VREFRESH
-    Duration::from_micros(1_000_000 / HZ.with(|h| *h) as u64)
+    unsafe { let dc = crate::GetDC(0); let hz = GetDeviceCaps(dc, 116); crate::ReleaseDC(0, dc); if (30..=360).contains(&hz) { hz as u32 } else { 60 } } // 116 = VREFRESH
 }
+// read again with the monitors (main.rs): another rate picked in Windows, or another screen, changes it while duskscape. runs
+pub fn read_hz() { HZ.with(|h| h.set(screen_hz())); }
 
 // how many screen refreshes each frame of something that moves all song long lasts, to come nearest `per_sec` frames a second (143 Hz, 120 wanted: 1)
 pub fn refreshes(per_sec: f64) -> u32 { nearest(frame(), per_sec) }
