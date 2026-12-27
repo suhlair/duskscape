@@ -2,7 +2,7 @@
 
 **Stuck, or your taskbar is gone? Press Ctrl+Alt+Backspace:** the Windows taskbar comes back and duskscape. restarts. More in `What duskscape. touches.txt`.
 
-![duskscape. Home: an album cover, the clock, the song and your apps, all in the album's colours](gallery/themes/album-glow/screenshot.jpg)
+![duskscape. Home: an album cover, the clock, the song and your apps, all in the album's colours](docs/main.jpg)
 
 A desktop for Windows 11 that moves with your music. It sits behind your windows, where the desktop normally is, and puts
 your music, games, apps and PC stats in one place, coloured by the album you are playing. Its own taskbar and search are there if you want them.
