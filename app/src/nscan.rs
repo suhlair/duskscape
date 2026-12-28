@@ -80,7 +80,8 @@ impl Scan {
                 // tagged with the scan's id: an answer from an earlier scan's list must not strike out a row of this one
                 let Some((Ok(id), Ok(i))) = w[4..].split_once(':').map(|(a, b)| (a.parse::<f64>(), b.parse::<usize>())) else { return vec![] };
                 if id != self.id { return vec![]; }
-                if j.get("gone").truthy() { self.gone.push(i); vec![Action::Toast(if j.get("missing").truthy() { "It was already gone" } else { "Recycled, unless Windows said it would be deleted for good" }.into()), Action::Redraw] } else if j.get("cancelled").truthy() { vec![Action::Toast("Left where it is".into())] } else { vec![Action::Toast("Couldn't move it (is it open?)".into())] }
+                if j.get("last").truthy() { self.gone.push(i); vec![Action::Toast("Kept: it is the only copy left".into()), Action::Redraw] }
+                else if j.get("gone").truthy() { self.gone.push(i); vec![Action::Toast(if j.get("missing").truthy() { "It was already gone" } else { "Recycled, unless Windows said it would be deleted for good" }.into()), Action::Redraw] } else if j.get("cancelled").truthy() { vec![Action::Toast("Left where it is".into())] } else { vec![Action::Toast("Couldn't move it (is it open?)".into())] }
             }
             _ => vec![],
         }
@@ -134,7 +135,7 @@ impl Scan {
         let rh = lu(30.2);
         let list_h: f32 = rows.iter().map(|r| if r.0.is_some() { 12.0 + h2h } else { rh }).sum::<f32>() + 6.0 * (rows.len().max(1) - 1) as f32;
         let content = lu(40.4) + 10.0 + sh + if rows.is_empty() { 0.0 } else { 10.0 + 10.0 + list_h };
-        let card = self.frame.draw(rt, w, h, pad, content, acc);
+        let card = self.frame.draw(rt, w, h, pad, content, acc, false);
         self.spots.push((card, Hit::Card));
         let body = rect(card.left + 1.0, card.top + 1.0, card.right - card.left - 2.0, card.bottom - card.top - 2.0);
         self.scroll_max = (content + 56.0 - (body.bottom - body.top)).max(0.0).floor(); // (whole pixels: the card is snapped to them)

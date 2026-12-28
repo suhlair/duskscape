@@ -342,7 +342,7 @@ fn window(removing: bool, root: PathBuf) -> ! {
         crate::SetWindowLongPtrW(hwnd, -16, 0x8000_0000u32 as isize | 0x0200_0000);
         crate::SetWindowPos(hwnd, crate::HWND_TOP, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0020 | 0x0040); crate::SetForegroundWindow(hwnd);
     }
-    let mut hrt = None;
+    let mut hrt: Option<gfx::Surface> = None;
     let root = std::sync::Arc::new(root);
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
@@ -358,7 +358,7 @@ fn window(removing: bool, root: PathBuf) -> ! {
             Event::LoopDestroyed => { if ui.state == State::Done { gone_after(&root); } end() }
             Event::RedrawRequested(_) => {
                 if hrt.is_none() { hrt = gfx::surface(hwnd, pw as u32, ph as u32, k); }
-                if let Some(rt) = hrt.as_ref().and_then(|r| r.cast::<ID2D1RenderTarget>().ok()) { unsafe { rt.BeginDraw(); } ui.draw(&rt); if !gfx::end(&rt) { hrt = None; window.request_redraw(); } }
+                if let Some(rt) = hrt.as_ref().map(|r| r.rt()) { unsafe { rt.BeginDraw(); } ui.draw(&rt); if !gfx::end(&rt) { hrt = None; window.request_redraw(); } }
             }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => did = Some(Hit::Close),

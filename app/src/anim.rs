@@ -93,7 +93,9 @@ pub fn glide(k: impl Hash) -> f32 { to(k, 0.0, 0.18) }
 pub fn active(owner: u8) -> bool { STORE.with(|s| s.borrow().active(owner, Instant::now())) }
 // a frame took `d` longer than it should (a new page laying itself out, a cover read): what is moving waits that long
 // instead of jumping ahead, so a slow first frame is not a visible skip
-pub fn hold(owner: u8, d: Duration) { STORE.with(|s| { let now = Instant::now(); for t in s.borrow_mut().tweens.values_mut() { if t.owner == owner && !t.done(now) { t.at += d; } } }) }
+pub fn hold(owner: u8, d: Duration) { hold_since(owner, Instant::now(), d) }
+// ...all that was still moving at `seen` (the last frame shown), also what the clock has finished since; not what began after it, and never into the future: one that began late in a slow frame stood still for as long again
+pub fn hold_since(owner: u8, seen: Instant, d: Duration) { let now = Instant::now(); STORE.with(|s| { for t in s.borrow_mut().tweens.values_mut() { if t.owner == owner && t.at <= seen && !t.done(seen) { t.at = (t.at + d).min(now); } } }) }
 // when the event loop should wake for the next frame: a screen refresh from now while anything at all is moving, else never
 pub fn wake() -> Option<Instant> { let now = Instant::now(); STORE.with(|s| { let s = s.borrow(); s.frozen.is_none() && s.mode != Mode::Off && s.tweens.values().any(|t| !t.done(now)) }).then(|| now + frame()) }
 pub fn mode() -> Mode { STORE.with(|s| s.borrow().mode) }

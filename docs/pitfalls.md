@@ -136,7 +136,7 @@ snake_case twin there.
   is git-ignored and created from `config\apps.default.json`; never commit a personal `apps.json`.
 - **Taskbar pins**: `settings.barPins` / `settings.barHidden` only. Do not write to Windows' own pin folder.
 - **Scans** (Settings > Tools): recycle (never delete), and only files from a scan the server itself just made (`Hub::scan`, `hub\routes.rs`).
-  "Whole PC" duplicates must keep skipping Windows, program and game folders (`PC_SKIP`): they hold identical files on purpose.
+  "Whole PC" duplicates must keep skipping Windows, program and game folders (`pc_skip`): they hold identical files on purpose.
 
 - **The taskbar over a background you chose** (a still picture too; the album's glow it draws itself) (`bar_sees`, `Under` in `nwall.rs`; `follow` in `nbar.rs`): the bar is its own window and can't share
   pictures, so the screen above draws its background as tall as the whole monitor and keeps the lowest rows (`Cut`) for the bar, which redraws right

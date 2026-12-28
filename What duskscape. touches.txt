@@ -17,7 +17,7 @@ Start and stop
   SmartScreen warns about every new unsigned program. Click "More info", then "Run anyway".
 
 What it changes on your PC
-  - The Windows taskbar: hidden ONLY while duskscape.'s own taskbar (Settings > "duskscape. taskbar")
+  - The Windows taskbar: hidden ONLY while duskscape.'s own taskbar (Settings > Taskbar)
     is switched on. It comes back when you switch that off, close duskscape., or if duskscape.
     crashes or is killed (the helper puts it back).
   - "Windows key opens search" (off until you switch it on) watches the keyboard to
@@ -26,19 +26,20 @@ What it changes on your PC
   - The Tweaks page changes Windows settings ONLY when you click one, each in plain
     words with what it costs, an Undo on each and "Undo everything duskscape. changed".
     A few ask Windows for permission (the normal "Yes/No" box) first.
-  - "Open duskscape. when the PC starts" (Settings > System, off until you switch it on)
+  - "Start with Windows" (Settings > General, off until you switch it on)
     puts one shortcut called "duskscape." in your own Windows Startup folder. Switching
     it off deletes that shortcut.
-  - "Open theme files with duskscape." (Customize > Themes, off until you switch it on)
+  - "Open theme files with a double-click" (Settings > Themes > Share a theme, off until you switch it on)
     tells Windows, for your account only, that a double-click on a .duskscapetheme file
     opens it in duskscape. (shown before it is used). Switching it off takes that out again.
 
-What goes online (nothing else does; all four are off until you turn them on)
+What goes online (nothing else does; the first three are off until you turn them on)
   - Album covers in Spotify's queue ("qcovers"): the song name and artist go to Deezer.
   - Lyrics (Settings > Music): the playing song's name and artist go to LRCLIB.
   - The weather widget on Home: the town you typed goes to Open-Meteo.
   - "Tell me when there's a new version": asks GitHub for the newest version's number when duskscape. starts, then once
-    a day. It never downloads or installs anything.
+    a day. It never downloads or installs anything. On from the start: turn it off in the first setup, with the x on
+    the notice, or in Settings > General.
   No account, no tracking, no ads. It never reads Spotify's login or files.
 
 What it never does

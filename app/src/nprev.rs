@@ -12,9 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tao::event::{ElementState, MouseButton, WindowEvent};
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::window::Window;
-use windows::core::Interface;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_SIZE_U};
-use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget, ID2D1RenderTarget};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1RenderTarget};
 
 pub const ID: usize = 2000; // its answers from the hub (Msg::Net)
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,7 +33,7 @@ struct Card {
     minimised: bool, // its picture is the last one Windows kept, if any: the icon sits under it in case there is none
 }
 pub struct Preview {
-    pub window: Window, pub hwnd: isize, proxy: EventLoopProxy<Msg>, rt: Option<(ID2D1HwndRenderTarget, f32, (u32, u32))>,
+    pub window: Window, pub hwnd: isize, proxy: EventLoopProxy<Msg>, rt: Option<(gfx::Surface, f32, (u32, u32))>,
     cards: Vec<Card>, accent: D2D1_COLOR_F, fonts: Option<(Font, Font)>,
     pub monitor: usize, // the taskbar it is over: windows snap onto that monitor
     music: Option<bool>, // Spotify's preview: the music buttons, and whether it plays (for play / pause)
@@ -202,8 +201,8 @@ impl Preview {
         let px = (size.width.max(1), size.height.max(1));
         if self.rt.as_ref().map_or(true, |r| r.1 != k) { self.rt = gfx::surface(self.hwnd, px.0, px.1, k).map(|t| (t, k, px)); self.icons.clear(); } // (pictures belong to the old surface)
         let Some((hrt, _, was)) = self.rt.clone() else { return };
-        if was != px { let _ = unsafe { hrt.Resize(&D2D_SIZE_U { width: px.0, height: px.1 }) }; if let Some(r) = self.rt.as_mut() { r.2 = px; } }
-        let rt: ID2D1RenderTarget = hrt.cast().unwrap();
+        if was != px { hrt.resize(px.0, px.1); if let Some(r) = self.rt.as_mut() { r.2 = px; } }
+        let rt = hrt.rt();
         if !self.draw_all(&rt, px, k) { self.rt = None; self.icons.clear(); self.window.request_redraw(); }
         if crate::anim::active(crate::anim::PREV) { self.window.request_redraw(); } // (the cards' hover glows, which used to stop half way)
     }

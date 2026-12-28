@@ -1,13 +1,14 @@
 // Drawing for perch2's native windows: Direct2D (shapes, pictures), DirectWrite (text, the same text engine the web view
 // used underneath) and WIC (decoding PNG/JPEG). Sizes are CSS pixels ("DIPs"); each window's render target is told its
 // monitor's scale, so 1 unit here is 1 CSS pixel in the old pages and the numbers can be copied from their CSS.
+use std::{cell::{Cell, RefCell}, rc::Rc};
 use windows::core::{Interface, PCWSTR};
 pub(crate) use crate::wide; // (one copy, in win32.rs)
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::{Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}, Direct3D11::*, Dxgi::{Common::*, *}};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 pub use windows_numerics::{Matrix3x2, Vector2};
@@ -99,22 +100,64 @@ pub fn rect(l: f32, t: f32, w: f32, h: f32) -> D2D_RECT_F { D2D_RECT_F { left: l
 pub fn lu(v: f32) -> f32 { (v * 64.0).floor() / 64.0 }   // (the web engine's layout unit)
 pub fn v2(x: f32, y: f32) -> Vector2 { Vector2 { X: x, Y: y } }
 
-// One window's drawing surface, at its monitor's scale (scale 1.25 = 120 dpi).
-pub fn surface(hwnd: isize, w_px: u32, h_px: u32, scale: f32) -> Option<ID2D1HwndRenderTarget> {
-    with(|g| unsafe {
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0 * scale, dpiY: 96.0 * scale, usage: D2D1_RENDER_TARGET_USAGE_NONE, minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        // IMMEDIATELY: show each frame at once instead of waiting for the screen's next refresh (hover feels a frame quicker)
-        // RETAIN_CONTENTS: the frame shown stays readable, so a change can crossfade from it (last_frame, anim.rs Fade)
-        let hp = D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: HWND(hwnd as _), pixelSize: D2D_SIZE_U { width: w_px, height: h_px }, presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY | D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS };
-        g.d2d.CreateHwndRenderTarget(&props, &hp).ok()
-    })
+// The graphics card, one connection for every window's surface. Made here, not by Direct2D (CreateHwndRenderTarget): only then can memory it no longer
+// uses be handed back (`give_back`); Direct2D's own kept every picture, copy and surface once made, 15 to 30 MB of graphics memory for good.
+struct Card { d3: ID3D11Device, d2: ID2D1Device, cards: IDXGIFactory1 }
+thread_local! { static CARD: RefCell<Option<Rc<Card>>> = const { RefCell::new(None) }; static CHAINS: RefCell<Vec<(usize, IDXGISwapChain1, *const Card)>> = const { RefCell::new(vec![]) }; } // (CHAINS: what shows each surface's frame, by the surface, and the connection it was made on: `end`)
+fn card() -> Option<Rc<Card>> {
+    if let Some(c) = CARD.with(|c| c.borrow().clone()).filter(|c| unsafe { c.d3.GetDeviceRemovedReason() }.is_ok()) { return Some(c); } // (else: the first, or it was reset)
+    let made = [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP].into_iter().find_map(|kind| unsafe { // (WARP: no graphics card that can, drawn by the processor, as Direct2D's own did)
+        let mut d = None;
+        D3D11CreateDevice(None, kind, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, None, D3D11_SDK_VERSION, Some(&mut d), None, None).ok()?; // (single-threaded: every window draws on the one thread)
+        let d3 = d?; let d2 = with(|g| g.d2d.cast::<ID2D1Factory1>()?.CreateDevice(&d3.cast::<IDXGIDevice>()?)).ok()?; Some(Rc::new(Card { d3, d2, cards: CreateDXGIFactory1().ok()? }))
+    });
+    CARD.with(|c| *c.borrow_mut() = made.clone()); made
 }
-// EndDraw: false only when the surface is truly lost (D2DERR_RECREATE_TARGET): any other error keeps it (a rebuild every frame would never end)
-pub fn end(rt: &ID2D1RenderTarget) -> bool { unsafe { rt.EndDraw(None, None) }.map_or_else(|e| e.code().0 as u32 != 0x8899000C, |_| true) }
+// Graphics memory nothing uses any more, back to Windows: once a minute, with nothing moving (about 5 ms; the next frame makes its small buffers again)
+pub fn give_back() {
+    let Some(c) = CARD.with(|c| c.borrow().clone()) else { return };
+    if !unsafe { c.cards.IsCurrent() }.as_bool() { CARD.with(|c| *c.borrow_mut() = None); return; } // (the graphics cards changed, as after a driver update: every window's next frame moves to a new connection, or one made meanwhile on the processor would stay)
+    unsafe { c.d2.ClearResources(0); if let Ok(d) = c.d3.cast::<IDXGIDevice3>() { d.Trim(); } }
+}
+// One window's drawing surface, at its monitor's scale (scale 1.25 = 120 dpi). Drawn on through `rt`; `end` shows the frame.
+#[derive(Clone)] pub struct Surface(Rc<Screen>);
+struct Screen { rt: ID2D1RenderTarget, dc: ID2D1DeviceContext, chain: IDXGISwapChain1, scale: f32, asked: Cell<bool>, size: Cell<(u32, u32)>, resting: Cell<bool> }
+impl Drop for Screen { fn drop(&mut self) { let at = self.rt.as_raw() as usize; let _ = CHAINS.try_with(|c| c.borrow_mut().retain(|c| c.0 != at)); unsafe { self.dc.SetTarget(None); } } }
+impl Screen { unsafe fn aim(&self) -> windows::core::Result<()> { // (draws into the frame to be shown)
+    let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0 * self.scale, dpiY: 96.0 * self.scale, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, colorContext: std::mem::ManuallyDrop::new(None) };
+    self.dc.SetTarget(&self.dc.CreateBitmapFromDxgiSurface(&self.chain.GetBuffer::<IDXGISurface>(0)?, Some(&props))?); Ok(())
+} }
+impl Surface {
+    pub fn rt(&self) -> ID2D1RenderTarget { self.0.rt.clone() }
+    // the window is covered or off, so nobody would see a frame (DXGI_STATUS_OCCLUDED). Never the first time it is asked: a new surface has nothing to show yet, and gets its first frame
+    pub fn covered(&self) -> bool { self.0.asked.replace(true) && unsafe { self.0.chain.Present(0, DXGI_PRESENT_TEST).0 == 0x087A0001 } }
+    pub fn resize(&self, w: u32, h: u32) { self.0.size.set((w, h)); self.0.resting.set(false); self.buffer(w, h); }
+    fn buffer(&self, w: u32, h: u32) { unsafe { self.0.dc.SetTarget(None); if self.0.chain.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)).and_then(|_| self.0.aim()).is_err() { let at = self.0.rt.as_raw() as usize; CHAINS.with(|c| for c in c.borrow_mut().iter_mut().filter(|c| c.0 == at) { c.2 = std::ptr::null(); }); } } } // (failed: the next `end` says it is lost)
+    // Nobody sees this window: its frame's memory goes back (8 MB for a 1920x1080 screen); Windows keeps showing the last frame by itself. `wake` before drawing: true = it had rested, so there is no last frame to fade from and all of it is drawn
+    pub fn rest(&self) { if !self.0.resting.replace(true) { self.buffer(8, 8); } }
+    pub fn resting(&self) -> bool { self.0.resting.get() }
+    pub fn wake(&self) -> bool { let was = self.0.resting.replace(false); if was { let (w, h) = self.0.size.get(); self.buffer(w, h); } was }
+}
+pub fn surface(hwnd: isize, w_px: u32, h_px: u32, scale: f32) -> Option<Surface> {
+    let c = card()?;
+    (|| unsafe {
+        let dev: IDXGIDevice = c.d3.cast()?; let f: IDXGIFactory2 = dev.GetAdapter()?.GetParent()?; let hwnd = HWND(hwnd as _);
+        // one buffer, kept after it is shown (SEQUENTIAL): so a change can crossfade from it (last_frame, anim.rs Fade)
+        let desc = DXGI_SWAP_CHAIN_DESC1 { Width: w_px, Height: h_px, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 1, SwapEffect: DXGI_SWAP_EFFECT_SEQUENTIAL, Scaling: DXGI_SCALING_STRETCH, ..Default::default() };
+        let chain = f.CreateSwapChainForHwnd(&dev, hwnd, &desc, None, None)?; f.MakeWindowAssociation(hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER)?; // (Alt+Enter must not make it full screen)
+        let dc = c.d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?; dc.SetDpi(96.0 * scale, 96.0 * scale);
+        let s = Screen { rt: dc.cast()?, dc, chain, scale, asked: Cell::new(false), size: Cell::new((w_px, h_px)), resting: Cell::new(false) }; s.aim()?; CHAINS.with(|l| l.borrow_mut().push((s.rt.as_raw() as usize, s.chain.clone(), Rc::as_ptr(&c))));
+        windows::core::Result::Ok(Surface(Rc::new(s)))
+    })().ok()
+}
+// EndDraw, and the frame shown at once, not at the screen's next refresh (hover feels a frame quicker). False only when the surface is truly lost
+// (D2DERR_RECREATE_TARGET, or the card reset or gone): any other error keeps it (a rebuild every frame would never end)
+pub fn end(rt: &ID2D1RenderTarget) -> bool {
+    let done = unsafe { rt.EndDraw(None, None) }; if done.as_ref().is_err_and(|e| e.code().0 as u32 == 0x8899000C) { return false; }
+    let Some((_, chain, on)) = CHAINS.with(|c| c.borrow().iter().find(|c| c.0 == rt.as_raw() as usize).cloned()) else { return true }; // (a picture in memory)
+    let r = unsafe { chain.Present(0, if done.is_ok() { DXGI_PRESENT(0) } else { DXGI_PRESENT_TEST }) }; // (a frame that went wrong is not shown: the one before it stays)
+    r != DXGI_ERROR_DEVICE_REMOVED && r != DXGI_ERROR_DEVICE_RESET && CARD.with(|c| c.borrow().as_ref().is_some_and(|c| Rc::as_ptr(c) == on))
+}
 // What the surface shows now, as a picture: the frame before the one about to be drawn (asked right after BeginDraw).
 pub fn last_frame(rt: &ID2D1RenderTarget) -> Option<ID2D1Bitmap> {
     unsafe {
@@ -268,19 +311,53 @@ pub fn fillet(rt: &ID2D1RenderTarget, x: f32, y: f32, r: f32, dx: f32, dy: f32, 
 // where a page starts in its window (not 0, 0 with the taskbar at the top or left): Home and the backdrops set it while they draw; click areas are noted from there
 thread_local! { pub static BASE: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) }; }
 pub fn shift(rt: &ID2D1RenderTarget, dx: f32, dy: f32) { let b = BASE.get(); unsafe { rt.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: b.0 + dx, M32: b.1 + dy }) } }
+// How bright what is drawn so far in `r` (a whole window) is, 1 = as it is. Brighter: the same picture added to itself (every colour times v), from a copy that is let go at once
+pub fn light(rt: &ID2D1RenderTarget, r: D2D_RECT_F, v: f32) {
+    if v < 1.0 { return fill(rt, r, 0.0, rgba(0, 0, 0, 1.0 - v)); }
+    if v == 1.0 { return; }
+    let (Some(copy), Ok(dc)) = (copied(rt, D2D_RECT_F { right: r.right + 1.0, bottom: r.bottom + 1.0, ..r }), rt.cast::<ID2D1DeviceContext>()) else { return }; // (a pixel more, cut at the window's edge: rounding left the last row out)
+    unsafe {
+        let s = copy.GetSize(); dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        rt.DrawBitmap(&copy, Some(&D2D_RECT_F { left: r.left, top: r.top, right: r.left + s.width, bottom: r.top + s.height }), v - 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+        dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+}
+// How strong the colours of what is drawn so far in `r` (a whole window) are, 1 = as they are; greys and whites stay. From a copy, as `light`, whose brightness it does in the same go
+pub fn vivid(rt: &ID2D1RenderTarget, r: D2D_RECT_F, v: f32, bright: f32) {
+    if v == 1.0 { return light(rt, r, bright); }
+    let (Some(copy), Ok(dc)) = (copied(rt, D2D_RECT_F { right: r.right + 1.0, bottom: r.bottom + 1.0, ..r }), rt.cast::<ID2D1DeviceContext>()) else { return };
+    let (red, green, blue) = (0.213 * (1.0 - v), 0.715 * (1.0 - v), 0.072 * (1.0 - v));
+    let m: [f32; 20] = [red + v, red, red, 0.0,  green, green + v, green, 0.0,  blue, blue, blue + v, 0.0,  0.0, 0.0, 0.0, 1.0 / bright,  0.0, 0.0, 0.0, 0.0].map(|n| n * bright); // (a row for each colour that goes in)
+    let _ = unsafe { (|| -> windows::core::Result<()> {
+        let fx = dc.CreateEffect(&CLSID_D2D1ColorMatrix)?; fx.SetInput(0, &copy, true);
+        fx.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, std::slice::from_raw_parts(m.as_ptr() as *const u8, 80))?;
+        fx.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1i32.to_ne_bytes())?;
+        dc.DrawImage(&fx.GetOutput()?, Some(&v2(r.left, r.top)), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER); Ok(())
+    })() };
+}
+// a copy of what is drawn so far in `r`
+fn copied(rt: &ID2D1RenderTarget, r: D2D_RECT_F) -> Option<ID2D1Bitmap> {
+    unsafe {
+        if r.right <= r.left || r.bottom <= r.top { return None; }
+        let (k, full) = (scale_of(rt), rt.GetPixelSize());
+        let mut m = Matrix3x2::identity(); rt.GetTransform(&mut m); // (only ever moved here, never zoomed)
+        let src = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { left: ((r.left + m.M31) * k).max(0.0) as u32, top: ((r.top + m.M32) * k).max(0.0) as u32, right: (((r.right + m.M31) * k) as u32).min(full.width), bottom: (((r.bottom + m.M32) * k) as u32).min(full.height) };
+        let size = D2D_SIZE_U { width: src.right.saturating_sub(src.left).max(1), height: src.bottom.saturating_sub(src.top).max(1) };
+        let props = D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0 * k, dpiY: 96.0 * k };
+        let Ok(copy) = rt.CreateBitmap(size, None, 0, &props) else { return None };
+        if rt.Flush(None, None).is_err() || copy.CopyFromRenderTarget(None, rt, Some(&src)).is_err() { return None; } // (only with no clip or layer pushed)
+        Some(copy)
+    }
+}
 // backdrop-filter: blur(px) over `r`: what is drawn there so far, copied, shrunk (one pixel per blur radius) and
 // stretched back smoothly, which reads as a soft blur. shortcut: a tent blur, not CSS's Gaussian; fine under the dark
 // layer that always sits over it (the scan results, the setup), upgrade to the Gaussian blur effect if one shows bare.
-pub fn backdrop_blur(rt: &ID2D1RenderTarget, r: D2D_RECT_F, blur: f32) {
+pub fn backdrop_blur(rt: &ID2D1RenderTarget, r: D2D_RECT_F, blur: f32) { if let Some(b) = blurred(rt, r, blur) { unsafe { rt.DrawBitmap(&b, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None); } } }
+// ...and in a box with round corners
+pub fn backdrop_blur_round(rt: &ID2D1RenderTarget, r: D2D_RECT_F, blur: f32, radius: f32) { if let Some(b) = blurred(rt, r, blur) { draw_rounded(rt, &b, r, radius); } }
+fn blurred(rt: &ID2D1RenderTarget, r: D2D_RECT_F, blur: f32) -> Option<ID2D1Bitmap> {
     unsafe {
-        if r.right <= r.left || r.bottom <= r.top { return; }
-        let k = scale_of(rt);
-        let mut m = Matrix3x2::identity(); rt.GetTransform(&mut m); // (only ever moved here, never zoomed)
-        let src = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { left: ((r.left + m.M31) * k).max(0.0) as u32, top: ((r.top + m.M32) * k).max(0.0) as u32, right: ((r.right + m.M31) * k) as u32, bottom: ((r.bottom + m.M32) * k) as u32 };
-        let size = D2D_SIZE_U { width: src.right.saturating_sub(src.left).max(1), height: src.bottom.saturating_sub(src.top).max(1) };
-        let props = D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0 * k, dpiY: 96.0 * k };
-        let Ok(copy) = rt.CreateBitmap(size, None, 0, &props) else { return };
-        if rt.Flush(None, None).is_err() || copy.CopyFromRenderTarget(None, rt, Some(&src)).is_err() { return; } // (only with no clip or layer pushed)
+        let copy = copied(rt, r)?;
         // halved again and again (each halving averages 2x2 pixels, so nothing is skipped) down to about one pixel per
         // blur radius, then stretched back
         let (fw, fh) = (r.right - r.left, r.bottom - r.top);
@@ -288,15 +365,13 @@ pub fn backdrop_blur(rt: &ID2D1RenderTarget, r: D2D_RECT_F, blur: f32) {
         let (mut w, mut h) = (fw, fh);
         while w / 2.0 >= (fw / (blur.max(1.0) * 3.0)).max(1.0) && h >= 2.0 { // (CSS blur(r) spreads about 3r: one pixel per 3r)
             let (nw, nh) = ((w / 2.0).ceil().max(1.0), (h / 2.0).ceil().max(1.0));
-            let Ok(half) = rt.CreateCompatibleRenderTarget(Some(&D2D_SIZE_F { width: nw, height: nh }), None, None, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE) else { return };
+            let Ok(half) = rt.CreateCompatibleRenderTarget(Some(&D2D_SIZE_F { width: nw, height: nh }), None, None, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE) else { return None };
             half.BeginDraw();
             half.DrawBitmap(&cur, Some(&D2D_RECT_F { left: 0.0, top: 0.0, right: nw, bottom: nh }), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-            if half.EndDraw(None, None).is_err() { return; }
-            let Ok(b) = half.GetBitmap() else { return };
-            cur = b; w = nw; h = nh;
+            if half.EndDraw(None, None).is_err() { return None; }
+            cur = half.GetBitmap().ok()?; w = nw; h = nh;
         }
-        let tiny = cur;
-        rt.DrawBitmap(&tiny, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        Some(cur)
     }
 }
 // Draw `f` only outside the box `hole` (its corners' radii as above), within `area` (a CSS box-shadow shows around its
@@ -336,6 +411,27 @@ pub fn linear(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, top: D2D1_COLO
 // Pixels ready for Direct2D: premultiplied BGRA, top row first.
 #[derive(Clone)]
 pub struct Px { pub w: u32, pub h: u32, pub px: Vec<u8> }
+// An app icon in white alone (the taskbar's Glass look): its light parts show and its dark ones let the glass through, so a white sign on a coloured
+// tile becomes the sign. One of a single shade stays whole.
+pub fn whitened(p: &mut Px) {
+    let light = |c: &[u8]| (0.114 * c[0] as f32 + 0.587 * c[1] as f32 + 0.299 * c[2] as f32) / c[3].max(1) as f32; // (premultiplied: over its own alpha)
+    let mut all: Vec<f32> = p.px.chunks_exact(4).filter(|c| c[3] > 128).map(|c| light(c)).collect();
+    if all.is_empty() { return; }
+    all.sort_by(|a, b| a.total_cmp(b));
+    let (lo, hi) = (all[all.len() / 20], all[all.len() - 1 - all.len() / 20]);
+    for c in p.px.chunks_exact_mut(4) {
+        let t = if hi - lo < 0.12 { 1.0 } else { ((light(c) - lo) / (hi - lo)).clamp(0.0, 1.0).powf(0.7) };
+        c.fill((c[3] as f32 * (0.1 + 0.9 * t)).round() as u8);
+    }
+}
+#[test]
+fn a_white_sign_on_a_coloured_tile_stays_and_the_tile_goes() {
+    let (tile, sign) = ([242u8, 101, 88, 255], [255u8, 255, 255, 255]);
+    let mut p = Px { w: 10, h: 1, px: [tile, tile, tile, tile, tile, tile, sign, sign, sign, [0; 4]].concat() };
+    whitened(&mut p);
+    assert!(p.px[3] < 40 && p.px[27] == 255 && p.px[24] == 255 && p.px[39] == 0);
+    let mut flat = Px { w: 2, h: 1, px: [tile, tile].concat() }; whitened(&mut flat); assert!(flat.px.iter().all(|b| *b == 255));
+}
 // How a photo is to be turned to stand upright: a phone saves it lying down with a note in the JPEG (Exif orientation 2 to 8)
 unsafe fn turned(frame: &IWICBitmapFrameDecode) -> WICBitmapTransformOptions {
     let (h, v) = (WICBitmapTransformFlipHorizontal.0, WICBitmapTransformRotate180.0);
@@ -836,6 +932,7 @@ pub fn font(family: &str, weight: i32, size: f32) -> Option<Font> {
     // (one font for everything, Edit look: duskscape.'s own "Segoe UI ..." text fonts become that one; symbols and emoji stay)
     let all = OWN.with(|o| o.borrow().all.clone());
     let asked = if !all.is_empty() && family.starts_with("Segoe UI") && !family.ends_with("Symbol") && !family.ends_with("Emoji") { all.as_str() } else { family };
+    if asked == PIXEL_FONT { built_in("builtin:pixel", include_bytes!("../../assets/fonts/DuskscapePixel.ttf")); }
     with(|g| unsafe {
         let mut sys: Option<IDWriteFontCollection> = None;
         g.dw.GetSystemFontCollection(&mut sys, false).ok()?;
@@ -891,7 +988,7 @@ pub fn own_fonts(keep: &[String], add: Option<(&str, &[u8])>) {
     let new = add.and_then(|(k, b)| own_file(b).map(|f| (k.to_string(), f.0)));
     with(|g| OWN.with(|o| unsafe {
         let mut o = o.borrow_mut();
-        o.files.retain(|f| keep.contains(&f.0) || f.0 == BUILTIN);
+        o.files.retain(|f| keep.contains(&f.0) || f.0.starts_with("builtin:"));
         if let Some(n) = new { if !o.files.iter().any(|f| f.0 == n.0) { o.files.push(n); } }
         let files: Vec<IDWriteFontFile> = o.files.iter().map(|f| f.1.clone()).collect();
         o.coll = g.dw.cast::<IDWriteFactory5>().ok().and_then(|f5| own_collection(&f5, &files));
@@ -899,10 +996,12 @@ pub fn own_fonts(keep: &[String], add: Option<(&str, &[u8])>) {
     }));
 }
 // Style "Neon"'s font, Oxanium (assets\fonts, SIL Open Font License): inside duskscape.exe, handed to DirectWrite the first time Neon is chosen; true: it is there
-const BUILTIN: &str = "builtin:oxanium";
-pub fn builtin_font() -> bool {
-    if !own_font_held(BUILTIN) { let keep: Vec<String> = OWN.with(|o| o.borrow().files.iter().map(|f| f.0.clone()).collect()); own_fonts(&keep, Some((BUILTIN, include_bytes!("../../assets/fonts/Oxanium.ttf")))); }
-    own_font_held(BUILTIN)
+pub fn builtin_font() -> bool { built_in("builtin:oxanium", include_bytes!("../../assets/fonts/Oxanium.ttf")) }
+// duskscape.'s own pixel font (scripts\make-pixel-font.js), on Edit look's font list by this name: handed over the first time something is drawn in it
+pub const PIXEL_FONT: &str = "Duskscape Pixel";
+fn built_in(key: &str, bytes: &[u8]) -> bool {
+    if !own_font_held(key) { let keep: Vec<String> = OWN.with(|o| o.borrow().files.iter().map(|f| f.0.clone()).collect()); own_fonts(&keep, Some((key, bytes))); }
+    own_font_held(key)
 }
 pub fn own_font_held(key: &str) -> bool { OWN.with(|o| o.borrow().files.iter().any(|f| f.0 == key)) }
 // the one font for everything; true: it changed (fonts made before are still the old one)
@@ -1106,4 +1205,32 @@ pub fn draw_poly(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, dest: D2D_RECT_F, pts:
 // the part `src` of a picture, drawn at `dest`
 pub fn draw_part(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, src: D2D_RECT_F, dest: D2D_RECT_F, opacity: f32) {
     unsafe { rt.DrawBitmap(b, Some(&dest), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src)); }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    // what a surface shows now, one pixel (BGRA)
+    fn seen(rt: &ID2D1RenderTarget, x: u32, y: u32) -> [u8; 4] { unsafe {
+        let dc: ID2D1DeviceContext = rt.cast().unwrap(); let one = D2D_SIZE_U { width: 1, height: 1 }; let f = rt.GetPixelFormat();
+        let step = rt.CreateBitmap(one, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: f, dpiX: 96.0, dpiY: 96.0 }).unwrap();
+        let read = dc.CreateBitmap(one, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: f, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, colorContext: std::mem::ManuallyDrop::new(None) }).unwrap();
+        step.CopyFromRenderTarget(None, rt, Some(&D2D_RECT_U { left: x, top: y, right: x + 1, bottom: y + 1 })).unwrap(); read.CopyFromBitmap(None, &step, None).unwrap();
+        let m = read.Map(D2D1_MAP_OPTIONS_READ).unwrap(); let v = *(m.bits as *const [u8; 4]); read.Unmap().unwrap(); v
+    } }
+    #[test]
+    fn a_surface_keeps_its_frame_and_its_pictures_when_memory_is_given_back() { unsafe {
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        let window = || CreateWindowExW(0, wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 200, 100, 0, 0, 0, std::ptr::null()); // (a popup never shown)
+        let (a, b) = (surface(window(), 200, 100, 1.25).unwrap(), surface(window(), 200, 100, 1.0).unwrap()); let (ra, rb) = (a.rt(), b.rt());
+        assert_eq!(scale_of(&ra), 1.25);
+        let pic = bitmap(&ra, &Px { w: 1, h: 1, px: vec![10, 20, 30, 255] }, 1.0).unwrap();
+        for r in [&ra, &rb] { r.BeginDraw(); r.Clear(Some(&rgba(255, 0, 0, 1.0))); draw(r, &pic, rect(0.0, 0.0, 20.0, 20.0), 1.0); assert!(end(r)); } // (one picture, both windows)
+        give_back();
+        for r in [&ra, &rb] { r.BeginDraw(); assert_eq!((seen(r, 5, 5), seen(r, 150, 50)), ([10, 20, 30, 255], [0, 0, 255, 255])); assert!(last_frame(r).is_some()); draw(r, &pic, rect(50.0, 0.0, 20.0, 20.0), 1.0); assert_eq!(seen(r, 66, 5), [10, 20, 30, 255]); assert!(end(r)); }
+        a.resize(300, 150); assert_eq!((ra.GetPixelSize().width, scale_of(&ra)), (300, 1.25)); ra.BeginDraw(); ra.Clear(Some(&rgba(0, 255, 0, 1.0))); assert_eq!(seen(&ra, 299, 149), [0, 255, 0, 255]); assert!(end(&ra));
+        a.rest(); assert!(a.resting()); assert!(a.wake() && !a.wake()); let z = ra.GetPixelSize(); assert_eq!((z.width, z.height), (300, 150)); ra.BeginDraw(); draw(&ra, &pic, rect(0.0, 0.0, 20.0, 20.0), 1.0); assert_eq!(seen(&ra, 5, 5), [10, 20, 30, 255]); assert!(end(&ra)); // (rested, then drawn on again: its size and pictures are still there)
+        CARD.with(|c| *c.borrow_mut() = None); rb.BeginDraw(); assert!(!end(&rb)); // (the connection was let go: lost, so its window makes a new surface)
+        drop((a, b)); assert!(CHAINS.with(|c| c.borrow().is_empty()));
+    } }
 }

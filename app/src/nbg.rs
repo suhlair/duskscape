@@ -10,20 +10,19 @@ use tao::keyboard::{Key, ModifiersState};
 use tao::window::CursorIcon;
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::window::Window;
-use windows::core::Interface;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
-use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_WINDOW_STATE_OCCLUDED};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1RenderTarget};
 
 pub struct Backdrop {
     pub window: Window, pub hwnd: isize, pub monitor: usize, pub id: usize,
-    proxy: EventLoopProxy<Msg>, size_px: (u32, u32), rt: Option<(ID2D1HwndRenderTarget, f32)>,
+    proxy: EventLoopProxy<Msg>, size_px: (u32, u32), rt: Option<(gfx::Surface, f32)>,
     s: J, wall: crate::nwall::Wall, grain: Option<ID2D1Bitmap>, font: Option<Font>,
     art_v: String, art_bytes: Vec<u8>, glow: Option<ID2D1Bitmap>, // the album cover's soft glow as on Home
     mouse: Option<(f32, f32)>, hover: bool, fade: crate::anim::Fade, down: bool, // fade: another cover or look crossfades in (anim.rs)
     pub search: crate::nsearch::Search, mods: ModifiersState,
     // the pieces you placed on your other monitors (Edit look; page "mon"): what they show comes from the main screen (npieces.rs)
     decor: crate::ndecor::Decor, wg: crate::nwidgets::Widgets, spots: std::cell::RefCell<Vec<crate::neditor::Spot>>, icons: std::collections::HashMap<String, (Vec<u8>, Option<ID2D1Bitmap>)>,
-    does: Vec<(D2D_RECT_F, String)>, press: Option<String>, seen: u64, minute: u16, covered: bool, owed: bool, drawn: Option<std::time::Instant>, // does: what a click where does; owed: a new picture or look the taskbar below has not been handed yet
+    does: Vec<(D2D_RECT_F, String)>, press: Option<String>, seen: u64, minute: u16, pub behind: bool, covered: bool, owed: bool, drawn: Option<std::time::Instant>, // does: what a click where does; owed: a new picture or look the taskbar below has not been handed yet
 }
 
 impl Backdrop {
@@ -31,7 +30,7 @@ impl Backdrop {
         let (window, hwnd) = crate::nbar::native_window(target, &format!("duskscape. background {monitor}"), r, crate::Kind::Backdrop, show);
         let b = Backdrop { window, hwnd, monitor, id, proxy, size_px: ((r.r - r.l) as u32, (r.b - r.t) as u32), rt: None, s: J::Null,
             art_v: String::new(), art_bytes: vec![], glow: None, wall: Default::default(), grain: None, font: None, mouse: None, hover: false, fade: Default::default(), down: false, search: crate::nsearch::Search::new(), mods: ModifiersState::empty(),
-            decor: Default::default(), wg: crate::nwidgets::Widgets::new(), spots: Default::default(), icons: Default::default(), does: vec![], press: None, seen: 0, minute: 99, covered: false, owed: true, drawn: None };
+            decor: Default::default(), wg: crate::nwidgets::Widgets::new(), spots: Default::default(), icons: Default::default(), does: vec![], press: None, seen: 0, minute: 99, behind: false, covered: false, owed: true, drawn: None };
         b.load_look();
         b
     }
@@ -42,7 +41,7 @@ impl Backdrop {
         self.monitor = monitor; self.size_px = ((r.r - r.l) as u32, (r.b - r.t) as u32);
         self.rt = None; self.wall.forget(); self.grain = None; self.glow = None; self.search.forget(); self.forget_pieces();
         let _ = self.window.set_title(&format!("duskscape. background {monitor}"));
-        self.window.request_redraw();
+        self.owed = true; self.window.request_redraw();
     }
     // ---- the search on this monitor ----
     fn forget_pieces(&mut self) { self.decor.forget(); for i in self.icons.values_mut() { i.1 = None; } }
@@ -123,8 +122,8 @@ impl Backdrop {
                     self.art_v = art.clone(); self.glow = None;
                     if same { self.window.request_redraw(); } else if art.is_empty() { self.art_bytes.clear(); self.window.request_redraw(); } else { net::ask(&self.proxy, self.id, &format!("art:{art}"), format!("/art?v={art}"), false, 0); }
                 }
-                let look = |s: &J| s.clone().set("liveView", J::Null).set("wallAsciiSize", J::Null).set("coverDetail", J::Null).set("coverBright", J::Null).set("liveAccent", if crate::nrings::flows(s, true) { J::Null } else { s.get("liveAccent").clone() }); // (the cover's detail and brightness: redrawn above, no fade; liveView is Home's page and music bar: a page change there is not a new look here; the cover has its own fade above)
-                if s.get("wallAsciiSize") != self.s.get("wallAsciiSize") { self.window.request_redraw(); } // (a slider too: no fade)
+                let look = |s: &J| s.clone().set("liveView", J::Null).set("homeLight", J::Null).set("wallAsciiSize", J::Null).set("wallAsciiVivid", J::Null).set("wallVivid", J::Null).set("coverDetail", J::Null).set("coverBright", J::Null).set("liveAccent", if crate::nrings::flows(s, true) { J::Null } else { s.get("liveAccent").clone() }); // (the cover's detail and brightness: redrawn above, no fade; liveView is Home's page and music bar: a page change there is not a new look here; the cover has its own fade above)
+                if ["wallAsciiSize", "wallAsciiVivid", "wallVivid", "homeLight"].iter().any(|k| s.get(k) != self.s.get(k)) { self.window.request_redraw(); } // (sliders too: no fade)
                 if self.s == J::Null || look(&s) != look(&self.s) { if self.s != J::Null { self.fade.ask(0.3); } self.owed = true; self.window.request_redraw(); } // (another look: it crossfades in)
                 self.s = s;
                 self.icons.retain(|_, i| !i.0.is_empty()); // (an icon whose answer came back empty is asked for again)
@@ -239,19 +238,18 @@ impl Backdrop {
         if self.decor.has(&self.s, "mon", "") && (self.seen != crate::npieces::share(|s| s.v) || self.minute != crate::nhome::local_time().minute) { self.seen = crate::npieces::share(|s| s.v); self.minute = crate::nhome::local_time().minute; self.window.request_redraw(); } // (a new reading, song, task or minute)
         if self.wall.tick(&self.s, true, &self.proxy, self.id, self.hwnd) { self.window.request_redraw(); } } // (the background: a new slide, or its next frame while it moves) // (a hover or a crossfade on its way: its next frame)
 
+    pub fn rest(&self) { if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); } } // (covered: gfx.rs `rest`)
     pub fn paint(&mut self) {
         let (wpx, hpx) = self.size_px;
         let k = self.window.scale_factor() as f32;
         if self.rt.as_ref().map_or(true, |r| r.1 != k) { self.rt = gfx::surface(self.hwnd, wpx, hpx, k).map(|t| (t, k)); self.wall.forget(); self.grain = None; self.glow = None; self.search.forget(); self.forget_pieces(); self.fade.reset(); crate::nhome::ATLAS.with(|a| a.borrow_mut().clear()); } // (the visualizer's columns too: a new surface can get a freed one's address)
         let Some((hrt, _)) = self.rt.clone() else { return };
         let owed = std::mem::take(&mut self.owed) && crate::nwall::bar_sees(&self.s, true);
-        if !self.search.open && unsafe { hrt.CheckWindowState() }.0 & D2D1_WINDOW_STATE_OCCLUDED.0 != 0 { self.fade.reset(); self.covered = true; if !owed { return; } } else { self.covered = false; } // (the search: always drawn; so is a new picture, once: the taskbar carries on what was last drawn here)
+        if !self.search.open && (self.behind || hrt.covered()) { self.fade.reset(); self.covered = true; if !owed { return; } } else { self.covered = false; } // (the search: always drawn; so is a new picture, once: the taskbar carries on what was last drawn here)
         self.drawn = Some(std::time::Instant::now());
-        let rt: ID2D1RenderTarget = hrt.cast().unwrap();
+        if hrt.wake() { self.fade.reset(); }
+        let rt = hrt.rt();
         if !self.draw_all(&rt, k) { self.rt = None; self.window.request_redraw(); crate::bar_log("backdrop: graphics surface lost, made again"); }
-        // ("covered" sticks after a draw made while covered: asked once more right after each draw, as Direct2D's docs say,
-        // the next check tells the real state; otherwise the first redraw after being uncovered was skipped and nothing asked again)
-        let _ = unsafe { hrt.CheckWindowState() };
     }
     fn draw_all(&mut self, rt: &ID2D1RenderTarget, k: f32) -> bool {
         let (w, h, _) = self.css();
@@ -282,7 +280,9 @@ impl Backdrop {
                 if let Some(gl) = &self.glow { gfx::draw_smooth(rt, gl, rect(0.0, 0.0, w, fh), 1.0); } gfx::fill(rt, all, 0.0, hex("#0710137a", 1.0));
             }
         }
-        self.wall.over(rt, w, tall, &self.s); self.wall.rain(rt, w, tall, &self.s); self.wall.front(rt, w, tall);
+        self.wall.over(rt, w, tall, &self.s); self.wall.rain(rt, w, fh, &self.s); // (rain: the whole screen, as the taskbar draws it, or drops were cut off at the bar)
+        gfx::vivid(rt, rect(0.0, 0.0, w, tall), crate::nwall::vivid(&self.s, "home", false), crate::nhome::home_light(&self.s, "home")); // (the two sliders are for every monitor)
+        self.wall.front(rt, w, tall);
         let piece_acts = self.pieces(rt, acc);
         // the button: just a faint icon (30%); hovered (.15s) it gets its box and an accent edge, and its words fade in beside it
         let t = self.level();

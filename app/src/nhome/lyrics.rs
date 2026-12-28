@@ -11,7 +11,7 @@ pub(super) const MICRO: &str = "M12 3a3.500 3.500 0 0 0-3.500 3.500v5a3.500 3.50
 pub struct Said { t: f32, e: f32, words: Vec<(f32, f32, String, bool)> } // one line: from, to, and its words' from and to, and whether a space follows
 struct Row { line: usize, words: std::ops::Range<usize>, xs: Vec<f32>, w: f32, y: f32 } // a line cut to the width: which words, where each starts, and how far down it is
 #[derive(Default)]
-pub struct Lyrics { pub(super) key: String, lines: Vec<Said>, asked: bool, late: Option<Instant>, tries: u8, rows: Vec<Row>, rows_for: (u32, u32, u32), pub sing: bool, on: bool, with: bool, dur: f64, pub(super) again: u8 } // (dur: the song's length when they were asked for; again: how often it changed since)
+pub struct Lyrics { pub(super) key: String, lines: Vec<Said>, asked: bool, late: Option<Instant>, tries: u8, rows: Vec<Row>, rows_for: (u32, u32, u32), pub sing: bool, on: bool, with: bool, up: f32, dur: f64, pub(super) again: u8 } // (dur: the song's length when they were asked for; again: how often it changed since)
 #[derive(Default)]
 pub struct Glitch { hit: f32, bars: crate::nrings::Bars, at: Option<Instant>, tick: u32, pub(super) pics: std::cell::RefCell<Option<(String, [ID2D1Bitmap; 3])>> }
 
@@ -209,6 +209,7 @@ impl Home {
             let font = made(&f.body, 700, 38.0 * z); let lh = 48.0 * z; self.cut_rows(&font, room, lh, 22.0 * z);
             let cur = line_at(&self.ly.lines, p); let first = self.ly.rows.iter().find(|r| r.line == cur.unwrap_or(0)).map_or(0.0, |r| r.y);
             let up = crate::anim::slide(("lyric.at", &self.ly.key), first, 0.45); let base = y0 + (y1 - y0) * 0.36 - up;
+            self.wheeled |= up != self.ly.up && !self.search.open && !self.editor.on && !self.seek_drag && self.vol_drag.is_none(); self.ly.up = up; // (the lines slide under a still mouse; a slider being dragged keeps the hover)
             unsafe { rt.PushAxisAlignedClip(&rect(x0 - 24.0, y0, room + 48.0, y1 - y0), D2D1_ANTIALIAS_MODE_ALIASED); }
             for r in &self.ly.rows {
                 let y = base + r.y; if y + lh < y0 || y > y1 { continue; }
@@ -253,6 +254,7 @@ impl Home {
     }
     pub(super) fn sing_to(&mut self, line: usize) { // a line clicked: the song goes there, as on the time bar
         let (Some(l), dur) = (self.ly.lines.get(line), self.song.get("dur").num()) else { return };
+        if dur <= 0.0 { return; } // (no length: the jump would go to the start)
         if self.song.get("canSeek") == &J::Bool(false) { self.toast = Some(("This player doesn't allow jumping around".into(), Instant::now())); return self.window.request_redraw(); }
         let sec = (l.t as f64).min(dur); self.song = self.song.clone().set("pos", J::Num(sec)); self.song_at = Instant::now(); self.window.request_redraw();
         self.post(format!("/media/seek/{sec:.1}")); net::ask(&self.proxy, ID, "media", "/media".into(), false, 700);

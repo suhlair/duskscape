@@ -1,5 +1,5 @@
 // ---- the background in letters (Settings > Background > Effects > ASCII letters): whatever background is there, drawn as small letters in its own colours ----
-// A small program on the graphics card (ascii.hlsl) over the finished background, as the rain (nrain.rs): it gets a copy of it (let go at once, not kept) and a sheet
+// A small program on the graphics card (ascii.hlsl) over the finished background, as the rain (nrain.rs): it gets a copy of it, a strip at a time (let go at once, not kept) and a sheet
 // of letters. Off until chosen; no thread. Still: nothing moves by itself. Flicker: a few letters swap about eight times a second, more of them on a beat.
 use crate::json::J;
 use std::cell::{Cell, RefCell};
@@ -12,6 +12,9 @@ pub const PERIOD: std::time::Duration = std::time::Duration::from_millis(120);
 pub fn on(s: &J) -> bool { !s.get("wallAscii").str().is_empty() }
 pub fn on_music(s: &J) -> bool { *s.get("wallAsciiMusic") != J::Bool(false) } // (the Music page too, unless switched off)
 pub fn moves(s: &J) -> bool { s.get("wallAscii").str() == "flicker" }
+
+// how strong the letters' colours are, in percent (the background's right-click menu); 100: as they come
+pub fn vivid(s: &J) -> f64 { let n = s.get("wallAsciiVivid").num(); if n > 0.0 { n } else { 100.0 } }
 
 // ascii.hlsl made ready for the graphics card, as rain.cso. After changing ascii.hlsl: cargo test --release make_the_letters_ready -- --ignored
 static READY: &[u8] = include_bytes!("ascii.cso");
@@ -52,7 +55,7 @@ fn sheet((w, h): (u32, u32)) -> Option<crate::gfx::Px> {
 }
 
 #[repr(C)] #[derive(Clone, Copy, Default)]
-struct Consts { at: [f32; 2], size: [f32; 2], cell: [f32; 2], many: f32, turn: f32, amount: f32, none: [f32; 3] } // (as ascii.hlsl's)
+struct Consts { at: [f32; 2], size: [f32; 2], cell: [f32; 2], many: f32, turn: f32, amount: f32, vivid: f32, none: [f32; 2] } // (as ascii.hlsl's)
 impl Consts { fn bytes(&self) -> &[u8] { unsafe { std::slice::from_raw_parts(self as *const Consts as *const u8, size_of::<Consts>()) } } }
 
 #[derive(Default)]
@@ -76,15 +79,25 @@ impl Ascii {
             self.sheet = Some((b.ok_or(E_FAIL)?, cell));
         }
         let (fx, sheet) = (self.fx.as_ref().ok_or(E_FAIL)?, &self.sheet.as_ref().ok_or(E_FAIL)?.0);
+        let say = NOW.get(); let (ax, ay) = ((at.0 * k).round(), (at.1 * k).round());
+        // Drawn in strips, each a whole number of letters tall: the copy it reads from is a quarter of the screen, not all of it (2 MB of graphics memory at 1920x1080, not 8)
+        let tall = size.1.div_ceil(4).div_ceil(cell.1) * cell.1; let first = tall - (ay as i64).rem_euclid(cell.1 as i64) as u32; // (the letters line up over the whole screen: the first strip ends where a letter does)
         // (the copy is not kept between frames: Direct2D hands the same piece of memory to the next one that asks, a page's crossfade too)
-        let copy = rt.CreateBitmap(D2D_SIZE_U { width: size.0, height: size.1 }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 })?;
-        rt.Flush(None, None)?; copy.CopyFromRenderTarget(None, rt, Some(&src))?; // (only with no clip or layer pushed)
-        let say = NOW.get(); let c = Consts { at: [(at.0 * k).round(), (at.1 * k).round()], size: [size.0 as f32, size.1 as f32], cell: [cell.0 as f32, cell.1 as f32], many: MANY as f32, turn: say.turn, amount: say.amount, none: [0.0; 3] };
-        fx.SetInput(0, &copy, true); fx.SetInput(1, sheet, true); fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?;
-        let out = fx.GetOutput()?; let unit = dc.GetUnitMode();
-        dc.SetTransform(&crate::gfx::Matrix3x2::identity()); dc.SetUnitMode(D2D1_UNIT_MODE_PIXELS); // (pixel for pixel, whatever the screen's scale)
-        dc.DrawImage(&out, Some(&crate::gfx::v2(src.left as f32, src.top as f32)), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-        dc.SetUnitMode(unit); dc.SetTransform(&m); fx.SetInput(0, None, true); fx.SetInput(1, None, true); Ok(())
+        let copy = rt.CreateBitmap(D2D_SIZE_U { width: size.0, height: tall.min(size.1) }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 })?;
+        let unit = dc.GetUnitMode(); let (mut y, mut res) = (0, Ok(()));
+        while y < size.1 && res.is_ok() {
+            let h = if y == 0 { first } else { tall }.min(size.1 - y); let top = src.top + y;
+            res = (|| {
+                rt.Flush(None, None)?; copy.CopyFromRenderTarget(None, rt, Some(&D2D_RECT_U { top, bottom: top + h, ..src }))?; // (only with no clip or layer pushed)
+                let c = Consts { at: [ax, ay + y as f32], size: [size.0 as f32, h as f32], cell: [cell.0 as f32, cell.1 as f32], many: MANY as f32, turn: say.turn, amount: say.amount, vivid: vivid(s) as f32 / 100.0, none: [0.0; 2] };
+                fx.SetInput(0, &copy, true); fx.SetInput(1, sheet, true); fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?;
+                let out = fx.GetOutput()?;
+                dc.SetTransform(&crate::gfx::Matrix3x2::identity()); dc.SetUnitMode(D2D1_UNIT_MODE_PIXELS); // (pixel for pixel, whatever the screen's scale)
+                dc.DrawImage(&out, Some(&crate::gfx::v2(src.left as f32, top as f32)), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER); Ok(())
+            })();
+            y += h;
+        }
+        dc.SetUnitMode(unit); dc.SetTransform(&m); fx.SetInput(0, None, true); fx.SetInput(1, None, true); res
     }
 }
 

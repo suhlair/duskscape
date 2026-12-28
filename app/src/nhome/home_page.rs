@@ -133,7 +133,7 @@ impl Home {
             Some((Line { width: room, ..l }, nl))
         }).collect();
         let pick_row = pick_h + 21.0 * (wrapped.iter().flatten().map(|w| w.1).max().unwrap_or(1) - 1) as f32;
-        let compact = self.beta("compactsound"); // (look switch "Compact sound row": one quiet row, 28 high)
+        let compact = self.beta("compactsound") || split && squeezed && same - made.iter().map(|m| wid(m) - m.1.width).fold(0.0f32, f32::max) < 80.0; // (look switch "Compact sound row": one quiet row, 28 high; Cover also where boxed buttons would leave a name too little room)
         let pick_row = if compact { 28.0 } else { pick_row };
         let hover_names = !self.beta("tilenames"); // (look switch "Names only on hover": on unless "tilenames"; a tile's name fades in with its hover)
         let hover_txt = hover_names && !self.beta("nohovername"); // (look switch "Name when hovered": off = icons only, even on hover)
@@ -240,14 +240,15 @@ impl Home {
             let mut seq: Vec<(usize, f32)> = vec![(0, hh)];
             if picks { seq.push((1, pick_row)); }
             if let Some(h) = wgt_h { seq.push((2, h)); }
-            if !dock { seq.push((3, apps_h)); }
+            let bar = !apps.is_empty(); // (no apps shown: no room kept for them)
+            if !dock && bar { seq.push((3, apps_h)); }
             if show_games { seq.push((4, games_h)); }
-            if split { seq.push((3, apps_h)); } // (Cover: the apps right under the games, centred with them)
+            if split && bar { seq.push((3, apps_h)); } // (Cover: the apps right under the games, centred with them)
             if fold_h > 0.0 && !self.off("folders") { seq.push((5, fold_h)); }
             let pin = dock && !split; // (no player: the apps' bar pinned to the bottom)
-            if pin { seq.push((3, apps_h)); }
+            if pin && bar { seq.push((3, apps_h)); }
             let gap = if sp { 36.0 } else { 20.0 }; // (Cover: its parts further apart)
-            let close = if split && show_games { gap - 12.0 } else { 0.0 }; // (Cover: the apps only 12 under the games, one block)
+            let close = if split && show_games && bar { gap - 12.0 } else { 0.0 }; // (Cover: the apps only 12 under the games, one block)
             let total = seq.iter().map(|s| s.1).sum::<f32>() + gap * (seq.len() - 1) as f32 - close;
             let free = room - total;
             // (the bar: the room left over goes half above the card, half above the bar, which sits at the bottom)
@@ -317,7 +318,7 @@ impl Home {
         self.hd.max = ((tot - room) * z).max(0.0);
         // (what is on the page, in sizes that don't depend on how big it is drawn: `settle` starts again when that changes)
         let lh = (st_clock.lh(&f.clock, CLOCK_LH * self.clock_px() / 120.0), date_lh);
-        let what = format!("{:?}", ((w, h, self.bottom_pad, z0), &lay, app_side, (apps.len(), games.len(), show_games), fold_h, (no_np, np_line, compact, covers, self.off("folders")), &btns, &cov_w, lh, if wgt_on.is_empty() { 0.0 } else { self.wg.height(&wgt_on, 280.0) }));
+        let what = format!("{:?}", ((w, h, self.bottom_pad, z0), &lay, app_side, (apps.len(), games.len(), show_games), fold_h, (no_np, np_line, self.beta("compactsound"), covers, self.off("folders")), &btns, &cov_w, lh, if wgt_on.is_empty() { 0.0 } else { self.wg.height(&wgt_on, 280.0) }));
         if what == self.fit_for.0 { self.fit_for.1 = self.fit_for.1.saturating_add(1); } else { self.fit_for = (what, 0); }
         let to = super::settle(self.fit_z, fit, self.fit_for.1);
         let cov_to = if cov > 0.0 && (cov - self.np_cover).abs() > 0.25 { cov } else { self.np_cover };
@@ -732,8 +733,8 @@ impl Home {
             tiles(&mut hits, &apps, app_side, sd.apps.0, ay, false, apps_n);
             if one_row && !apps.is_empty() { let p = part("divider", "#apps hr", "Divider", rect(sd.apps.0 - 24.0, ay + 13.0, 7.0, app_side), 0.0); gfx::fill(rt, sn(rect(sd.apps.0 - 21.0, ay + 17.0, 1.0, app_side - 8.0)), 0.0, p.st.col(edge)); p.end(rt); }
         }
-        else if minimal { row(&mut hits, &apps, app_side, ay, false); }
-        else {
+        else if minimal { if !apps.is_empty() { row(&mut hits, &apps, app_side, ay, false); } }
+        else if !apps.is_empty() {
             // the apps as a bar of bare icons along the bottom (10px round each, 6 apart; 10px 14px inside the bar)
             let t = app_side + 22.0;
             let n = bar_n as f32;

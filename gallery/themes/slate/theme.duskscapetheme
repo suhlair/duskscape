@@ -1,5 +1,7 @@
 {
  "duskscapeTheme": 1,
+ "coverDetail": 1,
+ "coverBright": 1.25,
  "name": "Slate",
  "author": "suhlair",
  "style": "solid",

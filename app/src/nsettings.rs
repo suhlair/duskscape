@@ -134,6 +134,7 @@ impl Settings {
                     let unit = if s.get("weatherUnit").str().is_empty() { default_unit() } else { s.get("weatherUnit").str() }.to_string();
                     w.push(Block::Picks("unit", picks(&[("c", "\u{b0}C"), ("f", "\u{b0}F")], &|v| v == unit)));
                 }
+                if s.get("layout").str() == "blank" && !s.get("blankParts").has_str("widgets") { w.insert(0, Block::P("The Empty layout shows these once you add Widgets in Edit look, under Add, Whole part.")); } // (else the picks light up and nothing appears)
                 w
             }
             // (layout Empty: Home ignores this list then; the other pages' music bar does not)

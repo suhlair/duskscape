@@ -13,15 +13,15 @@ fn monitor_for(list: &[Screen], name: &[u16; 32], number: usize) -> usize {
 static SIDE: AtomicU8 = AtomicU8::new(0);
 static THICK: AtomicIsize = AtomicIsize::new(BAR_HEIGHT as isize); // how thick the bar is there (at 100% zoom): as Windows' own taskbar is at the bottom (32 where that is set to small)
 static BAR_HIDES: AtomicBool = AtomicBool::new(false); // "Hide it until needed": windows get the bar's strip too
-static BAR_SIZE: AtomicU8 = AtomicU8::new(0); // Settings > Taskbar > Size: 0 as thick as Windows' own, 1 Small, 2 Medium, 3 Large
-fn size_of_bar(s: &json::J) -> u8 { match s.get("barSize").str() { "s" => 1, "m" => 2, "l" => 3, _ => 0 } }
+static BAR_SIZE: AtomicU8 = AtomicU8::new(0); // Settings > Taskbar > Size: 0 as thick as Windows' own, 1 Medium, 2 Large, 3 Small
+fn size_of_bar(s: &json::J) -> u8 { match s.get("barSize").str() { "s" => 1, "m" => 2, "xs" => 3, _ => 0 } }
 pub fn bar_size() -> u8 {
     #[cfg(test)] { return SIZE_TEST.get(); }
     #[cfg(not(test))] if BAR_ON.load(Relaxed) { BAR_SIZE.load(Relaxed) } else { 0 }
 }
-// how thick duskscape.'s bar is (at 100% zoom), and how much bigger everything on it is drawn (Small: the bar's own short layout, nbar.rs)
-fn thick() -> isize { match bar_size() { 1 => 36, 2 => 48, 3 => 60, _ => THICK.load(Relaxed) } }
-pub fn bar_zoom() -> f32 { if bar_size() == 3 { 1.25 } else { 1.0 } }
+// how thick duskscape.'s bar is (at 100% zoom), and how much smaller everything on it is drawn (Medium: the bar's own short layout, nbar.rs; Small is that one, zoomed out)
+fn thick() -> isize { match bar_size() { 1 => 36, 2 => 48, 3 => 30, _ => THICK.load(Relaxed) } }
+pub fn bar_zoom() -> f32 { if bar_size() == 3 { 30.0 / 36.0 } else { 1.0 } }
 // the strip windows keep free is not where, or not as thick as, Windows has it: duskscape. sets it (settle_area)
 fn own_strip() -> bool { edge() != 0 || bar_size() != 0 }
 fn side_of(s: &json::J) -> u8 { match s.get("barSide").str() { "top" => 1, "left" => 2, "right" => 3, _ => 0 } }
@@ -183,8 +183,8 @@ mod screen_tests {
             assert!(s.bar() == bar && s.free(side) == free && s.main(true) == main && s.main(false) == main, "{side}");
             let p = pads(1.5); assert!((p.iter().sum::<f32>() * 1.5 - 71.0).abs() < 0.01 && (side != 1) == (p[1] == 0.0));
         }
-        // Small, Medium and Large, on every side: the bar and what it leaves are the whole monitor, and Home keeps just that room
-        for (size, px) in [(1, 54), (2, 72), (3, 90)] {
+        // Medium, Large and Small, on every side: the bar and what it leaves are the whole monitor, and Home keeps just that room
+        for (size, px) in [(1, 54), (2, 72), (3, 45)] {
             SIZE_TEST.set(size);
             for (side, bar) in [(0, Rect { t: 1080 - px, ..full }), (1, Rect { b: px, ..full }), (2, Rect { r: 1920 + px, ..full }), (3, Rect { l: 3840 - px, ..full })] {
                 EDGE_TEST.set(side);

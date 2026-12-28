@@ -33,7 +33,7 @@ const SCREENS = [
   home('customize', '--page', 'custom'), ...[0, 1, 2, 3, 4, 5].map(m => home('tweaks-' + m, '--page', 'tweaks', '--tw-mode', String(m))),
   home('search', '--search', 'display'), home('search-list', '--search', '-'), home('search-clipboard', '--search', '-', '--clip'),
   ...['home', 'features', 'taskbar', 'tools', 'system'].map(t => home('settings-' + t, '--settings', t)),
-  home('setup', '--setup'), home('scan-big', '--scan', 'big'), home('scan-dupes', '--scan', 'dupes'), home('edit', '--edit', 'apptile'),
+  home('setup', '--setup'), home('setup-look', '--setup', '--setup-step', '0'), home('setup-end', '--setup', '--setup-step', '4'), home('scan-big', '--scan', 'big'), home('scan-dupes', '--scan', 'dupes'), home('edit', '--edit', 'apptile'),
   ['bar', ['--snapshot-bar', '0', 'FILE']],          // (exits with code 127 after writing its picture: known, harmless)
   ['backdrop', ['--snapshot-bg', '0', 'FILE']], ['preview', ['--snapshot-preview', 'FILE']],
   ['pop-menu', ['--snapshot-pop', 'FILE']], ['pop-mixer', ['--snapshot-pop', 'FILE', 'mixer']], ['pop-tray', ['--snapshot-pop', 'FILE', 'tray']],

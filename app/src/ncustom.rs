@@ -16,7 +16,7 @@ const OLD_IDS: [(&str, &str); 2] = [("system", "general"), ("features", "search"
 fn page_at(id: &str) -> usize { let id = OLD_IDS.iter().find(|o| o.0 == id).map_or(id, |o| o.1); PAGES.iter().position(|p| p.0 == id).unwrap_or(0) }
 pub(super) const WIDE: f32 = 680.0;               // the column's width
 pub(super) const IN: f32 = 20.0;                  // a card's inside starts this far in
-const BW: f32 = 76.0; const BH: f32 = 46.0; // a choice's picture is drawn on this grid (thumb) and shown 1.5 times larger
+pub const BW: f32 = 76.0; pub const BH: f32 = 46.0; // a choice's picture is drawn on this grid (thumb) and shown 1.5 times larger
 fn tk(key: &str) -> f32 { if matches!(key, "style" | "layout") { 1.5 } else { 1.0 } } // how much larger than its grid a choice's picture is shown: Style and Layout are the big ones
 pub(super) const PAD: f32 = 12.0;                 // above and below each row
 
@@ -64,7 +64,7 @@ fn speed_help(v: &str) -> &'static str { match v.parse::<f32>().unwrap_or(1.0) {
 fn the_speed_slider() { assert_eq!([0.0, 0.25, 0.5, 0.51, 0.75, 1.0].map(speed_at), ["0.25", "0.5", "1", "1", "2", "4"]); for i in 0..=100 { assert!(crate::hub::speed_ok(&speed_at(i as f64 / 100.0))); } }
 const ALSO: [(&str, &str); 55] = [("Video and GIF speed", "faster slower slow motion playback"), ("ASCII letters", "text characters matrix terminal code cyberpunk flicker"), ("Particles", "rain snow dust bokeh stars drops"), ("Lyrics", "karaoke words sing song text microphone"), ("Cover glitches on big beats", "effect distort beat"), ("Side of the screen", "taskbar position move top left right bottom vertical edge"), ("Moving ink", "live wallpaper animated background liquid fluid water bubbles silver gold marble"), ("Pulse to the music", "beat flash bass react audio"), ("Rings", "visualizer music audio waves beat circle round sound bars spectrum equalizer"), ("Visualizer", "sound bars audio equalizer spectrum"), ("Vinyl record", "cover disc spin spinning turntable"),
     ("Accent colour", "theme"), ("Picture", "wallpaper image photo"), ("Video or GIF", "wallpaper live moving animated"), ("Darkness", "dim bright brightness"), ("Animations", "motion transitions smooth speed"), ("Make everything bigger", "font text tiles scale zoom large"),
-    ("High contrast", "accessibility"), ("Taskbar look", "transparent see-through glass blur"), ("Page switcher", "tabs navigation dots words"), ("Keyboard lights", "wooting rgb"), ("Hide names until hovered", "labels text"), ("Follow the album cover", "auto song music"),
+    ("High contrast", "accessibility"), ("Taskbar look", "transparent see-through glass blur floating rounded pill white icons start button"), ("Page switcher", "tabs navigation dots words"), ("Keyboard lights", "wooting rgb"), ("Hide names until hovered", "labels text"), ("Follow the album cover", "auto song music"),
     ("Rest when idle", "sleep screensaver afk"), ("Frames per second", "fps performance lag frame rate smooth"), ("Video size", "performance memory resolution"), ("Layout", "arrange position"), ("Shuffle favourites", "random"), ("Move or change anything", "resize font customize customise edit"),
     ("Use duskscape.'s taskbar", "windows bar"), ("Hide it until needed", "slide away auto hide"), ("Icons in the middle", "centre center left align"), ("Hidden icons button", "tray sound background programs arrow"), ("No internet icon", "wifi offline"), ("Lines under open apps", "running dots"),
     ("Game mode", "fullscreen close sleep"), ("Apps closed in Game mode", "close gaming"), ("Game profiles", "per game valorant anti-cheat anticheat windows key close"), ("PC tweaks page", "tweaker optimize speed debloat"), ("Tidy up loose files", "sort organize organised downloads desktop documents"), ("Biggest files", "large space disk storage cleanup"),
@@ -312,7 +312,7 @@ impl Pages {
                     ("", false, vec![go("rings", rings_now), go("queue", on_off(extra("queue"))), go("keyboard", if matches!(s.get("kbMode").str(), "colour" | "glow") { "On" } else { "Off" })])]
             }
             "queue" => {
-                let q = extra("queue"); const NEEDS_QUEUE: &str = "Needs Up next turned on."; const PANELS: &str = "The Edge and Picture layouts show the queue on the Music page only.";
+                let q = extra("queue"); const NEEDS_QUEUE: &str = "Needs Up next turned on."; const PANELS: &str = "The Edge and Picture layouts have a queue button in the song panel at the top.";
                 vec![("", false, vec![ext("Show what's up next", "From your Spotify queue", "queue"), block(block(row("Where it goes", "", Ctl::Thumbs("queueStyle", &QUEUES, cur("queueStyle", "line"))), !q, NEEDS_QUEUE), crate::nhome::panels(s), PANELS),
                     block(block(block(flip("Show the next song's name", "", "nextsong"), !q, NEEDS_QUEUE), cur("queueStyle", "line") != "line", "Needs Where it goes set to Line."), crate::nhome::panels(s), PANELS),
                     block(ext("Album covers in the queue", "Looked up online, on Deezer", "qcovers"), !q, NEEDS_QUEUE)])]
@@ -343,12 +343,13 @@ impl Pages {
                     block(block(ext("Blend into the Music page", "", "clearbar"), !beta("nowplaying"), "Needs the full screen Music page."), look == "solid", "Needs a Taskbar look other than Solid."),
                     bar("Window previews", "Shown when you point at an open app", "previews"), bar("Middle click closes a window", "", "midclose")];
                 more.push(block(part("Hide the taskbar on some pages", "barauto"), hides, "Needs Hide it until needed turned off."));
-                vec![("", false, std::iter::once(ext("Use duskscape.'s taskbar", "Hides the Windows taskbar", "taskbar")).chain(on(vec![row("Side of the screen", if s.get("barSide").str().is_empty() { "" } else { "Your windows make room there while duskscape. runs" }, Ctl::Seg("barSide", &BSIDE, cur("barSide", ""))), row("Taskbar size", if s.get("barSize").str().is_empty() { "" } else { "Your windows make room for it while duskscape. runs" }, Ctl::Seg("barSize", &BSIZE, cur("barSize", ""))), row("Taskbar look", "", Ctl::Seg("barLook", &BLOOK, cur("barLook", ""))), sub(row("See-through", "", Ctl::Slide(3)), !see, SEE),
-                        bar("Icons in the middle", "", "centre"), ext("Hide it until needed", match s.get("barSide").str() { "top" => "Touch the top of the screen to bring it back", "left" => "Touch the left edge of the screen to bring it back", "right" => "Touch the right edge of the screen to bring it back", _ => "Touch the bottom of the screen to bring it back" }, "barhide")])).collect()),
-                    ("", false, on(vec![go("barparts", ""), go("pins", "")])), ("", true, on(more))]
+                let mut main: Vec<Row> = std::iter::once(ext("Use duskscape.'s taskbar", "Hides the Windows taskbar", "taskbar")).chain(on(vec![row("Side of the screen", if s.get("barSide").str().is_empty() { "" } else { "Your windows make room there while duskscape. runs" }, Ctl::Seg("barSide", &BSIDE, cur("barSide", ""))), row("Taskbar size", if s.get("barSize").str().is_empty() { "" } else { "Your windows make room for it while duskscape. runs" }, Ctl::Seg("barSize", &BSIZE, cur("barSize", ""))), row("Taskbar look", if look == "glass" { "A floating glass bar: a start button and the song on the left" } else { "" }, Ctl::Seg("barLook", &BLOOK, cur("barLook", ""))), sub(row("See-through", "", Ctl::Slide(3)), !see, SEE),
+                        bar("Icons in the middle", "", "centre"), ext("Hide it until needed", match s.get("barSide").str() { "top" => "Touch the top of the screen to bring it back", "left" => "Touch the left edge of the screen to bring it back", "right" => "Touch the right edge of the screen to bring it back", _ => "Touch the bottom of the screen to bring it back" }, "barhide")])).collect();
+                if look == "glass" { main.insert(4, block(sub(flip("App icons in their own colours", "", "glasscolor"), false, ""), !extra("taskbar"), NEEDS_BAR)); } // (right under Taskbar look)
+                vec![("", false, main), ("", false, on(vec![go("barparts", ""), go("pins", "")])), ("", true, on(more))]
             }
             "barparts" => { let no_clock = s.get("barOff").has_str("clock"); const NEEDS_CLOCK: &str = "Needs the Clock turned on.";
-                vec![("", false, vec![row("duskscape. name", "", Ctl::Switch(!extra("nobrand"), Hit::Flip("extras", "nobrand"))), bar("Music controls", "", "music"), bar("Clock", "", "clock"), sub(bar("Date under the clock", "", "date"), no_clock, NEEDS_CLOCK), sub(bar("Notification dot", "", "dot"), no_clock, NEEDS_CLOCK),
+                vec![("", false, vec![block(row("duskscape. name", "", Ctl::Switch(!extra("nobrand"), Hit::Flip("extras", "nobrand"))), s.get("barLook").str() == "glass", "The Glass taskbar has a start button there."), bar("Music controls", "", "music"), bar("Clock", "", "clock"), block(sub(bar("Date under the clock", "", "date"), no_clock, NEEDS_CLOCK), matches!(s.get("barSide").str(), "left" | "right") || matches!(s.get("barSize").str(), "xs" | "s"), "Only fits on a Large taskbar at the top or bottom."), sub(bar("Notification dot", "", "dot"), no_clock, NEEDS_CLOCK),
                     bar("Hidden icons button", "The small arrow with sound and background apps", "tray"), bar("No internet icon", "", "wifi"), bar("Lines under open apps", "", "rundots")].into_iter().map(|r| block(r, !extra("taskbar"), NEEDS_BAR)).collect())] }
             "pins" => vec![("", false, vec![block(part("Pinned apps", "pins"), !extra("taskbar"), NEEDS_BAR)])],
             "search" => vec![("", false, vec![ext("Windows key opens search", "", "winkey"), ext("Number keys switch pages", "", "numkeys"), ext("Clipboard history in search", "Your last 25 copied texts, never saved to disk", "cliptools"), ext("Screenshot button", "", "screenshot")])],
@@ -509,11 +510,7 @@ impl Pages {
                     let whole = rect(t.left, t.top, tw, th + 22.0);
                     let (lit, hov) = (v == cur, self.hover_at(&whole, view));
                     gfx::fill(rt, t, 9.0, if hov { hex("#1f1f25", 1.0) } else { pill.0 });
-                    // (the picture is drawn small, on its own grid, and scaled up)
-                    let mut old = gfx::Matrix3x2::default();
-                    unsafe { rt.GetTransform(&mut old); rt.SetTransform(&(gfx::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: t.left, M32: t.top } * old)); }
-                    thumb(rt, key, v, rect(0.0, 0.0, BW, BH), acc);
-                    unsafe { rt.SetTransform(&old); }
+                    thumb_in(rt, key, v, t, k, acc);
                     if lit {
                         gfx::ring_box(rt, t, 9.0, 2.0, acc);
                         let (tx, ty) = (t.right - 12.0, t.top + 12.0); // a small tick on the one chosen (white on the accent)
@@ -647,6 +644,13 @@ impl Pages {
     }
 }
 
+// ...drawn small, on its own grid, and scaled up `k` times at `t` (the first setup's layouts too, nsetup.rs)
+pub fn thumb_in(rt: &ID2D1RenderTarget, key: &str, v: &str, t: D2D_RECT_F, k: f32, acc: D2D1_COLOR_F) {
+    let mut old = gfx::Matrix3x2::default();
+    unsafe { rt.GetTransform(&mut old); rt.SetTransform(&(gfx::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: t.left, M32: t.top } * old)); }
+    thumb(rt, key, v, rect(0.0, 0.0, BW, BH), acc);
+    unsafe { rt.SetTransform(&old); }
+}
 // a choice's small picture, in `r` (BW x BH, shown larger): a few plain shapes that show what it changes
 fn thumb(rt: &ID2D1RenderTarget, key: &str, v: &str, r: D2D_RECT_F, acc: D2D1_COLOR_F) {
     let b = |x: f32, y: f32, w: f32, h: f32| rect(r.left + x, r.top + y, w, h);

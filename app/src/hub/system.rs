@@ -322,7 +322,7 @@ pub fn storage_path(names: &J) -> Option<(String, bool)> {
 //   Deezer's public search, for the Spotify queue's covers (extra 'qcovers', off by default: see queue_cover)
 //   LRCLIB, for the playing song's lyrics (extra 'lyrics', off by default: see lyrics.rs)
 //   Open-Meteo, for Home's weather widget (only the place's name and its map position are sent)
-//   GitHub, for the newest version's number (setting 'updateCheck', off by default; nothing is sent but the question itself)
+//   GitHub, for the newest version's number (setting 'updateCheck', on by default, asked only once the first setup is done; nothing is sent but the question itself)
 fn fetch(url: &str, secs: u64) -> Option<Vec<u8>> {
     use std::os::windows::process::CommandExt;
     let out = std::process::Command::new(join(&[&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()), "System32", "curl.exe"])).args(["-s", "-f", "--max-time", &secs.to_string(), url])
@@ -348,8 +348,9 @@ fn newer(latest: Option<Version>, mine: &str) -> Option<String> { latest.filter(
 // the newer version, if the person wants to be told and there is one
 pub fn update_new(s: &J) -> Option<String> { if *s.get("updateCheck") != J::Bool(true) { return None; } newer(LATEST.lock().unwrap_or_else(|e| e.into_inner()).0, env!("CARGO_PKG_VERSION")) }
 // Once a minute (mod.rs): asks when it is due: a minute after the start, then once a day, answered or not. Switched off: asks nothing.
+fn update_asks(s: &J) -> bool { *s.get("updateCheck") == J::Bool(true) && *s.get("setupDone") == J::Bool(true) } // (on from the start, so nothing is asked before the setup has shown its switch)
 pub fn update_tick() {
-    let on = *st().settings.get("updateCheck") == J::Bool(true);
+    let on = update_asks(&st().settings);
     { let mut l = LATEST.lock().unwrap_or_else(|e| e.into_inner());
       if !on { *l = (None, None); return; }
       if l.1.is_some_and(|t| Instant::now() < t) { return; }
@@ -612,6 +613,7 @@ mod tests {
         assert!(newer(version_of("1.0.0"), "1.0.0").is_none() && newer(version_of("0.9.9"), "1.0.0").is_none() && newer(None, "1.0.0").is_none());
         assert!(version_of(env!("CARGO_PKG_VERSION")).is_some());   // (or nobody would ever be told)
         assert!(update_new(&J::parse(r#"{"updateCheck":false}"#)).is_none());
+        let s = super::super::settings::fresh(); assert!(!update_asks(&s)); let s = s.set("setupDone", J::Bool(true)); assert!(update_asks(&s) && !update_asks(&s.set("updateCheck", J::Bool(false)))); // (a new copy: only after its setup, and never once switched off)
     }
     #[test]
     fn song_titles_for_the_cover_search() {

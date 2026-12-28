@@ -70,15 +70,18 @@ impl Home {
         match what {
             "settings" => {
                 let s = j(); if s == J::Null { if saved { self.load_look(); } return; } // (a save the hub did not answer: the screen goes back to what it really holds)
+                if self.s.get("reset").truthy() { self.editor.forget_steps(); } // (Settings > "Reset everything" was sent, see Action::Send: Undo would put the old look's pieces back)
                 // (a change made elsewhere crossfades in; one made in Settings shows in its own control,
                 // which glides, so only a change of the whole look fades there)
                 let whole = |j: &J| ["style", "layout", "nav", "tileSize", "accent", "liveAccent", "bg", "wallpaperV"].map(|k| j.get(k).js()).concat() + &j.get("beta").has_str("big").to_string();
                 let ringed = crate::nrings::flows(&s, false); // (the music rings: a new cover's colour is no crossfade, see song_fade)
-                let look = |s: &J| { let s = s.clone().set("liveView", J::Null); if ringed { s.set("liveAccent", J::Null) } else { s } }; // (liveView is this window's own page and music bar coming back: not a change to fade in, it restarted the page switch's fade)
+                let look = |s: &J| { let s = s.clone().set("liveView", J::Null).set("homeLight", J::Null).set("wallAsciiVivid", J::Null).set("wallVivid", J::Null); if ringed { s.set("liveAccent", J::Null) } else { s } }; // (liveView is this window's own page and music bar coming back: not a change to fade in, it restarted the page switch's fade)
                 if look(&s) != look(&self.s) && (!(self.search.open || self.page == "custom") || whole(&s) != whole(&self.s)) { self.fade.ask(0.3); }
                 let s = if self.editor.unsaved() { s.set("styles", self.s.get("styles").clone()).set("decor", self.s.get("decor").clone()) } else { s }; // (words being typed, a drag: an answer from before them must not take them away)
+                self.owed |= look(&s) != look(&self.s) || s.get("liveAccent") != self.s.get("liveAccent"); // (covered: the taskbar still needs the new background)
                 self.s = s; self.prefs_dirty = true; self.lib_cache.replace(None); crate::nclip::sync(self.s.get("extras").has_str("cliptools"));
                 if let Some((k, v)) = self.pages.dragged() { self.s = self.s.clone().set(k, v); } // (a slider still held: an older saved step must not pull the background back)
+                if let Some((k, n)) = self.light_held { self.s = self.s.clone().set(k, J::Num(n)); } // (the same for the menu's sliders)
                 if let Some(st) = &self.force_styles { self.s = self.s.clone().set("styles", st.clone()); } // (the snapshot check: Edit look styles)
                 if let Some(l) = &self.force_layout { self.s = self.s.clone().set("layout", J::Str(l.clone())); } // (...or layout)
                 if self.force_widgets { self.s = self.s.clone().set("widgets", J::Arr(self.widget_list().into_iter().map(J::Str).collect())); } // (...with the widgets on: Settings shows the weather's place too)
@@ -123,6 +126,11 @@ impl Home {
             w if w.starts_with("w:") => { self.wg.on_net(&w[2..], body); self.window.request_redraw(); }
             w if w.starts_with("h:") => { if self.sheet.on_net(&w[2..], body) { self.window.request_redraw(); } if self.game && w.starts_with("h:ended:") { self.ask("h:mem", "/memory".into()); } } // (a game on the other monitor: the list is not read by itself then, so once after End task)
             "u:done" => { self.on_net("settings", body.clone()); let a = self.setup.on_net("done", body); self.run_search(a); } // (the setup finished: the hub answers with the settings)
+            w if w.starts_with("p:ready:") || w.starts_with("u:pic:") => { // a ready-made look's picture: unpacked on a helper thread (14 of them here, 10ms each, froze Settings just as it slid in), then "readypx:" shows it
+                let (proxy, what) = (self.proxy.clone(), w.replacen("p:ready:", "readypx:", 1).replacen("u:pic:", "u:px:", 1));
+                std::thread::spawn(move || { if let Some(p) = gfx::decode(&body, Some(crate::npages::READY_PX), None) { let _ = proxy.send_event(Msg::Net(ID, what, p.px)); } });
+            }
+            "u:used" => { if j().get("bad").str().is_empty() { self.editor.forget_steps(); self.on_net("settings", body.clone()); } let a = self.setup.on_net("used", body); self.run_search(a); } // (a look picked in the setup is on: the same)
             w if w.starts_with("u:") => { let a = self.setup.on_net(&w[2..], body); self.run_search(a); }
             w if w.starts_with("n:") => { let a = self.scan.on_net(&w[2..], body); self.run_search(a); }
             "gamepick" => { let none = j().get("none").truthy(); self.toast = Some((if none { "That can't be added: pick a program or shortcut on this PC" } else { "Added to your games" }.into(), Instant::now())); if !none { self.load_library(); } self.window.request_redraw(); }
@@ -139,12 +147,8 @@ impl Home {
             "p:toast" => { self.toast = Some((String::from_utf8_lossy(&body).into(), Instant::now())); self.window.request_redraw(); }
             "themeopen" => { self.ask("p:waiting", "/theme/pending".into()); } // (a theme file double-clicked: the hub holds it; Settings > Themes shows it)
             w if w.starts_with("ed:") => { let a = self.editor.on_net(&w[3..], body, &mut self.s); self.run_search(a); }
-            w if w.starts_with("p:ready:") => { // a ready-made look's picture: unpacked on a helper thread (14 of them here, 10ms each, froze Settings just as it slid in), then "readypx:" shows it
-                let (proxy, what) = (self.proxy.clone(), format!("readypx:{}", &w[8..]));
-                std::thread::spawn(move || { if let Some(p) = gfx::decode(&body, Some(crate::npages::READY_PX), None) { let _ = proxy.send_event(Msg::Net(ID, what, p.px)); } });
-            }
             w if w.starts_with("readypx:") => { self.pages.ready_px(&w[8..], body); self.window.request_redraw(); }
-            w if w.starts_with("p:") => { let a = self.pages.on_net(&w[2..], body); self.run_search(a); }
+            w if w.starts_with("p:") => { if matches!(w, "p:theme" | "p:pused" | "p:undone" | "p:reset") { self.editor.forget_steps(); } let a = self.pages.on_net(&w[2..], body); self.run_search(a); }
             w if w.starts_with("s:set:") => { let a = self.pages.set.on_net(&w[6..], body); self.run_search(a); }
             w if w.starts_with("s:") => {
                 if w == "s:pinned" { self.load_look(); } // (+ Add: the settings changed)
@@ -224,7 +228,9 @@ impl Home {
                 // next is its first, unless the song is in it. A list from a while ago (Spotify's window not on screen): the song
                 // after this one in it; this one not in it: nothing rather than a wrong song.
                 let live = q.get("now") == &J::Null || same(&J::Obj(vec![("title".into(), q.get("now").clone())]));
-                let at = match list.iter().position(same) { Some(i) => i + 1, None if live => 0, None => list.len() };
+                // (its own title exactly first, then what Spotify says is playing: "Song (Remix)" later in the list is not this song)
+                let now = q.get("now").str(); let exact = |x: &str| list.iter().position(|s| s.get("title").str() == x);
+                let at = match exact(t).or_else(|| if live && !now.is_empty() { exact(now) } else { list.iter().position(same) }) { Some(i) => i + 1, None if live => 0, None => list.len() };
                 let got: Vec<(String, String)> = list.iter().skip(at).take(30).map(|s| (s.get("title").str().to_string(), s.get("artist").str().to_string())).collect();
                 if still_old(&self.queue_old.0, &got, self.queue_old.1.elapsed()) { return; } // (nothing for a moment, rather than a wrong song)
                 if !got.is_empty() { self.queue_old.0.clear(); }
@@ -234,7 +240,7 @@ impl Home {
                 if !self.queue_next.is_empty() { self.queue_miss = 0; }
                 if was != self.queue_next { self.song_fade(0.3); self.window.request_redraw(); }
             }
-            w if w.starts_with("wall/") => { if self.wall.on_net(w, body) { self.fade.ask(0.8); self.window.request_redraw(); } } // (the background's picture or next slide: crossfades in)
+            w if w.starts_with("wall/") => { if self.wall.on_net(w, body) { self.owed = true; self.fade.ask(0.8); self.window.request_redraw(); } } // (the background's picture or next slide: crossfades in)
             w if w.starts_with("art:") && (w[4..] != self.song.get("art").num().to_string() || gfx::size_of(&body).is_none()) => {} // (no picture came, or half of one, or a late answer for an older song: asked again at the next song check)
             w if w.starts_with("art:") => { // a new cover: its pictures are made on a helper thread (decoding and blurring here held the screen up to 70ms, a hitch in anything moving), then "artready:" shows it
                 let k = self.window.scale_factor() as f32; let kz = k * if self.beta("big") { 1.2 } else { 1.0 };
@@ -253,7 +259,12 @@ impl Home {
                 if v != self.song.get("art").num().to_string() { return; } // (skipped meanwhile: an older song's cover must not replace this one's)
                 self.art_px = px; crate::nrings::set_cover(colour); self.song_fade(0.5); crate::anim::set("cover.in", 0.0); self.cover_raw = body; self.cover_px = None; self.cover = None; self.media_cover = None; self.dock_cover = None; self.dock_glow = None; self.glow = None; self.cover_v = v.to_string(); self.send_live(); if !self.window.is_visible() { let _ = self.proxy.send_event(crate::Msg::LiveArt(self.cover_v.clone(), vec![], None)); } } // (told at once; the taskbars are told by prepare, on the frame this window draws it, or now if it draws nothing)
             "stats" => { let s = j(); if s != J::Null { crate::npieces::stats_in(&s); self.stats = s; } }
-            "mon:menu" => self.open_menu(Menu::Desk), // another monitor's background, right-clicked (nbg.rs)
+            w if w.starts_with("light:") || w.starts_with("vivid:") => { // the background menu's sliders: seen at once, saved a few times a second and when let go ("save", then "done")
+                let mut p = w[6..].split(':'); let Some(n) = p.next().and_then(|n| n.parse::<f64>().ok()) else { return }; let how = p.next().unwrap_or(""); let key = if w.starts_with("vivid:") { crate::nwall::vivid_key(&self.s) } else { "homeLight" };
+                self.light_held = (how != "done").then_some((key, n)); self.s = self.s.clone().set(key, J::Num(n));
+                if !how.is_empty() { self.run_search(vec![crate::npages::save(&[(key, J::Num(n))])]); }
+            }
+            "mon:menu" => self.show_menu(Menu::Desk, self.desk_lines(true)), // another monitor's background, right-clicked (nbg.rs)
             "newfolder" => if body.is_empty() { self.toast = Some(("Couldn't make a folder on the desktop".into(), Instant::now())); }
             w if w.starts_with("mon:") => { // a click on a piece on another monitor (nbg.rs)
                 use crate::nwidgets::Hit as W;
@@ -267,6 +278,7 @@ impl Home {
             w if w.starts_with("qafter:") => { if w[7..] == self.after_pic.0 && gfx::size_of(&body).is_some() { self.after_pic.1 = body; } }
             w if w.starts_with("hcov:") => { let sz = gfx::size_of(&body).map(|(a, b)| (a as f32, b as f32)); self.hd.covers.insert(w[5..].to_string(), Some(match sz { Some(sz) => (body, sz), None => (vec![], (0.0, 0.0)) })); }
             "restored" => { // a backup was put back (the hub already told every window to look again): the notes and to-dos are read again too
+                self.editor.forget_steps();
                 self.notes.loaded = false; self.notes.asked = true; self.notes.save_at = None; self.notes.field.set(""); crate::nwidgets::SAVE_N.fetch_add(1, std::sync::atomic::Ordering::SeqCst); /* (a to-do save still being tried again must not go over the restored list) */ self.ask("notes", "/notes".into()); self.ask("w:todo", "/todo".into());
                 self.toast = Some((String::from_utf8_lossy(&body).into_owned(), Instant::now())); self.window.request_redraw();
             }
@@ -328,7 +340,7 @@ impl Home {
             }
             _ => {}
         }
-        if !self.behind { self.window.request_redraw(); } // (covered: nothing of it is seen; uncovering redraws, main.rs was_behind)
+        if !self.behind || self.owed && crate::nwall::bar_sees(&self.s, false) { self.window.request_redraw(); } // (covered: nothing of it is seen; uncovering redraws, main.rs was_behind)
     }
     // the Up next line's song: the first of the queue kept here
     pub(super) fn set_next(&mut self) { self.queue_next = self.queue_list.first().map(|(t, a)| if a.is_empty() { t.clone() } else { format!("{t} \u{b7} {a}") }).unwrap_or_default(); self.ask_next_pic(); }

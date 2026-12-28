@@ -5,20 +5,20 @@ use super::util::*;
 use super::{look, st, Hub};
 use crate::json::J;
 
-// extras = optional features that are OFF until switched on in Settings. monitor = which screen duskscape. lives on.
+// extras = optional features that are OFF until switched on in Settings (only "nobrand" starts on: no "duskscape." on the taskbar). monitor = which screen duskscape. lives on.
 // barPins / barHidden / barOrder: duskscape.'s taskbar: programs you pinned there, Windows pins you unpinned there, the order you
 // dragged them into. barOff: what is switched off on duskscape.'s taskbar (BAR_OFF below). barAuto: pages on which the taskbar
 // slides away. gameClose: programs (by process name) closed while a game fills the screen. gameProfiles: per game, by its
 // .exe name in lower case (bar: 'duskscape' | 'windows' | 'none'; winkey: 'default' | 'off' | 'on'; close; closeGlobal).
 // widgets, weatherCity, weatherUnit: Home's widgets. decor, fonts, fontAll: Edit look's added things and your own fonts.
 const DEFAULTS: &str = r##"{"accent":"#7aa2c8","bg":"#1a2028","hidden":[],"order":[],"pinned":[],"folders":[],"hiddenSections":[],"blankParts":[],
-  "clock24":false,"animations":"","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"wallAscii":"","wallAsciiSize":9,"wallAsciiMusic":true,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barSide":"","barSize":"","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallInk":"","wallInkCols":"silver","wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":[],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
+  "clock24":false,"animations":"","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"homeLight":100,"wallAscii":"","wallAsciiSize":9,"wallVivid":100,"wallAsciiVivid":100,"wallAsciiMusic":true,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barSide":"","barSize":"s","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallInk":"","wallInkCols":"silver","wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":["nobrand"],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
   "barPins":[],"barHidden":[],"barOrder":[],"barOff":["clock","date"],"barAuto":["media"],"gameClose":[],
   "gameProfiles":{"valorant-win64-shipping.exe":{"name":"Valorant","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
     "valorant.exe":{"name":"Valorant (launcher)","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
     "league of legends.exe":{"name":"League of Legends","bar":"windows","winkey":"off","close":[],"closeGlobal":true}},
   "widgets":[],"statLines":["net","gpu"],"weatherCity":"","weatherUnit":"","coverDetail":1,"coverBright":1.25,"homeGames":"icons","kbMode":"off","kbBright":80,"decor":[],"myWidgets":[],"fonts":[],"fontAll":"",
-  "favLayouts":[],"favStyles":[],"shuffle":"","shuffleMins":25,"updateCheck":false,"updateSkip":""}"##;
+  "favLayouts":[],"favStyles":[],"shuffle":"","shuffleMins":25,"updateCheck":true,"updateSkip":""}"##;
 pub fn fresh() -> J { J::parse(DEFAULTS) }
 // barOff's ids: parts not shown (music, clock, the date under it, notification dot, "^", offline icon, running-app lines), hover
 // previews, middle-click closes, and 'centre' (off = the icons start at the left). Keep in step with BAR_OFF in app\src\nsettings.rs.
@@ -79,6 +79,7 @@ pub fn load() -> J {
     if let J::Obj(o) = &mut s { o.retain(|(k, _)| k != "leagueAdded"); }
     // ...and the styles and layouts taken off (2026-12-15), their drawing removed (2026-12-17): Mix, and Cover unless it was one still on offer
     if !STYLES.contains(&s.get("style").str()) { s.put("style", J::s("mix")); }
+    if s.get("barSize").str() == "l" { s.put("barSize", J::s("m")); } // (a bigger taskbar 1.0.2 had)
     if !LAYOUTS.contains(&s.get("layout").str()) { s.put("layout", J::s("split")); }
     settle(&mut s);
     s
@@ -216,14 +217,17 @@ pub fn apply(h: &mut Hub, s: &J) {
     if speed_ok(s.get("wallSpeed").str()) { set.put("wallSpeed", s.get("wallSpeed").clone()); }   // the video or GIF played slower or faster
     pick(set, "wallBattery", &["", "pause"]);   // on battery: the background keeps moving, or stops (this PC's own, never in a theme)
     if s.get("wallLayers").is_arr() { let l: Vec<J> = s.get("wallLayers").arr().iter().filter(|f| f.is_str() && super::look::decor_file(f.str())).take(4).cloned().collect(); set.put("wallLayers", J::Arr(l)); } // parallax layers: pictures the hub saved (data\decor), 4 at most
-    pick(set, "wallFit", &["fill", "fit", "stretch", "centre"]);   // how the picture or video meets the screen's shape: cropped to fill, whole with bars, stretched, or its own size
+    pick(set, "wallFit", &["fill", "pixel", "fit", "stretch", "centre"]);   // how the picture or video meets the screen's shape: cropped to fill, the same with hard-edged pixels (pixel art), whole with bars, stretched, or its own size
+    if s.get("homeLight").is_num() && n("homeLight") >= 20.0 && n("homeLight") <= 180.0 { set.put("homeLight", J::Num(js_round(n("homeLight")))); } // Home's own brightness, in percent (the background's right-click menu)
     if s.get("wallDim").is_num() && n("wallDim") >= 0.0 && n("wallDim") <= 80.0 { set.put("wallDim", J::Num(js_round(n("wallDim")))); } // ...and how much darker it is drawn, in percent
+    if s.get("wallAsciiVivid").is_num() && n("wallAsciiVivid") >= 20.0 && n("wallAsciiVivid") <= 180.0 { set.put("wallAsciiVivid", J::Num(js_round(n("wallAsciiVivid")))); } // how strong the letters' colours are, in percent (the same menu)
+    if s.get("wallVivid").is_num() && n("wallVivid") >= 20.0 && n("wallVivid") <= 180.0 { set.put("wallVivid", J::Num(js_round(n("wallVivid")))); } // ...and of a background not in letters
     pick(set, "wallAscii", &["", "still", "flicker"]); if s.get("wallAsciiSize").is_num() && n("wallAsciiSize") >= 6.0 && n("wallAsciiSize") <= 24.0 { set.put("wallAsciiSize", J::Num(js_round(n("wallAsciiSize")))); } // the background drawn in letters, and how big they are
     pick(set, "wallMotion", &["", "drift", "mouse"]);
     pick(set, "wallBeat", &["", "glow", "zoom", "both"]);
     pick(set, "barSide", &["", "top", "left", "right"]); // Settings > Taskbar > Side of the screen (monitors.rs edge)
-    pick(set, "barSize", &["", "s", "m", "l"]); // Settings > Taskbar > Size: as Windows' own, Small, Medium, Large (monitors.rs bar_size)
-    pick(set, "barLook", &["", "clear", "blur", "frost", "solid"]); // Settings > Background > Taskbar (nbar.rs paint_back)
+    pick(set, "barSize", &["", "xs", "s", "m"]); if s.get("barSize").str() == "l" { set.put("barSize", J::s("m")); } // Settings > Taskbar > Size: as Windows' own, Small, Medium, Large (monitors.rs bar_size; "l" was a bigger one, until 1.0.2)
+    pick(set, "barLook", &["", "clear", "blur", "frost", "glass", "solid"]); // Settings > Background > Taskbar (nbar.rs paint_back)
     pick(set, "barSearch", &["", "clear", "blur", "frost", "solid"]); // ...its look while the search is open ("": the same)
     if is_color(s.get("barTint")) || s.get("barTint").is_str() && s.get("barTint").str().is_empty() { set.put("barTint", s.get("barTint").clone()); } // ...its own colour ("": the usual near-black)
     if s.get("barSee").is_num() && n("barSee") >= 0.0 && n("barSee") <= 100.0 { set.put("barSee", J::Num(js_round(n("barSee")))); } // ...how see-through, in percent
@@ -255,7 +259,7 @@ pub fn apply(h: &mut Hub, s: &J) {
 mod tests {
     use super::*;
     fn hub() -> Hub {
-        Hub { settings: fresh(), cfg: J::Obj(vec![]), items: vec![], start_apps: vec![], live_accent: String::new(), live_view: J::Null, song: J::Null, queue: J::Null, app_vols: J::Null, proc_list: J::Null, mem_list: vec![],
+        Hub { settings: fresh(), cfg: J::Obj(vec![]), items: vec![], start_apps: vec![], no_admin: vec![], live_accent: String::new(), live_view: J::Null, song: J::Null, queue: J::Null, app_vols: J::Null, proc_list: J::Null, mem_list: vec![],
             searches: vec![], search_no: 0, scan: (0, vec![]), storage: (None, None), weather: (String::new(), None, J::Null), cover_cache: Default::default(), games: Default::default(), pins: Default::default(), detected: None, picking: false, cpu: (0, 0) }
     }
     #[test]
@@ -276,8 +280,9 @@ mod tests {
     fn an_old_settings_file_is_brought_up_to_date_once() {
         let (_one, d) = crate::hub::test_root();
         let start = |s: &str| { std::fs::write(d.join("data").join("settings.json"), s).unwrap(); load() };
-        let s = start(r##"{"accent":"#112233","style":"console","layout":"glance","beta":["covers","visualizer","vinyl"],"extras":["cliptools","wingame"],"leagueAdded":true,
+        let s = start(r##"{"accent":"#112233","barSize":"l","style":"console","layout":"glance","beta":["covers","visualizer","vinyl"],"extras":["cliptools","wingame"],"leagueAdded":true,
             "gameProfiles":{"valorant.exe":{"name":"V","bar":"windows","winkey":"off","close":[],"closeGlobal":true},"leagueclientux.exe":{"name":"League of Legends (client)","bar":"windows","winkey":"off","close":[],"closeGlobal":true}}}"##);
+        assert_eq!(s.get("barSize").str(), "m");
         assert_eq!((s.get("accent").str(), s.get("style").str(), s.get("layout").str(), s.get("gamesView").str(), s.get("homeGames").str()), ("#112233", "mix", "split", "covers", ""));
         assert_eq!((s.get("beta").js().as_str(), s.get("extras").js().as_str(), s.has("leagueAdded"), s.get("setupDone")), (r#"["visualizer"]"#, r#"["cliptools","wingame","screenshot"]"#, false, &J::Bool(true)));
         let p = s.get("gameProfiles"); assert_eq!(p.obj().iter().map(|(k, v)| (k.as_str(), v.get("winkey").str())).collect::<Vec<_>>(), [("valorant.exe", "on"), ("league of legends.exe", "off")]);

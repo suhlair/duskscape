@@ -457,8 +457,7 @@ impl Search {
         let dragging = self.q.dragging();
         if let (true, Some((x, y))) = (dragging, self.at()) { self.q.on_mouse(Mouse::Drag, x, y, false); self.caret_at = Instant::now(); } // (selecting across the search box)
         let h = self.hover(); let changed = h != self.last_hv; self.last_hv = h;
-        if let Some(Spot::Res(n)) = h { self.sel = n; }
-        if let Some(Spot::Clip(n)) = h { self.csel = n; }   // pointing at a result picks it (search.js onmouseenter)
+        if changed { if let Some(Spot::Res(n)) = h { self.sel = n; } if let Some(Spot::Clip(n)) = h { self.csel = n; } } // pointing at a result picks it (search.js onmouseenter); only on arriving, or a small move took the arrow keys' pick back unseen
         if dragging || changed { vec![Action::Redraw] } else { vec![] }
     }
     pub fn wheel(&mut self, dy: f32) -> Vec<Action> {

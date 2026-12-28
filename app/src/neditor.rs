@@ -248,7 +248,7 @@ fn adds(s: &J, page: &str) -> Vec<usize> { (0..ADD.len()).filter(|&i| ADD[i].0 !
 #[derive(Clone, Copy, PartialEq)]
 enum B { Head, Prev, Next, Done, Undo, Redo, Add, AddItem(usize), One, All, Part, Crumb(usize), Ctl(&'static str), X(&'static str), Num(&'static str), ResetBox, ResetPart, ResetAll, Hide,
     Fwd, Back, Dup, Del, SaveW, ExportW, Apart, Other, EveryPage, FontAll, FontX(usize), Icon(u32), IconBox, IconClose, Quiet }
-struct Drag { edge: u8, mx: f32, my: f32, x0: f32, y0: f32, vis: D2D_RECT_F, z: f32, k: f32, moved: bool, old: String }   // edge: 1 n, 2 s, 4 e, 8 w (0: move); the look before it
+struct Drag { edge: u8, mx: f32, my: f32, x0: f32, y0: f32, vis: D2D_RECT_F, z: f32, k: f32, moved: bool, old: String, still: Vec<Spot> }   // edge: 1 n, 2 s, 4 e, 8 w (0: move); the look before it; what was drawn at the press
 struct IconPick { q: TextField, scroll: f32, max: f32, r: D2D_RECT_F }
 fn icon_pick() -> IconPick { IconPick { q: TextField::new("Search icons"), scroll: 0.0, max: 0.0, r: rect(0.0, 0.0, 0.0, 0.0) } }
 const HELP: &str = "Click a thing to pick it; click the same spot again for what it is inside. Drag it to move, its edges to resize. Arrow keys nudge (Shift: 10), Esc lets go, Del removes a thing you added. Ctrl+click picks several of those, to move them together or save them as a widget.";
@@ -322,6 +322,8 @@ impl Editor {
         }
     }
     pub fn open(&mut self) -> Vec<Action> { self.on = true; vec![Action::Toast("Click anything; click the same spot again to step out to what it is inside".into()), Action::Redraw] }
+    // a whole look was put on (theme, preset, reset, restore): the steps belong to the old one and would put its pieces on the new
+    pub fn forget_steps(&mut self) { self.past.clear(); self.next.clear(); }
     // the one font for everything, from the settings: true if it changed (the caller makes its fonts again)
     // (Style "Neon": its own font, Oxanium, unless you chose one for everything)
     pub fn font_all(&mut self, s: &J) -> bool { let own = self.demo_all.as_deref().unwrap_or(s.get("fontAll").str()); let ch = gfx::font_all(if own.is_empty() && gfx::neon_style(s) && gfx::builtin_font() { "Oxanium" } else { own }); if ch { refont(); self.fonts = None; } ch }
@@ -471,7 +473,7 @@ impl Editor {
     }
     // line-up guides: the moved box's edges and middle snap to the other things' (and the screen's middle) within 6px
     fn snap(&mut self, b: D2D_RECT_F, dx: f32, dy: f32, mates: &[String]) -> (f32, f32) {
-        let others: Vec<D2D_RECT_F> = self.spots.iter().filter(|s| s.group != "decor" || !mates.contains(&s.el)).map(|s| s.r).filter(|r| !holds(r, &b) && !holds(&b, r)).collect();
+        let others: Vec<D2D_RECT_F> = self.drag.as_ref().map_or(&self.spots, |d| &d.still).iter().filter(|s| s.group != "decor" || !mates.contains(&s.el)).map(|s| s.r).filter(|r| !holds(r, &b) && !holds(&b, r)).collect();
         let fit = |mine: [f32; 3], lines: Vec<f32>| { let mut best: Option<(f32, f32)> = None; for m in mine { for l in &lines { if (l - m).abs() < 6.0 && best.map_or(true, |b| (l - m).abs() < b.0.abs()) { best = Some((l - m, *l)); } } } best };
         let mut xs = vec![self.sw / 2.0]; let mut ys = vec![self.sh / 2.0];
         for r in &others { xs.extend([r.left, (r.left + r.right) / 2.0, r.right]); ys.extend([r.top, (r.top + r.bottom) / 2.0, r.bottom]); }
@@ -507,7 +509,7 @@ impl Editor {
         let e = self.frame_edge(x, y).or_else(|| (mates.len() > 1 && self.spots.iter().any(|p| p.group == "decor" && inside(&p.r, x, y) && mates.contains(&p.el))).then_some(0));
         if let (Some(e), Some(f)) = (e, self.framed().cloned()) {
             let st = self.sty(s);
-            self.drag = Some(Drag { edge: e, mx: x, my: y, x0: st.n("x").unwrap_or(0.0), y0: st.n("y").unwrap_or(0.0), vis: f.r, z: if self.dc().is_some() { 1.0 } else { st.zoom() }, k: f.k.max(0.01), moved: false, old: Self::state(s) });
+            self.drag = Some(Drag { edge: e, mx: x, my: y, x0: st.n("x").unwrap_or(0.0), y0: st.n("y").unwrap_or(0.0), vis: f.r, z: if self.dc().is_some() { 1.0 } else { st.zoom() }, k: f.k.max(0.01), moved: false, old: Self::state(s), still: self.spots.clone() });
         }
         out
     }
@@ -774,6 +776,12 @@ impl Editor {
         let flush = self.flush_nudge(s);
         let mut a = self.release_in(s); if let Some(f) = flush { a.insert(0, f); } a
     }
+    // text from a Chinese, Japanese or Korean input method (it comes whole, not as keys): into whichever box is open
+    pub fn ime(&mut self, t: &str, s: &mut J) {
+        if let Some(i) = &mut self.icons { i.q.on_char(t); i.scroll = 0.0; return; }
+        let v = match &mut self.typing { Some((f, b, _)) if matches!(*f, "text" | "wname") => { b.on_char(t); (*f == "text").then(|| b.value.clone()) } _ => None };
+        if let Some(v) = v { self.put(s, "text", Some(J::Str(v))); }
+    }
     fn key_in(&mut self, key: &str, ctrl: bool, shift: bool, s: &mut J) -> Option<Vec<Action>> {
         let ch = if key == "Space" { " " } else { key };
         let letter = ch.chars().count() == 1 && !ctrl;
@@ -1011,10 +1019,10 @@ impl Editor {
         let ph = (hh + total).min((h - pad_b - 24.0).max(hh + 60.0));
         self.scroll_max = (hh + total - ph).max(0.0);
         self.scroll = self.scroll.clamp(0.0, self.scroll_max);
-        // where: bottom right; over on the left while what is picked would be under it; or where it was dragged to
-        let def_y = (h - 16.0 - pad_b - ph).max(8.0);
+        // where: top right, so it grows downwards; over on the left while what is picked would be under it; or where it was dragged to, moved up while it is too tall to fit there
+        let low = (h - 16.0 - pad_b - ph).max(8.0); let def_y = low.min(16.0);
         if !busy && self.at.is_none() { self.left = framed.as_ref().is_some_and(|f| overlap(&f.r, &rect(w - 16.0 - pw, def_y, pw, ph)) && !overlap(&f.r, &rect(16.0, def_y, pw, ph))); }
-        let (px, py) = match self.at { Some((ax, ay)) => (ax.clamp(0.0, (w - pw).max(0.0)), ay.clamp(0.0, (h - pad_b - 60.0).max(0.0))), None => (if self.left { 16.0 } else { w - 16.0 - pw }, def_y) };
+        let (px, py) = match self.at { Some((ax, ay)) => (ax.clamp(0.0, (w - pw).max(0.0)), ay.clamp(0.0, low)), None => (if self.left { 16.0 } else { w - 16.0 - pw }, def_y) };
         let p = gfx::snap(rect(px, py, pw, ph), k);
         self.panel = p;
         let key = (((pw - 40.0) * k) as u32, ((ph - 40.0) * k).max(1.0) as u32);
@@ -1221,7 +1229,7 @@ impl Editor {
         // the icon grid: a box beside the panel, a search line over 7 icons a row
         if let Some(ic) = &mut self.icons {
             let (iw, ih) = (372.0, 430.0f32.min(h - pad_b - 16.0));
-            let r = gfx::snap(rect(if p.left - iw - 10.0 >= 0.0 { p.left - iw - 10.0 } else { (p.right + 10.0).min(w - iw) }, (h - pad_b - ih - 16.0).max(8.0), iw, ih), k);
+            let r = gfx::snap(rect(if p.left - iw - 10.0 >= 0.0 { p.left - iw - 10.0 } else { (p.right + 10.0).min(w - iw) }, (h - pad_b - ih - 16.0).max(8.0).min(p.top.max(8.0)), iw, ih), k);
             ic.r = r;
             gfx::fill(rt, r, 16.0, hex("#101013", 1.0)); gfx::border(rt, r, 16.0, acc);
             btns.push((r, B::Quiet));

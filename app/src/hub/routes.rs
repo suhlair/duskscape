@@ -46,7 +46,7 @@ fn point_at(items: &J, renamed: &[(String, String)]) -> J {
 }
 // the look kept from before the first theme ("Put my old look back"), if there is one
 fn old_look() -> Option<J> { std::fs::read(data("theme-undo.json")).ok().and_then(|b| J::strict(&text_of(&b))) }
-// Your presets: looks you saved under a name, kept until you delete them (data\presets: ID.json {name, look}, ID.img the background picture, ID.jpg how it looks)
+// Your presets: looks you saved under a name, kept until you delete them (data\presets: ID.json {name, look, brought: the pictures in it that came with a theme}, ID.img the background picture, ID.jpg how it looks)
 fn preset_file(id: &str, ext: &str) -> String { join(&[&data("presets"), &format!("{id}.{ext}")]) }
 fn presets() -> Vec<(String, J)> {   // (oldest first: an id is the time it was saved)
     let mut ids: Vec<String> = names(&data("presets")).unwrap_or_default().iter().filter_map(|f| f.strip_suffix(".json")).filter(|i| is_id80(i)).map(|i| i.to_string()).collect(); ids.sort();
@@ -368,7 +368,7 @@ pub fn handle(req: &Req) -> Resp {
         return json(if !a.is_empty() && (a.starts_with(&b) || b.starts_with(&a)) { j } else { spotify(&ask, Some(&title), 8000) }.js());
     }
     if post && url == "/queue/restart" { return json(spotify("restart", None, 15000).js()); }
-    if get && url == "/bin" { return json(remembered("bin")); }
+    if get && url == "/bin" { forget("bin"); return json(remembered("bin")); }   // counted afresh: Explorer fills and empties it too
     if post && url == "/bin/empty" { let r = crate::jobs::recycle_bin(true); forget("bin"); return json(r); }
     if get && path == "/art" { return file(&data("nowplaying.img"), "image/jpeg"); }
     if get && url == "/stats" { return json(system::stats().js()); }
@@ -589,7 +589,8 @@ pub fn handle(req: &Req) -> Resp {
         let s = &settings::shown(&st().settings);   // (a copy, so the wallpaper is read without holding the hub; with Shuffle favourites the look on screen, as in the file's picture)
         let mut t = obj(vec![("duskscapeTheme", J::Num(1.0)), ("name", J::s("My duskscape. look"))]);
         for k in ["accent", "bg"].into_iter().chain(look::THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint"]) { if *s.get(k) != J::Null && !(k == "wallAscii" && !s.get(k).truthy()) && !(k == "wallFps" && !look::THEME_PICK.iter().any(|p| p.0 == k && p.1.contains(&s.get(k).str()))) { t.put(k, s.get(k).clone()); } } // (a frame rate of your own stays out of the file: another copy may not take it)
-        if s.get("wallAscii").truthy() { t.put("wallAsciiSize", s.get("wallAsciiSize").clone()); }   // (only while the letters are on, as wallAscii: an older duskscape. refuses a file with them)
+        if s.get("wallAscii").truthy() { t.put("wallAsciiSize", s.get("wallAsciiSize").clone()); if crate::nascii::vivid(s) != 100.0 { t.put("wallAsciiVivid", s.get("wallAsciiVivid").clone()); } }   // (only while the letters are on, as wallAscii: an older duskscape. refuses a file with them)
+        if s.get("wallVivid").num() != 100.0 { t.put("wallVivid", s.get("wallVivid").clone()); }   // (only when moved, as barSee)
         if s.get("barSee").num() != 100.0 { t.put("barSee", s.get("barSee").clone()); }   // (only when moved: an older duskscape. refuses a file with it)
         t.put("hiddenSections", settings::list_of(s.get("hiddenSections"), |x| look::THEME_SECTIONS.contains(&x.str()))); t.put("looks", settings::list_of(s.get("beta"), |b| look::THEME_LOOKS.contains(&b.str())));
         if s.get("layout").str() == "blank" { t.put("blankParts", settings::list_of(s.get("blankParts"), |x| settings::BLANK_PARTS.contains(&x.str()))); }   // (layout Empty: the parts added back. Only then: an older duskscape. refuses a file with it)
@@ -692,9 +693,10 @@ pub fn handle(req: &Req) -> Resp {
         let id = (now_ms()..).map(|n| n.to_string()).find(|i| !exists(&preset_file(i, "json"))).unwrap_or_default();
         let n = all.iter().filter_map(|(_, p)| p.get("name").str().strip_prefix("My look ")?.parse::<u32>().ok()).max().unwrap_or(0) + 1;
         let gone = |why: &str| { for e in ["img", "jpg"] { let _ = std::fs::remove_file(preset_file(&id, e)); } if let Some(v) = preset_video(&id) { let _ = std::fs::remove_file(v); } bad(why.into()) };
+        let brought = std::fs::read(data("theme-pics.json")).ok().and_then(|b| J::strict(&text_of(&b))).unwrap_or(J::Arr(vec![]));   // which pictures a theme brought: not yours, also after "use"
         if s.get("wallpaper").truthy() && std::fs::copy(data("wallpaper.img"), preset_file(&id, "img")).is_err() { return gone("your background picture could not be copied (is the disk full?)"); }
         if !keep_video(&id, &v) { return gone("your background video could not be copied (is the disk full?)"); }
-        if !write_safe(&preset_file(&id, "json"), obj(vec![("name", J::Str(format!("My look {n}"))), ("look", l)]).js()) { return gone("it could not be saved (is the disk full?)"); }   // (last: a preset is there whole or not at all)
+        if !write_safe(&preset_file(&id, "json"), obj(vec![("name", J::Str(format!("My look {n}"))), ("look", l), ("brought", brought)]).js()) { return gone("it could not be saved (is the disk full?)"); }   // (last: a preset is there whole or not at all)
         return preset_list();
     }
     if let Some((id, what)) = path.strip_prefix("/preset/").and_then(|r| r.split_once(['/', '.'])).filter(|r| is_id80(r.0)) {
@@ -707,7 +709,13 @@ pub fn handle(req: &Req) -> Resp {
             if !v.is_empty() { if exists(&v) { keep_video(id, &v); } else if let Some(own) = preset_video(id) { l.put("wallVideo", J::Str(own)); } else { return bad(format!("its background video is gone: {v} was moved or deleted")); } }   // (saved before presets kept a copy: it gets one now)
             if !keep_look() { return not_kept(); }
             if !l.has("wallAscii") { l.put("wallAscii", J::s("")); }   // (saved before there were letters: it had none)
+            if !l.has("wallAsciiVivid") { l.put("wallAsciiVivid", J::Num(100.0)); } if !l.has("wallVivid") { l.put("wallVivid", J::Num(100.0)); }   // (nor a vibrancy slider: they were at the normal)
             if !put_look(&l, &preset_file(id, "img")) { return bad("its background picture could not be put back, so nothing was changed".into()); }
+            // the preset's theme pictures count as brought again (no list: a look kept by an older duskscape., left alone)
+            if let Some(was) = std::fs::read(data("theme-pics.json")).ok().and_then(|b| J::strict(&text_of(&b))) {
+                let more = p.get("brought").arr().iter().filter(|f| !was.has_str(f.str())).cloned();
+                let _ = write_safe(&data("theme-pics.json"), J::Arr(was.arr().iter().cloned().chain(more).collect()).js());
+            }
             return settings::send_settings();
         }
     }
@@ -744,7 +752,7 @@ pub fn handle(req: &Req) -> Resp {
         let video = match &media.video { Some((ty, buf)) => {
             let vdir = data("videos"); let _ = std::fs::create_dir_all(&vdir);
             let n = join(&[&vdir, &format!("{}.{}", md5_10(buf), look::type_ext(ty))]);
-            if !write_safe(&n, buf) { return no_room(); }
+            if !std::fs::metadata(&n).is_ok_and(|m| m.len() == buf.len() as u64) && !write_safe(&n, buf) { return no_room(); }   // (there already: it may be playing now, and a file in use can't be replaced)
             let now = st().settings.get("wallVideo").str().to_string(); let old = old_look().map_or(String::new(), |o| o.get("wallVideo").str().to_string());
             for f in names(&vdir).unwrap_or_default() { let p = join(&[&vdir, &f]); if p != n && p != now && p != old && !presets().iter().any(|q| q.1.get("look").get("wallVideo").str() == p) { let _ = std::fs::remove_file(p); } }
             Some(n) }, None => None };
@@ -757,6 +765,8 @@ pub fn handle(req: &Req) -> Resp {
             let mut h = st();
             // a theme that brings its own background (a picture, or none): your video, slideshow and layers would play over it, so they go ("Put my old look back" has them)
             if video.is_some() || !matches!(wall, look::Wall::Keep) { h.settings.put("slideDir", J::s("")); h.settings.put("wallLayers", J::Arr(vec![])); if video.is_none() { h.settings.put("wallVideo", J::s("")); } }
+            if !set.has("wallFit") && h.settings.get("wallFit").str() == "pixel" && (video.is_some() || !matches!(wall, look::Wall::Keep)) { h.settings.put("wallFit", J::s("fill")); } // (a pixel art theme's hard edges are not for the next theme's photo)
+            if !set.has("wallVivid") && (video.is_some() || !matches!(wall, look::Wall::Keep) || !set.get("wallRings").str().is_empty() || !set.get("wallInk").str().is_empty()) { h.settings.put("wallVivid", J::Num(100.0)); } // (nor the last background's vibrancy)
             if !set.has("wallAscii") && (video.is_some() || !matches!(wall, look::Wall::Keep) || !set.get("wallRings").str().is_empty() || !set.get("wallInk").str().is_empty()) { h.settings.put("wallAscii", J::s("")); } // (a theme with a background of its own is not drawn in letters unless it says so)
             if !set.has("wallInk") && (video.is_some() || !matches!(wall, look::Wall::Keep) || matches!(set.get("wallRings").str(), "silk" | "chrome")) { h.settings.put("wallInk", J::s("")); } // (your moving ink too)
             if let Some(v) = video { h.settings.put("wallVideo", J::Str(v)); }
@@ -856,7 +866,9 @@ pub fn handle(req: &Req) -> Resp {
         let scan = system::scan_start();   // taken before the drives are listed, so a cancel at that moment still counts
         // (path, bytes, the group of same files it is in and how many they are)
         let files: Vec<(String, u64, Option<(usize, usize)>)> = if p[0] == "big" { system::biggest(&root, scan).into_iter().map(|f| (f.0, f.1, None)).collect() } else {
-            let groups = if pc { system::duplicates(&system::local_drives(), 1 << 20, true, scan) } else { system::duplicates(&[root.clone()], 4096, false, scan) };   // whole PC: files over 1 MB only
+            let drives = if pc { system::local_drives() } else { vec![] };
+            if pc && drives.is_empty() { return unknown(); }   // (the drives could not be listed: nothing was scanned, which is not "no duplicates")
+            let groups = if pc { system::duplicates(&drives, 1 << 20, true, scan) } else { system::duplicates(&[root.clone()], 4096, false, scan) };   // whole PC: files over 1 MB only
             groups.into_iter().enumerate().flat_map(|(n, g)| { let count = g.1.len(); g.1.into_iter().map(move |f| (f, g.0, Some((n, count)))) }).collect()
         };
         if system::SCAN.load(Relaxed) != scan { return json(obj(vec![("id", J::Num(scan as f64)), ("items", J::Arr(vec![]))]).js()); }   // cancelled, or a newer scan has begun: this list is nobody's
@@ -867,16 +879,22 @@ pub fn handle(req: &Req) -> Resp {
             if let Some((group, count)) = f.2 { o.put("group", J::Num(group as f64)); o.put("count", J::Num(count as f64)); }
             o
         }).collect());
-        let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+        let paths: Vec<(String, Option<usize>)> = files.iter().map(|f| (f.0.clone(), f.2.map(|g| g.0))).collect();
         { let mut h = st(); if system::SCAN.load(Relaxed) == scan { h.scan = (scan, paths); } }   // only the newest scan, and only the one on screen: a whole-PC list can be tens of MB
         return json(obj(vec![("id", J::Num(scan as f64)), ("items", items)]).js());   // (built with the hub let go)
     }
     if let Some(p) = after(url, "/scanitem/").filter(|p| post && p.len() == 3 && digits(p[0]) && digits(p[1]) && (p[2] == "where" || p[2] == "recycle")) {
-        let picked = { let h = st(); Some(&h.scan).filter(|s| Some(s.0) == p[0].parse().ok()).and_then(|s| s.1.get(p[1].parse::<usize>().ok()?)).cloned() };
-        let Some(f) = picked else { return unknown() };
+        // (the file, and the other copies in its group)
+        let picked = { let h = st(); Some(&h.scan).filter(|s| Some(s.0) == p[0].parse().ok()).and_then(|s| {
+            let i = p[1].parse::<usize>().ok()?; let (f, group) = s.1.get(i)?;
+            Some((f.clone(), group.map(|g| s.1.iter().enumerate().filter(|x| x.0 != i && x.1.1 == Some(g)).map(|x| x.1.0.clone()).collect::<Vec<_>>())))
+        }) };
+        let Some((f, copies)) = picked else { return unknown() };
         if !exists(&f) { return if p[2] == "recycle" { json("{\"gone\":true,\"missing\":true}") } else { unknown() }; }   // (deleted in Explorer since the scan: its row can go)
         if p[2] == "where" { reveal(move || explorer(&format!("/select,{f}"))); return empty(); }
         // to the Recycle Bin, so it can be put back (a file too big for it: Windows asks first). The page asks twice before calling this.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());   // (one at a time: two quick clicks must not each count the other's file as the copy that stays)
+        if copies.is_some_and(|c| !c.iter().any(|x| exists(x))) { return json("{\"last\":true}"); }   // the other copies were deleted elsewhere: this one stays
         let no = crate::jobs::recycle(&f);
         return json(format!("{{\"gone\":{},\"cancelled\":{no}}}", !exists(&f)));
     }
@@ -896,27 +914,31 @@ pub fn handle(req: &Req) -> Resp {
         let has = |list: &str, key: &str, v: &str| st().settings.get(list).arr().iter().any(|x| x.get(key).str() == v);
         let add = |list: &str, item: J| { let mut h = st(); let mut l = h.settings.get(list).arr().to_vec(); l.push(item); h.settings.put(list, J::Arr(l)); };
         let same = |k: &str, n: usize, name: &str| pick.get(k).arr().get(n).is_some_and(|x| x.str() == name); // (the list may have changed since the page read it: the name it saw must still be at that position)
+        // ticked and there already: shown again if its tile was hidden (by that tile's own id, as add_game does)
+        let back = |had: &str| { let mut h = st(); if h.settings.get("hidden").has_str(had) { let l = settings::list_of(h.settings.get("hidden"), |x| x.str() != had); h.settings.put("hidden", l); } };
+        let there = |list: &str, same: &dyn Fn(&J) -> bool| -> Option<String> { let h = st(); let had = h.cfg.get(list).arr().iter().chain(h.settings.get(list).arr()).find(|x| same(x)).map(|x| x.get("id").str().to_string()); had };
         for (n, i) in want("apps").into_iter().enumerate() {
             let Some((name, app_id)) = st().detected.as_ref().and_then(|d| d.apps.get(i).cloned()) else { continue };
             if !same("an", n, &name) { continue; }
             let id = format!("p-{}", md5_10(app_id.as_bytes()));
-            if !has("pinned", "id", &id) { search::icon_for(&format!("shell:AppsFolder\\{app_id}"), &id); add("pinned", obj(vec![("id", J::Str(id)), ("name", J::Str(name)), ("appId", J::Str(app_id))])); }
+            if has("pinned", "id", &id) { back(&id); } else { search::icon_for(&format!("shell:AppsFolder\\{app_id}"), &id); add("pinned", obj(vec![("id", J::Str(id)), ("name", J::Str(name)), ("appId", J::Str(app_id))])); }
         }
         for (n, i) in want("games").into_iter().enumerate() {
             let Some(g) = st().detected.as_ref().and_then(|d| d.games.get(i).cloned()) else { continue };
             if !same("gn", n, &g.name) { continue; }
-            if has("games", "id", &g.id) || st().cfg.get("games").arr().iter().any(|x| x.get("run").str() == g.run) { continue; }
+            if let Some(had) = there("games", &|x| x.get("id").str() == g.id || x.get("run").str().to_lowercase() == g.run.to_lowercase()) { back(&had); continue; }
             search::icon_for(g.icon_from.as_deref().unwrap_or(""), &g.id); add("games", obj(vec![("id", J::Str(g.id)), ("name", J::Str(g.name)), ("run", J::Str(g.run))]));
         }
         for (n, i) in want("folders").into_iter().enumerate() {
             let Some((name, run)) = st().detected.as_ref().and_then(|d| d.folders.get(i).cloned()) else { continue };
             if !same("fn", n, &name) { continue; }
-            if has("folders", "run", &run) || st().cfg.get("folders").arr().iter().any(|x| expand(x.get("run").str()).to_lowercase() == run.to_lowercase()) { continue; }
+            if let Some(had) = there("folders", &|x| expand(x.get("run").str()).to_lowercase() == run.to_lowercase()) { back(&had); continue; }
             add("folders", obj(vec![("id", J::Str(format!("u-{}", md5_10(run.as_bytes())))), ("name", J::Str(name)), ("run", J::Str(run))]));
         }
         { let mut h = st(); if is_color(pick.get("accent")) { h.settings.put("accent", pick.get("accent").clone()); } if let J::Bool(_) = pick.get("updates") { h.settings.put("updateCheck", pick.get("updates").clone()); }
           if let J::Bool(on) = pick.get("bar") { let mut l = settings::list_of(h.settings.get("extras"), |x| x.str() != "taskbar").arr().to_vec(); if *on { l.push(J::s("taskbar")); } h.settings.put("extras", J::Arr(l)); }   // duskscape.'s own taskbar
           h.settings.put("setupDone", J::Bool(true)); }
+        if let J::Bool(_) = pick.get("bar") { forget_look(); }   // (the first run: the look from before its picks is duskscape.'s own, not one to go back to weeks later)
         return settings::send_settings();
     }
     // Games page > "Add a game": the file picked in duskscape.'s own window, { p: path }, joins your games (and Home).

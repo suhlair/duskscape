@@ -23,19 +23,19 @@ const NAVS: [(&str, &str); 2] = [("", "Words"), ("dots", "Dots")];
 const ANIMS: [(&str, &str); 4] = [("full", "Full"), ("aniv2", "Punchy"), ("subtle", "Subtle"), ("off", "Off")]; // how things glide when they change (anim.rs)
 const SHUFFLE: [(&str, &str); 3] = [("", "Off"), ("each", "Each time"), ("timed", "Every 25 min")]; // Shuffle favourites (hub\settings.rs reshuffle; 25 = shuffleMins)
 const QUEUES: [(&str, &str); 4] = [("line", "Line"), ("left", "Left"), ("volume", "By volume"), ("round", "Round")];
-const LAYOUTS: [(&str, &str); 8] = [("split", "Cover"), ("minimal", "Minimal"), ("stage", "Stage"), ("headline", "Headline"), ("focus", "Focus"), ("edge", "Edge"), ("picture", "Picture"), ("blank", "Empty")]; 
+pub const LAYOUTS: [(&str, &str); 8] = [("split", "Cover"), ("minimal", "Minimal"), ("stage", "Stage"), ("headline", "Headline"), ("focus", "Focus"), ("edge", "Edge"), ("picture", "Picture"), ("blank", "Empty")]; 
 const SIZES: [(&str, &str); 3] = [("s", "Small"), ("m", "Medium"), ("l", "Large")];
 const VIEWS: [(&str, &str); 2] = [("covers", "Covers"), ("icons", "Icons")];
 // Settings > Background (nwall.rs)
 const WFPS: [(&str, &str); 5] = [("15", "15"), ("24", "24"), ("30", "30"), ("60", "60"), ("max", "Max")];
 const WSIZE: [(&str, &str); 3] = [("full", "Full"), ("half", "Half"), ("quarter", "Quarter")];
 const WBATT: [(&str, &str); 2] = [("", "Keep moving"), ("pause", "Pause")];
-const WFIT: [(&str, &str); 4] = [("fill", "Fill"), ("fit", "Fit"), ("stretch", "Stretch"), ("centre", "Centre")];
+const WFIT: [(&str, &str); 5] = [("fill", "Fill"), ("pixel", "Pixel art"), ("fit", "Fit"), ("stretch", "Stretch"), ("centre", "Centre")];
 const WSLIDE: [(&str, &str); 5] = [("1", "1 min"), ("5", "5 min"), ("15", "15 min"), ("30", "30 min"), ("60", "1 hour")];
 const WMOTION: [(&str, &str); 3] = [("", "Off"), ("drift", "Drift"), ("mouse", "Follow mouse")];
-const BSIZE: [(&str, &str); 4] = [("", "Like Windows"), ("s", "Small"), ("m", "Medium"), ("l", "Large")];
+const BSIZE: [(&str, &str); 4] = [("xs", "Small"), ("s", "Medium"), ("m", "Large"), ("", "Like Windows")];
 const BSIDE: [(&str, &str); 4] = [("", "Bottom"), ("top", "Top"), ("left", "Left"), ("right", "Right")];
-const BLOOK: [(&str, &str); 5] = [("", "Normal"), ("clear", "Clear"), ("blur", "Blurred"), ("frost", "Frosted"), ("solid", "Solid")];
+const BLOOK: [(&str, &str); 6] = [("", "Normal"), ("clear", "Clear"), ("blur", "Blurred"), ("frost", "Frosted"), ("glass", "Glass"), ("solid", "Solid")];
 const BSEARCH: [(&str, &str); 5] = [("", "The same"), ("clear", "Clear"), ("blur", "Blurred"), ("frost", "Frosted"), ("solid", "Solid")];
 const WBEAT: [(&str, &str); 4] = [("", "Off"), ("glow", "Glow"), ("zoom", "Zoom"), ("both", "Both")];
 const WASCII: [(&str, &str); 3] = [("", "Off"), ("still", "Still"), ("flicker", "Flicker")];
@@ -50,11 +50,11 @@ const KEYS: [(&str, &str); 3] = [("off", "Off"), ("colour", "Album colour"), ("g
 
 // whole looks that come with duskscape.: their folder in gallery\themes, and name
 pub const READY_PX: (u32, u32) = (480, 270); // a READY picture's size (a card is at most ~250 wide: twice that for sharp screens)
-const READY: [(&str, &str); 18] = [("great-wave", "Great Wave"), ("last-light", "Last Light"), ("aurora", "Aurora"), ("afterglow", "Afterglow"), ("starry", "Starry"), ("dusk-dunes", "Dusk Dunes"), ("northern-lake", "Northern Lake"), ("evening-blossom", "Evening Blossom"), ("paper-moon", "Paper Moon"), ("rainy-window", "Rainy Window"), ("clay", "Clay"), ("pinewood", "Pinewood"),
+const READY: [(&str, &str); 21] = [("pixel-city", "Pixel City"), ("night-train", "Night Train"), ("sky-islands", "Sky Islands"), ("great-wave", "Great Wave"), ("last-light", "Last Light"), ("aurora", "Aurora"), ("afterglow", "Afterglow"), ("starry", "Starry"), ("dusk-dunes", "Dusk Dunes"), ("northern-lake", "Northern Lake"), ("evening-blossom", "Evening Blossom"), ("paper-moon", "Paper Moon"), ("rainy-window", "Rainy Window"), ("clay", "Clay"), ("pinewood", "Pinewood"),
     ("low-orbit", "Low Orbit"), ("neon-night", "Neon Night"), ("album-glow", "Album Glow"), ("night-snow", "Night Snow"), ("slate", "Slate"), ("ink", "Ink")];
 #[path = "ncustom.rs"] mod ncustom; // the Settings page
 #[path = "ntweaks.rs"] mod ntweaks; // the Tweaks page
-pub use ncustom::has_words;
+pub use ncustom::{has_words, thumb_in, BH, BW};
 
 #[derive(Clone, PartialEq)]
 enum Hit { Pick(&'static str, String), Btn(&'static str, usize), Flip(&'static str, &'static str), Slide(usize), Mode(usize), Tw(usize), Info(usize), Start(usize), App(usize), Want(usize), More, Find, Fps, Go(usize), Why(&'static str) } // Find: Settings' search box; Why: a setting that is blocked, and by what
@@ -451,7 +451,7 @@ fn result_line(apply: bool, n: usize, restart: usize, signout: usize, failed: &[
 }
 fn vis(r: D2D_RECT_F, view: D2D_RECT_F) -> D2D_RECT_F { D2D_RECT_F { top: r.top.max(view.top), bottom: r.bottom.min(view.bottom), ..r } }
 // the settings saved (only these fields; the hub answers with them all)
-fn save(f: &[(&str, J)]) -> Action {
+pub fn save(f: &[(&str, J)]) -> Action {
     let body = J::Obj(f.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).js();
     Action::Send("settings".into(), "/settings".into(), body)
 }

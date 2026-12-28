@@ -14,7 +14,8 @@ pub fn playing(song: &J) -> Option<J> {
     let (title, artist, dur) = (song.get("title").str(), song.get("artist").str(), song.get("dur").num());
     let key = format!("{title}\n{artist}");
     let out = |lines: &str| J::strict(lines).filter(|l| l.is_arr()).map(|l| J::Obj(vec![("key".into(), J::s(&key)), ("lines".into(), l)]));
-    if title.is_empty() || !st().settings.get("extras").has_str("lyrics") { return out("[]"); }
+    // (no song length: no telling which cut's times would fit, so none, and nothing is remembered)
+    if title.is_empty() || dur <= 0.0 || !st().settings.get("extras").has_str("lyrics") { return out("[]"); }
     let dir = data("lyrics"); let file = join(&[&dir, &format!("{}.json", md5_10(format!("{key}\n{dur:.0}").as_bytes()))]);
     if let Some(j) = read_text(&file).and_then(|t| out(&t)) { return Some(j); }
     static NONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]); // (not found: not asked again until duskscape. starts next)

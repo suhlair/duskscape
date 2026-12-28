@@ -13,9 +13,8 @@ use std::time::{Duration, Instant};
 use tao::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::window::Window;
-use windows::core::Interface;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_SIZE_U};
-use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget, ID2D1RenderTarget};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1RenderTarget};
 
 // A picture's pixels and, beside them, its bitmap on the current surface: made on first draw, not every frame. Pop::gen changes when the surface is made again, which drops it.
 pub struct Pic { px: gfx::Px, bmp: std::cell::RefCell<Option<(u32, ID2D1Bitmap)>> }
@@ -36,7 +35,12 @@ const PAD: f32 = 6.0; // inside the card, round the rows
 const ROW: f32 = 38.0;
 const SEP: f32 = 11.0;
 const SONG: f32 = 48.0; // a queue line with its cover ("@song Title\tArtist", nhome.rs): the cover 36px, the artist under the title
-fn row_h(label: &str) -> f32 { if label == "-" { SEP } else if label.starts_with("@song ") { SONG } else { ROW } }
+const BRIGHT: f32 = 58.0; // the background menu's sliders ("@bright 100" and "@vivid 100", percent): the name, the slider under it
+fn bright_of(label: &str) -> Option<f32> { label.strip_prefix("@bright ").or_else(|| label.strip_prefix("@vivid "))?.parse().ok() }
+// where its knob is (0..1) for a percent, and back: 20 to 180, as it is in the middle, which it catches on
+fn knob(pct: f32) -> f32 { (pct - 20.0) / 160.0 }
+fn percent(v: f32) -> f32 { let p = (20.0 + 160.0 * v.clamp(0.0, 1.0)).round(); if (p - 100.0).abs() <= 4.0 { 100.0 } else { p } }
+fn row_h(label: &str) -> f32 { if label == "-" { SEP } else if label.starts_with("@song ") { SONG } else if bright_of(label).is_some() { BRIGHT } else { ROW } }
 // a line of Windows' desktop menu (nshell.rs), "@win FLAGS\tText\tShortcut": "!" can't be used now, ">" opens a list, "<" goes back, then its picture's number or one of our icons' names
 struct WinLine<'a> { grey: bool, sub: bool, back: bool, icon: &'a str, text: &'a str, key: &'a str }
 fn win_of(label: &str) -> Option<WinLine<'_>> {
@@ -64,7 +68,7 @@ const SPEAKER: [&str; 2] = ["M4 9v6h4l5 4V5L8 9z", "M15.5 8.5a5 5 0 0 1 0 7l-1.4
 const MUTED_X: &str = "M16 9l5 6M21 9l-5 6";
 // Each menu line's icon (24 grid, drawn as lines): named in front of it ("@speaker Headphones"), else picked from its words.
 fn icon_for(label: &str) -> (&'static str, &str) {
-    const I: [(&str, &str); 25] = [
+    const I: [(&str, &str); 27] = [("drop", "M12 3L7 10a6.2 6.2 0 1 0 10 0L12 3"), ("sun", "M12 8a4 4 0 1 0 0.01 0M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"),
         ("home", "M3 11 12 4l9 7v9H15v-6H9v6H3z"), ("gear", "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"), // (Lucide's "settings", ISC licence)
         ("chart", "M3 12h4l3-8 4 16 3-8h4"), ("desktop", "M3 5h18v11H3zM8 20h8M12 16v4"), ("bar", "M3 4h18v16H3zM3 15h18"),
         ("close", "M6 6l12 12M18 6 6 18"), ("end", "M12 3a9 9 0 1 0 0.01 0M5.6 5.6l12.8 12.8"), ("open", "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"),
@@ -126,14 +130,14 @@ fn hook_thread() -> std::thread::Thread {
 }
 
 pub struct Popup {
-    pub window: Window, pub hwnd: isize, proxy: EventLoopProxy<Msg>, rt: Option<(ID2D1HwndRenderTarget, f32, (u32, u32))>, gen: std::cell::Cell<u32>,
+    pub window: Window, pub hwnd: isize, proxy: EventLoopProxy<Msg>, rt: Option<(gfx::Surface, f32, (u32, u32))>, gen: std::cell::Cell<u32>,
     k: f32, size: (f32, f32), anchor: (i32, i32), stay: Option<(i32, i32, i32, i32)>, styled: bool, pub shown: bool,
     closing: bool, place: (i32, i32, bool), moved: i32, // fading out after hide(); where fit put it (and: above the mouse) and how far from there it is drawn now, on its way in
     mode: Mode, accent: D2D1_COLOR_F, fonts: Option<(Font, Font, Font)>, // menu line, mixer heading, app name
     mouse: Option<(f32, f32)>, hover: Option<Hit>, down: Option<Hit>,
     outs: Vec<(String, String, bool)>, // the sound outputs (the hub's /audio): id, name, in use
     tray_keys: Vec<crate::tray::Key>,   // the identity of each row of the "^" panel's copy, so a click finds the same program even if the live list moved
-    apps: Vec<(String, f32, bool)>, drag: Option<usize>, sent: Instant, touched: Instant, next_read: Instant,
+    apps: Vec<(String, f32, bool)>, drag: Option<usize>, wheel_left: f32, sent: Instant, touched: Instant, next_read: Instant,
     clock: crate::nnotify::Panel, // the clock's panel: calendar and notifications
     scroll: f32, // a menu taller than its card (a long queue): how far the wheel moved it
     covers: std::collections::HashMap<String, Option<Pic>>, // queue covers by title+artist (None: asked for, or it has none)
@@ -154,7 +158,7 @@ impl Popup {
         let now = Instant::now();
         let p = Popup { window, hwnd, proxy, rt: None, gen: Default::default(), k: 1.0, size: (200.0, 100.0), anchor: (0, 0), stay: None, styled: false, shown: false, closing: false, place: (0, 0, false), moved: 0,
             mode: Mode::Mixer, accent: hex("#e8173f", 1.0), fonts: None, mouse: None, hover: None, down: None,
-            outs: vec![], tray_keys: vec![], apps: vec![], drag: None, sent: now, touched: now - Duration::from_secs(10), next_read: now, clock: crate::nnotify::Panel::new(), scroll: 0.0, covers: Default::default(), win_pics: vec![], swapped: None, opened: 0, fg: 0, shut: None };
+            outs: vec![], tray_keys: vec![], apps: vec![], drag: None, wheel_left: 0.0, sent: now, touched: now - Duration::from_secs(10), next_read: now, clock: crate::nnotify::Panel::new(), scroll: 0.0, covers: Default::default(), win_pics: vec![], swapped: None, opened: 0, fg: 0, shut: None };
         p.load_look();
         p
     }
@@ -199,6 +203,7 @@ impl Popup {
     // ---- opening and closing ----
     pub fn bar_menu(&self) -> bool { self.shown && !self.closing && matches!(self.mode, Mode::Menu(Owner::Bar(_), _)) }
     pub fn show_menu(&mut self, owner: Owner, labels: Vec<String>) {
+        self.let_go();
         let items: Vec<(String, bool)> = labels.into_iter().map(|l| match l.strip_prefix("✓ ") { Some(rest) => (rest.trim().to_string(), true), None => (l.trim().to_string(), false) }).collect();
         self.mode = Mode::Menu(owner, items);
         self.scroll = 0.0; crate::anim::set("pop.scroll", 0.0);
@@ -305,9 +310,15 @@ impl Popup {
         self.shown = true; HOME_UP.store(matches!(self.mode, Mode::Menu(Owner::Home, _)), Relaxed);
         self.fg = unsafe { crate::GetForegroundWindow() };
     }
+    // shut, or its list swapped, with the slider still held: what it shows is kept
+    fn let_go(&mut self) {
+        if let (Some(i), Mode::Menu(_, items)) = (self.drag, &self.mode) { if let Some(p) = items.get(i).and_then(|l| bright_of(&l.0)) { let vivid = items[i].0.starts_with("@vivid"); self.tell_light(vivid, p, true); } }
+        self.drag = None;
+    }
     pub fn hide(&mut self) {
         if !self.shown { return; }
-        self.shown = false; self.drag = None; HOME_UP.store(false, Relaxed); HOOK_ON.store(false, Relaxed);
+        self.let_go();
+        self.shown = false; HOME_UP.store(false, Relaxed); HOOK_ON.store(false, Relaxed);
         // (gone for every click at once; what is seen fades out first: paint hides it at the end)
         self.closing = crate::anim::on();
         if self.closing { self.window.request_redraw(); }
@@ -389,6 +400,7 @@ impl Popup {
     // slider: left, right, middle line (the panel's one row: mute button at the left, the number at the right)
     fn track(&self, i: usize) -> (f32, f32, f32) {
         if self.panel() { return (12.0 + 36.0 + 12.0, self.size.0 - 16.0 - 40.0, P_VOL + 18.0); }
+        if let Mode::Menu(..) = self.mode { let r = self.rows().into_iter().find(|r| r.1 == i).map_or(rect(0.0, 0.0, 1.0, 1.0), |r| r.0); return (r.left + 44.0, r.right - 20.0, r.top + 41.0); } // (a slider's line)
         let y = MIX_HEAD + MIX_ROW * i as f32 - self.scroll; (16.0, self.size.0 - 16.0 - 46.0, y + 38.0)
     }
     fn mute_r(&self, i: usize) -> gfx::Rect { if self.panel() { return rect(12.0, P_VOL, 36.0, 36.0); } let y = MIX_HEAD + MIX_ROW * i as f32 - self.scroll; rect(self.size.0 - 12.0 - 36.0, y + 10.0, 36.0, 36.0) }
@@ -397,7 +409,7 @@ impl Popup {
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let inside = |r: gfx::Rect| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
         match &self.mode {
-            Mode::Menu(..) => self.rows().into_iter().find(|(r, _)| inside(*r)).map(|(_, i)| Hit::Row(i)),
+            Mode::Menu(_, items) => self.rows().into_iter().find(|(r, _)| inside(*r)).and_then(|(r, i)| if bright_of(&items[i].0).is_none() { Some(Hit::Row(i)) } else if y > r.top + 26.0 { Some(Hit::Slider(i)) } else { None }), // (a press on its name moves nothing)
             Mode::Clock => self.fonts.as_ref().and_then(|f| self.clock.hit(x, y, &f.2)).map(Hit::Clock),
             Mode::Mixer if y < MIX_HEAD => None, // (rows scrolled up behind the heading)
             Mode::Mixer | Mode::Tray(_) => (0..self.apps.len()).find_map(|i| {
@@ -410,6 +422,7 @@ impl Popup {
     fn set_vol(&mut self, i: usize, x: f32, last: bool) {
         let (l, r, _) = self.track(i);
         let v = ((x - l) / (r - l)).clamp(0.0, 1.0);
+        if let Mode::Menu(_, items) = &mut self.mode { let p = percent(v); let Some(l) = items.get_mut(i) else { return }; let vivid = l.0.starts_with("@vivid"); l.0 = format!("{} {p}", if vivid { "@vivid" } else { "@bright" }); self.window.request_redraw(); return self.tell_light(vivid, p, last); }
         let Some(app) = self.apps.get_mut(i) else { return };
         app.1 = v; self.touched = Instant::now(); self.window.request_redraw();
         if last || self.sent.elapsed() >= Duration::from_millis(50) { // at most 20 a second while dragging, and the last one always
@@ -417,6 +430,11 @@ impl Popup {
             let pct = (v * 100.0).round() as i32;
             self.ask("sent", if self.panel() { format!("/media/pcvol/{pct}") } else { format!("/appvol/{i}/{pct}") }, true, 0);
         }
+    }
+    // Home's brightness, or the letters' vibrancy, to the main screen: it shows every step, and saves at most 20 a second and the last one always
+    fn tell_light(&mut self, vivid: bool, pct: f32, last: bool) {
+        let how = if last { ":done" } else if self.sent.elapsed() >= Duration::from_millis(50) { self.sent = Instant::now(); ":save" } else { "" };
+        let _ = self.proxy.send_event(Msg::Net(crate::nhome::ID, format!("{}:{pct}{how}", if vivid { "vivid" } else { "light" }), vec![]));
     }
     pub fn on_window_event(&mut self, e: &WindowEvent) {
         match e {
@@ -431,6 +449,11 @@ impl Popup {
             WindowEvent::MouseWheel { delta, .. } => { // the wheel over a program's row turns it up or down 5%
                 let up = match delta { MouseScrollDelta::LineDelta(_, d) => *d, MouseScrollDelta::PixelDelta(p) => p.y as f32, _ => 0.0 };
                 if up == 0.0 { return; } // (a sideways swipe is not "down")
+                if let (Mode::Menu(_, items), Some(Hit::Slider(i))) = (&self.mode, self.hover) { // (over a slider: 5% a notch; a touchpad sends many small parts of one)
+                    let n = crate::nhome::wheel_rows(&mut self.wheel_left, up * 100.0 / 3.0); if n == 0.0 { return; } // (one notch is 3 lines)
+                    let (l, r, _) = self.track(i); let p = items.get(i).and_then(|l| bright_of(&l.0)).unwrap_or(100.0) + 5.0 * n;
+                    self.set_vol(i, l + (r - l) * knob(p), true); return;
+                }
                 if matches!(self.mode, Mode::Menu(..)) { // a menu taller than its card (a long queue): a row and a half a notch
                     let to = (self.scroll - up.signum() * 72.0).clamp(0.0, self.max_scroll());
                     if to != self.scroll { crate::anim::nudge("pop.scroll", self.scroll - to); self.scroll = to; self.hover = self.mouse.and_then(|(x, y)| self.hit(x, y)); self.want_covers(); self.window.request_redraw(); }
@@ -438,8 +461,9 @@ impl Popup {
                 }
                 let Some((x, y)) = self.mouse else { return };
                 if let Some(Hit::Slider(i) | Hit::Mute(i)) = self.hit(x, y) {
+                    let n = crate::nhome::wheel_rows(&mut self.wheel_left, up * 100.0 / 3.0); if n == 0.0 { return; }
                     let (l, r, _) = self.track(i);
-                    let v = self.apps.get(i).map_or(0.0, |a| a.1) + if up > 0.0 { 0.05 } else { -0.05 };
+                    let v = self.apps.get(i).map_or(0.0, |a| a.1) + 0.05 * n;
                     self.set_vol(i, l + (r - l) * v.clamp(0.0, 1.0), true);
                 } else if matches!(self.mode, Mode::Mixer) { // (over a name or the heading: more programs than fit, one a notch)
                     let to = (self.scroll - up.signum() * MIX_ROW).clamp(0.0, self.max_scroll());
@@ -500,7 +524,7 @@ impl Popup {
         self.mode = if kind.starts_with("clock") { Mode::Clock } else if mixer { Mode::Mixer } else if kind.starts_with("tray") { { self.tray_keys.clear(); Mode::Tray(if kind == "tray" { pics(crate::tray::sample()) } else { vec![] }) } } else { Mode::Menu(Owner::Bar(0), ["Show duskscape.", "-", "Task Manager", "Taskbar settings", "-", "✓ Headphones", "Minimise all windows", "-", "duskscape. settings"].iter().map(|s| s.to_string()).map(|l| match l.strip_prefix("✓ ") { Some(r) => (r.to_string(), true), None => (l, false) }).collect()) };
         if self.panel() { self.apps = vec![("Volume".into(), 0.64, false)]; self.outs = vec![("x".into(), "Headphones - SteelSeries Arctis Nova 5".into(), true)]; self.hover = Some(Hit::Row(1)); }
         else if mixer { self.apps = vec![("Spotify".into(), 0.64, false), ("Microsoft Edge".into(), 0.3, false), ("Discord".into(), 1.0, true)]; self.hover = Some(Hit::Slider(0)); } else { self.hover = Some(Hit::Row(2)); }
-        if kind == "desk" { self.mode = Mode::Menu(Owner::Home, crate::nhome::DESK.iter().map(|l| (l.0.to_string(), false)).collect()); }
+        if kind == "desk" { self.mode = Mode::Menu(Owner::Home, crate::nhome::desk(Some(60.0), Some(140.0)).into_iter().map(|l| (l.0, false)).collect()); }
         if let Some(path) = kind.strip_prefix("win") { // Windows' own desktop menu, as this PC has it ("win:0" what is inside its first line)
             if !crate::nshell::peek() { return false; }
             self.win_pics = crate::nshell::pics().into_iter().map(Pic::new).collect();
@@ -541,8 +565,8 @@ impl Popup {
         let px = (((self.size.0 * k).ceil() as u32).max(1), ((self.size.1 * k).ceil() as u32).max(1));
         if self.rt.as_ref().map_or(true, |r| r.1 != k) { self.gen.set(self.gen.get() + 1); self.rt = gfx::surface(self.hwnd, px.0, px.1, k).map(|t| (t, k, px)); }
         let Some((hrt, _, was)) = self.rt.clone() else { return };
-        if was != px { let _ = unsafe { hrt.Resize(&D2D_SIZE_U { width: px.0, height: px.1 }) }; if let Some(r) = self.rt.as_mut() { r.2 = px; } }
-        let rt: ID2D1RenderTarget = hrt.cast().unwrap();
+        if was != px { hrt.resize(px.0, px.1); if let Some(r) = self.rt.as_mut() { r.2 = px; } }
+        let rt = hrt.rt();
         if !self.draw_all(&rt) { self.gen.set(self.gen.get() + 1); self.rt = None; self.window.request_redraw(); }
     }
     fn draw_all(&self, rt: &ID2D1RenderTarget) -> bool {
@@ -572,6 +596,14 @@ impl Popup {
                         if let Some(l) = gfx::line(&f.0, t, tw, 18.0, 0.0) { gfx::text(rt, &l, tx, y + if a.is_empty() { 15.0 } else { 6.0 }, hex(if lit { "#ffffff" } else { TEXT }, 1.0)); }
                         if let Some(l) = gfx::line(&f.2, a, tw, 17.0, 0.0) { gfx::text(rt, &l, tx, y + 25.0, hex(DIM, 1.0)); }
                         y += SONG; continue;
+                    }
+                    if let Some(p) = bright_of(label) {
+                        let (l, r, cy) = self.track(i); let lit = self.drag == Some(i) || self.drag.is_none() && self.hover == Some(Hit::Slider(i)); let vivid = label.starts_with("@vivid");
+                        gfx::svg_stroke(rt, icon_for(if vivid { "@drop" } else { "@sun" }).0, PAD + 14.0, y + 10.0, 18.0, 1.8, if lit { acc } else { hex(DIM, 1.0) });
+                        if let Some(t) = gfx::line(&f.0, if vivid { "Colour vibrancy" } else { "Brightness" }, r - l, 18.0, 0.0) { gfx::text(rt, &t, l, y + 10.0, hex(TEXT, 1.0)); }
+                        if let Some(t) = gfx::line(&f.2, &format!("{p}%"), 60.0, 18.0, 0.0) { gfx::text(rt, &t, r - t.width, y + 10.0, hex(DIM, 1.0)); }
+                        crate::ncontrols::slider(rt, l, r, cy, knob(p), acc, lit);
+                        y += BRIGHT; continue;
                     }
                     if label == "-" { gfx::fill(rt, gfx::snap(rect(PAD + 8.0, y + 4.0, w - 2.0 * PAD - 16.0, 1.0), self.k), 0.0, hex("#ffffff17", 1.0)); y += SEP; continue; }
                     let r = rect(PAD, y, w - 2.0 * PAD, ROW);
@@ -691,3 +723,14 @@ impl Popup {
 // the "^" panel: where the n-th icon sits, and the card's size for n icons
 fn cell(n: usize) -> gfx::Rect { rect(16.0 + (n % P_COLS) as f32 * (P_CELL + P_GAP), P_GRID + (n / P_COLS) as f32 * (P_CELL + P_GAP), P_CELL, P_CELL) }
 fn tray_size(n: usize) -> (f32, f32) { (P_W, if n == 0 { P_GRID + 24.0 + 14.0 } else { cell(n - 1).bottom + 14.0 + if n <= P_COLS { 20.0 } else { 0.0 } }) } // (one row: room for its tip underneath)
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_brightness_slider_catches_on_the_middle() {
+        assert_eq!((percent(-1.0), percent(0.0), percent(0.5), percent(1.0)), (20.0, 20.0, 100.0, 180.0));
+        assert_eq!((percent(knob(97.0)), percent(knob(95.0)), percent(knob(105.0))), (100.0, 95.0, 105.0));
+        assert_eq!((bright_of("@bright 60"), bright_of("@vivid 140"), bright_of("@sun x")), (Some(60.0), Some(140.0), None));
+    }
+}

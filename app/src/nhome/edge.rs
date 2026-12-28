@@ -24,7 +24,7 @@ impl Home {
     // look switch "flyin": each part comes in from past its own edge, `i` steps after the first; else it only settles. How far it still is, 0..1
     fn edge_off(&self, i: usize) -> f32 {
         let came = self.edge_came(i); if !self.picture() { return came; }
-        let low = i == 2; let on = self.editor.on || if low { !self.search.open && (self.peek.1 || matches!(self.hover, Some(Hit::App(_) | Hit::Game(_) | Hit::Folder))) } else { self.peek.0 || self.seek_drag || matches!(self.menu, Some((Menu::Power | Menu::Song, _))) || matches!(self.hover, Some(Hit::Cover | Hit::Page(_) | Hit::Tab | Hit::Power)) };
+        let low = i == 2; let on = self.editor.on || if low { !self.search.open && (self.peek.1 || matches!(self.hover, Some(Hit::App(_) | Hit::Game(_) | Hit::Folder))) } else { self.peek.0 || self.seek_drag || self.vol_drag.is_some() || matches!(self.menu, Some((Menu::Power | Menu::Song | Menu::Queue, _))) || matches!(self.hover, Some(Hit::Cover | Hit::Page(_) | Hit::Tab | Hit::Power)) };
         came.max(1.0 - crate::anim::to(("home.peek", low), if on { 1.0 } else { 0.0 }, 0.26))
     }
     // layout Picture: is the mouse at the top or at the apps' side (once a panel is out, anywhere on it)? Asked at every move of the mouse; true if that changed
@@ -73,7 +73,7 @@ impl Home {
         let part = |group: &'static str, el: &str, name: &str, r: D2D_RECT_F, rad: f32| crate::neditor::part(rt, styles, ed_spots, group, el, name, r, rad);
         let made = |f: &Font, weight: i32, size: f32| crate::neditor::made(&f.family, weight, size).unwrap_or_else(|| f.clone());
         self.hd.max = 0.0; self.hd.at = 0.0; // (nothing here scrolls)
-        if self.picture() && self.mouse.is_some() && !self.search.open && !self.editor.on && !self.seek_drag && self.edge_off(1).min(self.edge_off(2)) < 1.0 { self.wheeled = true; } // (a panel slides under a still mouse: what is under it is looked up again after each frame)
+        if self.picture() && self.mouse.is_some() && !self.search.open && !self.editor.on && !self.seek_drag && self.vol_drag.is_none() && self.edge_off(1).min(self.edge_off(2)) < 1.0 { self.wheeled = true; } // (a panel slides under a still mouse: what is under it is looked up again after each frame)
         self.rings_at(w / 2.0, ph * 0.46, ph * 0.4, w, h, false); // (the circle of sound bars, if it is on: in the middle)
         if self.picture() { self.small_words(rt, f, ph, styles, (self.edge_off(1).min(self.edge_off(2)) * 2.0 - 1.0).max(0.0) * (1.0 - crate::anim::to("edge.apps", if self.search.open { 1.0 } else { 0.0 }, 0.24))); } // (gone while a panel or the search is out)
         else { gfx::fillet(rt, 0.0, ph, ROUND, 1.0, -1.0, c); gfx::fillet(rt, w, ph, ROUND, -1.0, -1.0, c); }
@@ -81,7 +81,7 @@ impl Home {
         // ---- the song: a pill, opening into the player while the mouse is on it ----
         if self.edge_off(1) >= 1.0 { SEEK_W.with(|s| s.set(0.0)); } // (not on the screen: once a second is enough, not once per pixel of its bar)
         else if !self.off("music") && self.song.get("title").truthy() {
-            let open = self.seek_drag || self.editor.on || matches!(hv, Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next | Hit::Seek | Hit::Sing));
+            let open = self.seek_drag || self.vol_drag.is_some() || self.editor.on || matches!(self.menu, Some((Menu::Queue, _))) || matches!(hv, Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next | Hit::Seek | Hit::Sing | Hit::Queue | Hit::Mute | Hit::Vol)); // (the queue's list holds it open)
             let t = crate::anim::to("edge.song", if open { 1.0 } else { 0.0 }, 0.26);
             let mix = |a: f32, b: f32| a + (b - a) * t;
             let (small, big) = ((1.0 - t * 2.5).max(0.0), (t * 2.5 - 1.5).max(0.0)); // (the pill's line fades out before the player's come in)
@@ -91,7 +91,7 @@ impl Home {
             let tl = gfx::line(&tf, &title, room, 20.0, 0.0); let tw = tl.as_ref().map_or(0.0, |l| l.width);
             let al = (room - tw > 60.0 && !artist.is_empty()).then(|| gfx::line(&af, &format!("\u{b7}  {artist}"), room - tw - 8.0, 20.0, 0.0)).flatten(); let aw = al.as_ref().map_or(0.0, |l| l.width + 8.0);
             let up = -(160.0 * self.edge_off(1));
-            let (pw, pht) = (mix(12.0 + 28.0 + 12.0 + tw + aw + 18.0, 430.0), mix(46.0, 134.0));
+            let (pw, pht) = (mix(12.0 + 28.0 + 12.0 + tw + aw + 18.0, 450.0), mix(46.0, 134.0));
             let r = sn(rect((w - pw) / 2.0, up, pw, pht)); let x = r.left;
             gfx::fill_corners(rt, r, [0.0, 0.0, ROUND, ROUND], c); gfx::fillet(rt, r.left, r.top, ROUND, -1.0, 1.0, c); gfx::fillet(rt, r.right, r.top, ROUND, 1.0, 1.0, c);
             hits.push((r, Hit::Cover)); // (all of it opens the Music page, as a cover does; the buttons lie over it)
@@ -107,7 +107,7 @@ impl Home {
                 let main = hit == Hit::Toggle;
                 if main { gfx::fill(rt, b, d / 2.0, a(acc, on)); } else if hv == Some(hit) { gfx::fill(rt, b, d / 2.0, hex("#ffffff1f", on)); }
                 let ink = if main && 0.299 * acc.r + 0.587 * acc.g + 0.114 * acc.b > 0.6 { rgba(0x0b, 0x0b, 0x0d, on) } else { rgba(255, 255, 255, on) }; // (readable on a pale accent)
-                gfx::svg(rt, icon, cx - 8.0, (b.top + b.bottom) / 2.0 - 8.0, 16.0, ink);
+                gfx::svg(rt, icon, cx - 7.0, (b.top + b.bottom) / 2.0 - 7.0, 14.0, ink);
             };
             let play = if playing { PAUSE } else { PLAY };
             if small > 0.0 {
@@ -125,9 +125,18 @@ impl Home {
                 let sy = r.top + 72.0; let q = part("progress", "#hero-np .seek", "Progress bar", rect(lx, sy - 9.0, lw, 18.0), 0.0); if big > 0.3 { hits.push((q.vis, Hit::Seek)); }
                 seek_bar(rt, lx, sy, lw, if hv == Some(Hit::Seek) { 7.0 } else { 5.0 }, if dur > 0.0 { pos / dur } else { 0.0 }, a(q.st.col(acc), big)); q.end(rt);
                 for (s, right) in [(pos, false), (dur, true)] { if let Some(l) = gfx::line(&f.time, &mmss(s), 100.0, 16.0, 0.0) { gfx::text(rt, &l, if right { lx + lw - l.width } else { lx }, sy + 12.0, a(soft(), big)); } }
-                let (cx, cy) = (lx + lw / 2.0, r.top + 104.0);
-                button(hits, cx - 48.0, cy, 32.0, PREV, Hit::Prev, big); button(hits, cx, cy, 38.0, play, Hit::Toggle, big); button(hits, cx + 48.0, cy, 32.0, NEXT, Hit::Next, big);
-                if self.has("lyrics") { button(hits, cx + 88.0, cy, 30.0, lyrics::MICRO, Hit::Sing, big); }
+                let (cx, cy) = (lx + lw / 2.0, r.top + 112.0);
+                button(hits, cx - 36.0, cy, 26.0, PREV, Hit::Prev, big); button(hits, cx, cy, 30.0, play, Hit::Toggle, big); button(hits, cx + 36.0, cy, 26.0, NEXT, Hit::Next, big);
+                let mut x = lx + 9.0; for (on, icon, hit) in [(self.has("queue"), QUEUE, Hit::Queue), (self.has("lyrics"), lyrics::MICRO, Hit::Sing)] { if on { button(hits, x, cy, 26.0, icon, hit, big); x += 30.0; } } // (at the left end: the queue and karaoke)
+                // the volume, at the right end: the speaker (click: mute) and a short slider
+                let (sw, white) = (64.0, |h: Hit| rgba(255, 255, 255, big * if hv == Some(h) { 1.0 } else { 0.7 })); let sx = lx + lw - sw;
+                let q = part("volicon", "#hero-np .vol-low", "Speaker (mute)", rect(sx - 26.0, cy - 11.0, 22.0, 22.0), 6.0); if big > 0.3 { hits.push((q.vis, Hit::Mute)); }
+                let ink = D2D1_COLOR_F { a: white(Hit::Mute).a, ..q.st.col(white(Hit::Mute)) }; gfx::svg(rt, SPEAKER, sx - 23.0, cy - 8.0, 16.0, ink);
+                if self.song.get("muted").truthy() { gfx::svg_stroke(rt, MUTED_X, sx - 23.0, cy - 8.0, 16.0, 2.2, ink); } else { gfx::svg(rt, WAVES, sx - 23.0, cy - 8.0, 16.0, ink); } q.end(rt);
+                let q = part("volume", "#hero-np .vol", "Volume slider", rect(sx - 2.0, cy - 10.0, sw + 4.0, 20.0), 0.0); if big > 0.3 { hits.push((q.vis, Hit::Vol)); }
+                self.vol_track = { let t = crate::neditor::seen(rt, rect(sx, cy, sw, 1.0)).0; (t.left, t.right - t.left) }; // (where it is seen: dragging it reads the screen)
+                let thumb = sx + 5.5 + (sw - 11.0) * self.vol_now();
+                gfx::fill(rt, rect(sx, cy - 1.5, sw, 3.0), 1.5, rgba(255, 255, 255, 0.19 * big)); gfx::fill(rt, rect(sx, cy - 1.5, thumb - sx, 3.0), 1.5, a(q.st.col(acc), big)); gfx::circle(rt, thumb, cy, 4.5, hex("#fcfcfc", big)); q.end(rt);
             }
         }
 

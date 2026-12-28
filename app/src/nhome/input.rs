@@ -50,14 +50,13 @@ impl Home {
                 if *state == ElementState::Pressed { if setup { self.setup.press() } else { self.scan.press() } }
                 else {
                     let a = if setup { self.setup.release(&self.s) } else { self.scan.release() };
-                    if let Some(c) = self.setup.picked.take() { self.s = self.s.clone().set("accent", J::Str(c)); } // (a colour tried in the setup: on screen at once, saved by Finish)
                     self.run_search(a);
                 }
                 true
             }
             WindowEvent::MouseInput { .. } => true,
-            WindowEvent::KeyboardInput { event, .. } if setup && *self.s.get("setupDone") != J::Bool(false) && event.state == ElementState::Pressed && event.logical_key == Key::Escape => { // Esc closes a re-run from Settings like Skip does (a tried colour put back); never the first run
-                self.setup.open = false; self.setup.picked = None; self.run_search(vec![crate::nsearch::Action::Ask("settings".into(), "/settings".into(), false), crate::nsearch::Action::Redraw]); true
+            WindowEvent::KeyboardInput { event, .. } if setup && *self.s.get("setupDone") != J::Bool(false) && event.state == ElementState::Pressed && event.logical_key == Key::Escape => { // Esc closes the list opened from Settings; never the first run
+                self.setup.open = false; self.window.request_redraw(); true
             }
             WindowEvent::KeyboardInput { event, .. } if !setup && event.state == ElementState::Pressed && event.logical_key == Key::Escape => { self.scan.close(); self.window.request_redraw(); true }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => true, // (no other key reaches the page behind)
@@ -66,6 +65,7 @@ impl Home {
     }
     // the mouse on Settings or Tweaks: theirs where they have something under it
     pub(super) fn page_event(&mut self, e: &WindowEvent) -> bool {
+        if matches!(e, WindowEvent::MouseWheel { .. } | WindowEvent::MouseInput { .. }) && self.pages.mouse != self.mouse { self.pages.mouse = self.mouse; self.pages.mouse_move(); } // (the page came under a mouse held still)
         match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
@@ -75,7 +75,7 @@ impl Home {
                     if let Some((k, v)) = self.pages.dragged() { if *self.s.get(k) != v { self.s = self.s.clone().set(k, v); self.glow = None; self.media_shadow = None; } } // (Settings > Background's sliders: the picture follows the mouse, as the volume does)
                     self.window.request_redraw();
                 }
-                if !self.pages.over() { return false; }
+                if !self.pages.over() || self.vol_drag.is_some() || self.seek_drag { return false; } // (the music bar's slider is held: it keeps the mouse)
                 self.mouse = Some(m);
                 if self.hover.take().is_some() { self.window.request_redraw(); }
                 self.window.set_cursor_icon(if self.pages.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
@@ -119,6 +119,7 @@ impl Home {
                 match self.editor.key(&key, self.mods.control_key(), self.mods.shift_key(), &mut self.s) { Some(a) => a, None => return false } // (None: an arrow with nothing picked: pages still switch)
             }
             WindowEvent::KeyboardInput { .. } => vec![],
+            WindowEvent::ReceivedImeText(t) => { self.editor.ime(t, &mut self.s); vec![crate::nsearch::Action::Redraw] } // (an input method's text: the editor's, never the page behind's)
             _ => return false,
         };
         self.run_search(a);
@@ -431,11 +432,7 @@ impl Home {
             Hit::Tab => { let a = self.search.show(""); self.run_search(a); }
             Hit::Power => self.open_menu(Menu::Power),
             Hit::News => { self.post("/update/open".into()); self.toast = Some(("Opening the download page\u{2026}".into(), Instant::now())); self.window.request_redraw(); }
-            Hit::NewsX => { // not shown again for this version (Settings > General still says it)
-                let v = self.s.get("updateNew").clone(); let body = format!("{{\"updateSkip\":{}}}", v.js());
-                self.s = self.s.clone().set("updateSkip", v); self.window.request_redraw();
-                std::thread::spawn(move || { net::send("/settings", true, &body); });
-            }
+            Hit::NewsX => self.show_menu(Menu::News, vec![("Hide until the next version".into(), "skip".into()), ("Don't tell me about new versions".into(), "off".into())]),
             Hit::Shot => crate::nclip::screenshot(), // (Windows' snipping overlay; was POST /screenshot)
             Hit::Out => self.open_menu(Menu::Out),
             Hit::Mic => self.open_menu(Menu::Mic),

@@ -56,6 +56,7 @@ pub struct Hub {
     pub cfg: J,                            // config\apps.json
     pub items: Vec<J>,                     // cfg's apps, games, folders and tools, with %NAMES% in their paths filled in
     pub start_apps: Vec<(String, String)>, // every app in the Start menu: (name, AppID), read once at start
+    pub no_admin: Vec<String>,             // AppIDs of Store apps Windows cannot "Run as administrator"
     pub live_accent: String,               // colour of the album cover now playing (never saved)
     pub live_view: J,                      // the main screen right now: { page, art, song } (never saved)
     pub song: J,                           // the song as last read
@@ -65,7 +66,7 @@ pub struct Hub {
     pub mem_list: Vec<String>,             // the programs "What's using memory" last listed (/memory), so /memkill takes only one of those
     pub searches: Vec<(u64, Vec<search::Found>)>, // the last few result lists, so a click can say "result 3 of search 12"
     pub search_no: u64,
-    pub scan: (u64, Vec<String>),          // the scan on screen: its number and files
+    pub scan: (u64, Vec<(String, Option<usize>)>), // the scan on screen: its number and files, each with its group of copies (duplicates only)
     pub storage: (Option<Instant>, Option<String>), // what fills C:, and when it was worked out
     pub weather: (String, Option<Instant>, J),
     pub cover_cache: HashMap<String, Option<Vec<u8>>>, // queue covers from Deezer, for this run
@@ -167,7 +168,7 @@ fn load_cfg(path: &str, bad: &str) -> J {
 fn new_hub(cfg: J) -> Hub {
     let items = settings::list_items(&cfg);
     Hub {
-        settings: settings::load(), cfg, items, start_apps: vec![], live_accent: String::new(), live_view: J::Obj(vec![]), song: J::Obj(vec![("none".into(), J::Bool(true))]),
+        settings: settings::load(), cfg, items, start_apps: vec![], no_admin: vec![], live_accent: String::new(), live_view: J::Obj(vec![]), song: J::Obj(vec![("none".into(), J::Bool(true))]),
         queue: J::Arr(vec![]), app_vols: J::Arr(vec![]), proc_list: J::Arr(vec![]), mem_list: vec![], searches: vec![], search_no: 0, scan: (0, vec![]), storage: (None, None),
         weather: (String::new(), None, J::Null), cover_cache: HashMap::new(), games: games::Games::load(), pins: system::Pins::default(), detected: None, picking: false, cpu: system::cpu_times(),
     }
@@ -190,10 +191,11 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
     std::thread::spawn(move || for conn in listener.incoming().flatten() { std::thread::spawn(move || { unsafe { com() }; answer(conn); }); });
     // Every app in your Start menu (same list Windows search uses for apps), read at start, then again every 10 minutes (every 5 seconds until a read works), so apps installed later show up.
     std::thread::spawn(|| loop {
-        let (_, out) = util::ps(&["-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ConvertTo-Json @(Get-StartApps | Sort-Object Name) -Compress"], &[], 60000);   // (the lock is not held during this run)
-        let apps: Vec<(String, String)> = J::strict(out.trim_start_matches('\u{feff}')).map(|j| j.arr().iter().map(|a| (a.get("Name").str().to_string(), a.get("AppID").str().to_string())).collect()).unwrap_or_default();
+        let (_, out) = util::ps(&["-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a = @(Get-StartApps | Sort-Object Name); $n = @((New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items() | Where-Object { $_.ExtendedProperty('System.AppUserModel.HostEnvironment') -eq 1 } | ForEach-Object { $_.Path }); ConvertTo-Json @{a=$a;n=$n} -Compress"], &[], 60000);   // (the lock is not held during this run)
+        let read = J::strict(out.trim_start_matches('\u{feff}')).unwrap_or(J::Null);
+        let apps: Vec<(String, String)> = read.get("a").arr().iter().map(|a| (a.get("Name").str().to_string(), a.get("AppID").str().to_string())).collect();
         let ok = !apps.is_empty();
-        if ok { st().start_apps = apps; }
+        if ok { let no_admin = read.get("n").arr().iter().map(|x| x.str().to_string()).collect(); let mut h = st(); h.start_apps = apps; h.no_admin = no_admin; }
         std::thread::sleep(Duration::from_secs(if ok { 600 } else { 5 }));
     });
     std::thread::spawn(|| { games::steam_path(); });   // look Steam up once at start, so steam_dir can answer straight away
@@ -231,7 +233,7 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
     std::thread::spawn(|| {
         unsafe { com() };
         std::thread::sleep(Duration::from_secs(20));
-        for k in ["tweaks", "startup", "audio", "mic", "bin"] { remembered(k); std::thread::sleep(Duration::from_secs(4)); }
+        for k in ["tweaks", "startup", "audio", "mic"] { remembered(k); std::thread::sleep(Duration::from_secs(4)); }
     });
     std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(60)); games::play_tick(util::now_ms()); system::update_tick(); });
     true

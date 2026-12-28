@@ -10,14 +10,14 @@ read the part for the area you touch before you change it.
 ## 1. First: does this need code at all?
 
 Much of it is already a setting. Look here first, and say so if it is:
-- **Customize**: themes, colours, background, music rings, layouts, sizes, animations. It has a search box.
-- **Customize > Edit look**: move, resize, recolour or hide parts of the screen; add text, pictures, stats, widgets.
-- **Settings**: which apps and games show, extra features, the taskbar, backups.
+- **Settings**: themes, colours, background, music rings, layouts, sizes, animations. It has a search box.
+- **Settings > Edit look**: move, resize, recolour or hide parts of the screen; add text, pictures, stats, widgets.
+- **Settings** also has which apps and games show, extra features, the taskbar and backups.
 - `Make your own theme.txt`: a whole look in one small file, no building needed.
 
 ## 2. Before the first change
 
-1. Ask them to use Settings > System > "Back up everything".
+1. Ask them to use Settings > General > "Back up everything".
 2. Work in the source folder, not in an installed copy. If `git` is there and the folder is not a repository yet, run
    `git init`, then commit everything, so any change can be undone. Commit after each change that works.
 3. Building needs Rust's GNU toolchain. If `cargo` is missing, ask before installing it:
@@ -60,11 +60,11 @@ If a build or test fails, don't install it. Fix it or undo the edit.
 - `main.rs` start-up, messages between windows, the watchdog, the main loop; `windows.rs` duskscape.'s own windows
 - `nhome.rs` the main screen; its pages are in `nhome\`: `home_page.rs`, `music.rs`, `games.rs`, `system.rs`; clicks and keys
   `input.rs`, right-click menus `menus.rs`, what it loads `data.rs`
-- `npages.rs` Tweaks and Customize; `ncustom.rs` Customize's rows; `nsettings.rs` Settings; `nsetup.rs` first run
+- `npages.rs` what Settings and Tweaks share; `ncustom.rs` the Settings page; `nsettings.rs` its lists of apps and games; `ntweaks.rs` Tweaks; `nsetup.rs` first run
 - `nbar.rs` the taskbar; `nprev.rs` its previews; `tray.rs` the "^" panel; `nnotify.rs` the clock's panel; `nsnap.rs` snapping
 - `nsearch.rs` search; `nclip.rs` clipboard and screenshot; `nwidgets.rs` weather, to-do, calendar; `nsheet.rs` System's closer looks
 - `neditor.rs` Edit look; `ndecor.rs` things added with it; `npieces.rs` stats placed with it
-- `nwall.rs` backgrounds; `nrings.rs` and `rings.hlsl` the music rings; `nbg.rs` other monitors; `neon.rs` the Neon style
+- `nwall.rs` backgrounds; `nrings.rs` and `rings.hlsl` the music rings; `nink.rs` the moving ink; `nrain.rs` rain; `nascii.rs` the background in letters; `nbg.rs` other monitors; `neon.rs` the Neon style
 - `gfx.rs` all drawing; `anim.rs` all movement; `ncontrols.rs` switches, sliders, text boxes; `npop.rs` menus and pickers
 - `media.rs` music and sound; `spotify.rs` Spotify's queue; `keys.rs` the Windows key; `profiles.rs` per-game settings
 
@@ -94,8 +94,8 @@ Snapshots draw a window into a PNG from the running duskscape.'s data and change
 ## 7. Recipes
 
 - **Change a colour, size or distance everywhere**: find where that part is drawn, change the number, take a snapshot.
-- **A new on/off feature**: a line in `EXTRAS` (`nsettings.rs`), then `has("id")` where it acts. Off by default.
-- **A new look switch**: a switch row in Customize (`ncustom.rs`), then `beta("id")` where it draws.
+- **A new on/off feature**: a row `ext("Name", "what it does", "id")` on its page in `ncustom.rs`, then `has("id")` where it acts. Off by default.
+- **A new look switch**: a switch row on the Settings page (`ncustom.rs`), then `beta("id")` where it draws.
 - **A new setting**: its default and check in `hub\settings.rs`, a row in `ncustom.rs` or `nsettings.rs`, read with `self.s.get("key")`.
 - **A new Home layout**: its id in `layout()` (`nhome.rs`), its places in `draw_home` (`nhome\home_page.rs`), a row in
   `LAYOUTS` (`npages.rs`), its small picture in `ncustom.rs`, and the id in `hub\settings.rs` and `THEME_PICK` (`hub\look.rs`).
@@ -112,4 +112,4 @@ Snapshots draw a window into a PNG from the running duskscape.'s data and change
 ## 9. Sharing a changed copy
 
 The licence is in `LICENSE`. Leave out `data\`, `config\apps.json` and `app\target\`: the first two are personal, the last is huge.
-A look alone is best shared as a `.duskscapetheme` file (Customize > Themes).
+A look alone is best shared as a `.duskscapetheme` file (Settings > Themes).

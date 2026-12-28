@@ -8,7 +8,7 @@ const PARTS: [&str; 52] = ["top", "logo", "dots", "mini", "clocksmall", "hero", 
     "card", "cardnum", "dock", "menu", "cornerbtn", "bar", "baricon", "barlogo",
     "music", "cover", "progress", "songtime", "volume", "volicon", "upnext", "pickicon", "picklabel", "pickname", "pickarrow", "topbtn", "dotsbar", "divider", "widget", "tileicon", "tilename", "tilebar",
     "cardlabel", "cardnote", "cardbar", "cardbtn", "libpill", "libhero", "poster", "postername", "postersmall", "libcount"];
-pub const FONTS: [&str; 27] = ["Segoe UI", "Segoe UI Variable Display", "Bahnschrift", "Arial", "Calibri", "Cambria", "Candara", "Consolas", "Cascadia Code", "Comic Sans MS", "Constantia",
+pub const FONTS: [&str; 28] = [crate::gfx::PIXEL_FONT, "Segoe UI", "Segoe UI Variable Display", "Bahnschrift", "Arial", "Calibri", "Cambria", "Candara", "Consolas", "Cascadia Code", "Comic Sans MS", "Constantia",
     "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Ink Free", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script",
     "Sitka Text", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"];
 // A font Edit look may name: one of Windows' own above, or one of yours (Edit look > Font > "Add a font…": settings.fonts)
@@ -141,11 +141,11 @@ pub fn clean_styles(input: &J, fonts: &J) -> J {
 // (style and layout still list the retired ones, so an older theme imports; clean_theme turns them into Mix / Cover)
 pub const THEME_PICK: [(&str, &[&str]); 24] = [("neonPair", &["capri", "blue", "purple", "orange", "gold", "cover"]), ("style", &["classic", "lively", "quiet", "ambient", "console", "widgets", "mix", "solid", "neon"]), ("layout", &["centre", "side", "minimal", "dock", "split", "glance", "stage", "headline", "focus", "edge", "picture", "blank"]), ("tileSize", &["s", "m", "l"]),
     ("nav", &["", "dots"]), ("queueStyle", &["line", "left", "volume", "round"]), ("coverDetail", &["soft", "medium", "sharp"]), ("gamesView", &["covers", "icons"]), ("homeGames", &["", "covers", "icons"]),   // ("": never picked, follows gamesView; themes exported from such a PC carry it)
-    ("wallMotion", &["", "drift", "mouse"]), ("wallBeat", &["", "glow", "zoom", "both"]), ("wallDust", &["", "dust", "snow", "bokeh", "stars", "rain"]), ("wallAscii", &["", "still", "flicker"]), ("wallInk", &["", "water", "bubble", "edge"]), ("wallInkCols", &["silver", "cover", "change"]), ("wallRings", &["", "silk", "chrome", "bars"]), ("wallRingShape", &["bands", "lines"]), ("wallRingIdle", &["settle", "drift"]), ("wallFps", &["15", "24", "30", "60", "max"]), ("wallSize", &["full", "half", "quarter"]), ("wallFit", &["fill", "fit", "stretch", "centre"]), ("wallSpeed", &["0.5", "0.75", "1", "1.5", "2"]), ("barLook", &["", "clear", "blur", "frost", "solid"]), ("barSearch", &["", "clear", "blur", "frost", "solid"])];   // (the background's motion and cost, as settings.rs checks them: never its paths)
+    ("wallMotion", &["", "drift", "mouse"]), ("wallBeat", &["", "glow", "zoom", "both"]), ("wallDust", &["", "dust", "snow", "bokeh", "stars", "rain"]), ("wallAscii", &["", "still", "flicker"]), ("wallInk", &["", "water", "bubble", "edge"]), ("wallInkCols", &["silver", "cover", "change"]), ("wallRings", &["", "silk", "chrome", "bars"]), ("wallRingShape", &["bands", "lines"]), ("wallRingIdle", &["settle", "drift"]), ("wallFps", &["15", "24", "30", "60", "max"]), ("wallSize", &["full", "half", "quarter"]), ("wallFit", &["fill", "pixel", "fit", "stretch", "centre"]), ("wallSpeed", &["0.5", "0.75", "1", "1.5", "2"]), ("barLook", &["", "clear", "blur", "frost", "glass", "solid"]), ("barSearch", &["", "clear", "blur", "frost", "solid"])];   // (the background's motion and cost, as settings.rs checks them: never its paths)
 pub const THEME_SECTIONS: [&str; 4] = ["games", "music", "sound", "folders"];   // Home parts that can be hidden
-pub const THEME_LOOKS: [&str; 13] = ["glitch", "artcolor", "covers", "big", "contrast", "noline", "nextsong", "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername"];   // Settings' look switches (covers: older files, now gamesView)
+pub const THEME_LOOKS: [&str; 14] = ["glasscolor", "glitch", "artcolor", "covers", "big", "contrast", "noline", "nextsong", "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername"];   // Settings' look switches (covers: older files, now gamesView)
 // every setting a theme (or "Default look") can change: what "Put my old look back" keeps
-pub fn look_keys() -> impl Iterator<Item = &'static str> { ["accent", "bg"].into_iter().chain(THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "wallAsciiSize", "barTint", "barSee", "fontAll", "hiddenSections", "blankParts", "beta", "styles", "decor", "wallpaper", "wallVideo", "wallLayers", "slideDir", "shuffle"]) }
+pub fn look_keys() -> impl Iterator<Item = &'static str> { ["accent", "bg"].into_iter().chain(THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "wallAsciiSize", "wallAsciiVivid", "wallVivid", "barTint", "barSee", "fontAll", "hiddenSections", "blankParts", "beta", "styles", "decor", "wallpaper", "wallVideo", "wallLayers", "slideDir", "shuffle"]) }
 // the look switches a theme may set, swapped for `looks`; every other switch in `beta` stays as it is
 pub fn swap_looks(beta: &J, looks: &J) -> J { let theirs = |b: &&J| THEME_LOOKS.contains(&b.str()); J::Arr(beta.arr().iter().filter(|b| !theirs(b)).chain(looks.arr().iter().filter(theirs)).cloned().collect()) }
 // duskscape.'s own look, as on a first start (Settings > Themes > Default look)
@@ -180,7 +180,7 @@ pub fn clean_wallpaper(w: &J, max: usize) -> Result<(String, Vec<u8>), String> {
     Ok((w.get("type").str().to_string(), buf))
 }
 // the fields a theme file may have ("wallRingVoice": a choice that is gone, still in themes saved with it: let in, not used). The gallery's own check has the same list: gallery\tools\lib.js
-const THEME_KNOWN: [&str; 48] = ["wallAscii", "wallAsciiSize", "video", "pictures", "shot", "duskscapeTheme", "perchTheme", "name", "author", "accent", "bg", "style", "layout", "tileSize", "nav", "queueStyle", "coverDetail", "gamesView", "homeGames", "clock24", "coverBright", "hiddenSections", "blankParts", "looks", "styles", "decor", "wallpaper", "barLook", "barSearch", "barTint", "barSee", "wallpaperNote", "neonPair", "wallMotion", "wallBeat", "wallDust", "wallRings", "wallRingShape", "wallRingIdle", "wallRingVoice", "wallFps", "wallSize", "wallFit", "wallDim", "wallSpeed", "wallLayers", "wallInk", "wallInkCols"];
+const THEME_KNOWN: [&str; 50] = ["wallVivid", "wallAscii", "wallAsciiSize", "wallAsciiVivid", "video", "pictures", "shot", "duskscapeTheme", "perchTheme", "name", "author", "accent", "bg", "style", "layout", "tileSize", "nav", "queueStyle", "coverDetail", "gamesView", "homeGames", "clock24", "coverBright", "hiddenSections", "blankParts", "looks", "styles", "decor", "wallpaper", "barLook", "barSearch", "barTint", "barSee", "wallpaperNote", "neonPair", "wallMotion", "wallBeat", "wallDust", "wallRings", "wallRingShape", "wallRingIdle", "wallRingVoice", "wallFps", "wallSize", "wallFit", "wallDim", "wallSpeed", "wallLayers", "wallInk", "wallInkCols"];
 pub enum Wall { Keep, Remove, Picture(String, Vec<u8>) }
 // t: the parsed file. Answers (the settings to save, the wallpaper: keep yours | remove | a picture), or a plain-English reason.
 pub fn clean_theme(t: &J, fonts: &J) -> Result<(J, Wall, Media), String> {
@@ -202,13 +202,14 @@ pub fn clean_theme(t: &J, fonts: &J) -> Result<(J, Wall, Media), String> {
         if !v.is_num() || !(v.num() >= 0.4 && v.num() <= 1.6) { return Err("\"coverBright\" must be a number from 0.4 to 1.6".into()); }
         set.put("coverBright", v.clone());
     }
-    for (k, least, most) in [("wallDim", 0.0, 80.0), ("barSee", 0.0, 100.0), ("wallAsciiSize", 6.0, 24.0)] { if t.has(k) {   // (the same ranges as settings.rs)
+    for (k, least, most) in [("wallDim", 0.0, 80.0), ("barSee", 0.0, 100.0), ("wallAsciiSize", 6.0, 24.0), ("wallAsciiVivid", 20.0, 180.0), ("wallVivid", 20.0, 180.0)] { if t.has(k) {   // (the same ranges as settings.rs)
         let v = t.get(k);
         if !v.is_num() || !(v.num() >= least && v.num() <= most) { return Err(format!("\"{k}\" must be a number from {least} to {most}")); }
         set.put(k, J::Num(v.num().round()));
     } }
     if t.has("barLook") && !t.has("barSee") { set.put("barSee", J::Num(100.0)); }   // (an export leaves it out at 100: the theme before must not lend it its own)
     if t.has("barLook") && !t.has("barTint") { set.put("barTint", J::s("")); }   // (nor its taskbar colour)
+    if t.get("wallAscii").truthy() && !t.has("wallAsciiVivid") { set.put("wallAsciiVivid", J::Num(100.0)); }   // (nor how strong its letters' colours are)
     for (k, ok) in [("hiddenSections", &THEME_SECTIONS[..]), ("blankParts", &super::settings::BLANK_PARTS[..]), ("looks", &THEME_LOOKS[..])] { if t.has(k) {
         if !t.get(k).is_arr() || t.get(k).arr().iter().any(|v| !one_of(v, ok)) { return Err(format!("\"{k}\" must be a list of: {}", quoted(ok))); }
         let mut once: Vec<J> = vec![]; for v in t.get(k).arr() { if !once.contains(v) { once.push(v.clone()); } }
@@ -252,7 +253,7 @@ mod tests {
     // a new setting must be put on one of the two lists, and what is part of the look must be something a theme file can say (the gallery's check too)
     #[test]
     fn the_lists_of_look_settings_agree() {
-        let not_look = ["wallAsciiMusic", "barSide", "barSize", "hidden", "order", "pinned", "folders", "animations", "name", "wallpaperV", "wallpaper2", "wallpaper2V", "wallVideo2", "slideDir2", "wallOther", "wallBattery", "slideMins", "extras", "monitor", "games", "setupDone", "barPins", "barHidden", "barOrder", "barOff", "barAuto", "gameClose", "gameProfiles",
+        let not_look = ["homeLight", "wallAsciiMusic", "barSide", "barSize", "hidden", "order", "pinned", "folders", "animations", "name", "wallpaperV", "wallpaper2", "wallpaper2V", "wallVideo2", "slideDir2", "wallOther", "wallBattery", "slideMins", "extras", "monitor", "games", "setupDone", "barPins", "barHidden", "barOrder", "barOff", "barAuto", "gameClose", "gameProfiles",
             "widgets", "statLines", "weatherCity", "weatherUnit", "kbMode", "kbBright", "myWidgets", "fonts", "favLayouts", "favStyles", "shuffleMins", "updateCheck", "updateSkip"];
         for (k, _) in crate::hub::settings::fresh().obj() { assert!(look_keys().any(|l| l == k) != not_look.contains(&k.as_str()), "{k}: in look_keys, or not part of the look?"); }
         for k in look_keys() { assert!(THEME_KNOWN.contains(&k) != ["wallVideo", "slideDir", "shuffle", "beta", "fontAll"].contains(&k), "{k}"); }   // (a path, a font that may be yours alone, or said in another way: "video", "looks")
@@ -299,14 +300,15 @@ mod tests {
         // the background's motion and cost travel in a theme, allowed values only; its paths never do
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallMotion":"drift","wallBeat":"both","wallDust":"snow","wallFps":"60","wallSize":"half"}"#).js(), r#"{"wallMotion":"drift","wallBeat":"both","wallDust":"snow","wallFps":"60","wallSize":"half"}"#);
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallFit":"centre","wallDim":20.4}"#).js(), r#"{"wallFit":"centre","wallDim":20}"#);
-        assert_eq!(set(r#"{"duskscapeTheme":1,"wallAscii":"flicker","wallAsciiSize":12}"#).js(), r#"{"wallAscii":"flicker","wallAsciiSize":12}"#); bad(r#"{"duskscapeTheme":1,"wallAsciiSize":5}"#, "from 6 to 24");
+        assert_eq!(set(r#"{"duskscapeTheme":1,"wallAscii":"flicker","wallAsciiSize":12}"#).js(), r#"{"wallAscii":"flicker","wallAsciiSize":12,"wallAsciiVivid":100}"#); bad(r#"{"duskscapeTheme":1,"wallAsciiSize":5}"#, "from 6 to 24");
+        assert_eq!(set(r#"{"duskscapeTheme":1,"wallAsciiVivid":150}"#).js(), r#"{"wallAsciiVivid":150}"#); bad(r#"{"duskscapeTheme":1,"wallAsciiVivid":181}"#, "from 20 to 180"); assert_eq!(set(r#"{"duskscapeTheme":1,"wallVivid":150}"#).js(), r#"{"wallVivid":150}"#); bad(r#"{"duskscapeTheme":1,"wallVivid":19}"#, "from 20 to 180");
         for v in ["-1", "81", "\"20\""] { bad(&format!(r#"{{"duskscapeTheme":1,"wallDim":{v}}}"#), "wallDim"); }
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallRings":"chrome","wallRingShape":"lines","wallRingIdle":"drift","wallRingVoice":"beats"}"#).js(), r#"{"wallRings":"chrome","wallRingShape":"lines","wallRingIdle":"drift"}"#);
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallRings":"bars"}"#).js(), r#"{"wallRings":"bars"}"#);
         assert_eq!(set(r#"{"duskscapeTheme":1,"wallDust":"stars"}"#).js(), r#"{"wallDust":"stars"}"#);
         for k in ["wallRings", "wallRingShape", "wallRingIdle", "wallAscii", "wallInk", "wallInkCols", "wallMotion", "wallBeat", "wallDust", "wallFps", "wallSize", "wallFit"] { bad(&format!(r#"{{"duskscapeTheme":1,"{k}":"nope"}}"#), k); }
         bad(r#"{"duskscapeTheme":1,"wallVideo":"C:\\a.mp4"}"#, "wallVideo"); bad(r#"{"duskscapeTheme":1,"slideDir":"C:\\a"}"#, "slideDir");
-        assert_eq!(set(r#"{"duskscapeTheme":1,"looks":["noline","nextsong","gamecards","compactsound","dotnames","noplaytime","big","noline"]}"#).get("looks").js(), r#"["noline","nextsong","gamecards","compactsound","dotnames","noplaytime","big"]"#);
+        assert_eq!(set(r#"{"duskscapeTheme":1,"looks":["noline","nextsong","gamecards","compactsound","dotnames","noplaytime","big","glasscolor","noline"]}"#).get("looks").js(), r#"["noline","nextsong","gamecards","compactsound","dotnames","noplaytime","big","glasscolor"]"#);
         bad(r#"{"duskscapeTheme":1,"looks":["kbgames"]}"#, "looks");
         assert_eq!(set(r#"{"duskscapeTheme":1,"layout":"blank","blankParts":["music","clock"]}"#).get("blankParts").js(), r#"["music","clock"]"#); bad(r#"{"duskscapeTheme":1,"blankParts":["taskbar"]}"#, "blankParts");
         // the older looks "covers" is game covers now (gamesView), unless the file says gamesView itself

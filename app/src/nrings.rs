@@ -372,7 +372,7 @@ mod tests {
         let (w, h) = (1920u32, 1080u32);
         let hwnd = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, w as i32, h as i32, 0, 0, 0, std::ptr::null()) }; // (a popup never shown)
         let (_keep, mem) = gfx::offscreen(w, h, 1.0).unwrap();
-        let win: ID2D1RenderTarget = windows::core::Interface::cast(&gfx::surface(hwnd, w, h, 1.0).unwrap()).unwrap();
+        let shown = gfx::surface(hwnd, w, h, 1.0).unwrap(); let win = shown.rt();
         for (name, rt) in [("memory", &mem), ("window", &win)] {
             for s in [r#"{"wallRings":"silk"}"#, r#"{"wallRings":"chrome","wallRingShape":"lines"}"#, r#"{"wallRings":"bars"}"#] {
                 let (s, mut r) = (J::parse(s), Rings::default());

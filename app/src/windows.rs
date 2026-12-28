@@ -49,14 +49,6 @@ unsafe extern "system" fn window_rules(hwnd: isize, msg: u32, w: usize, l: isize
 // Hands the memory pages duskscape. is not using right now back to Windows, so a game or another app can have
 // them (if duskscape. needs one again, it comes back from Windows' standby list, near instantly).
 pub fn trim_memory() { trim_over(0); }
-// where this window is on its monitor, from its top left corner (moving while the taskbar slides away)
-pub fn seat(hwnd: isize, k: f32) -> Option<(f32, f32)> {
-    unsafe {
-        let mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, monitor: Rect::default(), work: Rect::default(), flags: 0 };
-        let mut me = Rect::default();
-        (GetWindowRect(hwnd, &mut me) != 0 && GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) != 0).then(|| ((me.l - info.monitor.l) as f32 / k, (me.t - info.monitor.t) as f32 / k))
-    }
-}
 // From the top of this window to the bottom of its monitor, in CSS pixels (at least h): the whole screen below it, the
 // taskbar's strip included. Home, the taskbar and the backdrops measure the album glow over this, so they line up.
 pub fn to_screen_end(hwnd: isize, k: f32, h: f32) -> f32 {

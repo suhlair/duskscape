@@ -2,6 +2,56 @@
 
 What changed in duskscape., newest first. One plain line per change.
 
+## 1.0.3 (2026-12-27)
+
+- **New taskbar look "Glass"** (Settings > Taskbar > Taskbar look): a floating glass bar with round ends and your background blurred behind it. The app icons are white, or keep their own colours with the switch right under Taskbar look, there is a start button on the left that opens search and your app list, and the song sits next to it with a round cover (point at it for the play buttons). It works on all four sides and in every size.
+- **Three moving pixel art themes** (Settings > Themes): Pixel City (a rooftop in the rain), Night Train (hills sliding past the window) and Sky Islands. All three are original drawings, with a pixel clock; everything else stays in the clean font so it is easy to read.
+- **Pixel art backgrounds stay sharp:** Settings > Background > Fit > Pixel art shows a small pixel picture or GIF with hard edges instead of blurring it.
+- **New font "Duskscape Pixel"** in Edit look's font list, for the clock or anything else.
+- **Home brightness:** right-click the background on Home and drag the slider, darker or brighter. It works on every background, ASCII letters, videos and pictures too, and changes only the Home page and your other monitors. The middle is the normal brightness.
+- **More vivid ASCII letters, and a vibrancy slider:** the letters' colours are stronger from the start (greys and whites stay as they are). With ASCII letters on, right-click the background on Home and drag "Colour vibrancy", softer or much stronger. It is saved with presets and themes.
+- **Colour vibrancy for every background:** the slider is there for pictures, videos and GIFs too, not only ASCII letters. Right-click the background on Home. Letters keep their own amount.
+- **Brightness and vibrancy change every monitor,** and you can right-click any monitor's background to reach them. Brightness used to change only the main screen.
+- **Steadier page changes:** if the PC stalls for a moment in the middle of a page change, the animation now carries on from where it was instead of freezing and jumping to the end. duskscape. also no longer tidies its memory right before one, and the taskbars redraw less.
+- **ASCII on the Music page:** with ASCII letters on, right-click that page's background to turn them off or on just there. It was only in Settings.
+- **Your own background keeps its own colours:** the album cover's colour no longer glows over the right side of a picture, video or GIF you chose.
+- Fixed: on the full screen Music page your wallpaper showed faintly through the album cover's colours, and came back for a moment when you skipped a song.
+- **Edge and Picture layouts, the song panel at the top:** smaller buttons, a volume slider with a mute button, and a queue button (with "Show what's up next" on) that lists the songs coming up.
+- **A manual:** `MANUAL.md`, linked at the top of the GitHub page, lists the controls, right-click menus and keys.
+- **Edit look's panel starts at the top right** and grows downwards. If you dragged it somewhere, it moves up by itself when it gets taller, so it never runs off the bottom of the screen.
+- **Taskbar sizes are smaller:** what was Small is now Medium, and new copies start with it. Small is a new, thinner one, Large is as tall as Windows' usual taskbar, and the oversized one is gone. A size you already picked stays as big as it was, only its name changes (the oversized one becomes Large).
+- **The duskscape. name on the taskbar is off from the start** (bottom left). Turn it on in Settings > Taskbar, or right-click an empty part of the taskbar. A copy you already use stays as it was. Search is still the top-left button on Home, or just start typing there.
+- **Less graphics memory:** what is no longer needed (pictures of the last song, theme or page) is handed back to Windows once a minute. It used to be kept until you closed duskscape. A screen fully covered by other windows gives its own memory back too. A second screen that is covered no longer draws its moving background. ASCII letters need a quarter of the memory they did, too. Everything looks the same.
+- **An easier first setup:** five short pages in place of one long list. New people pick a look, a layout, the music player and if the background follows the song, and the taskbar with or without the duskscape. name. Every pick shows on the screen behind it straight away. The usual apps, games and folders are picked for them, with "Change" to see the list.
+- **"Find my apps and games again" in Settings now shows only that list,** so it can't change your look or your taskbar.
+- **duskscape. tells you when a new version is out, on from the start.** It asks GitHub for the version number once a day and never downloads or installs anything. Turn it off in the first setup, with the x on the notice, or in Settings > General. A copy you already use keeps the choice it has.
+- **Fixed, in the new things above and a few close to them:**
+  - The first setup no longer keeps duskscape.'s own starting look as "your old look": going back to it weeks later wiped everything changed since.
+  - The first setup says so when the look you picked keeps games or folders off the main screen, and "Open when I sign in" is kept if you go back and skip the rest.
+  - Glass taskbar: sharper icons, a clock that fits its box on a Small bar at the side, and no "Show the duskscape. name" line that did nothing.
+  - Pixel art fit: square, tall and very big pictures now show properly, and carry on sharp behind the taskbar. The fit no longer stays on for the next theme's photo.
+  - Using a moving theme again while it is playing works, instead of "is the disk full?".
+  - Brightness and vibrancy sliders: a touchpad moves them in normal steps, not straight to the end, and opening "Show more options" while holding one no longer changes the brightness.
+  - A theme or preset with ASCII letters no longer borrows the last one's vibrancy, and Slate and Night Snow no longer borrow Album Glow's cover settings.
+  - The taskbar shows the right part of the background after it slides back in, after a monitor is plugged in or out, and when the background changes behind a full-size window.
+- **26 older bugs fixed,** all of them already in 1.0.2:
+  - Up next no longer skips songs when a remix or live version of the playing song is later in the queue.
+  - Switching the taskbar on or off right after plugging in or unplugging a monitor could crash duskscape. or leave the new monitor empty.
+  - The Focus layout and karaoke no longer redraw the whole screen nonstop for a record or bars they don't show.
+  - Edit look: dragging a part is smooth instead of sticky, Undo no longer mixes the look before a theme, preset or reset into the new one, and Chinese, Japanese and Korean text can be typed there.
+  - The duplicate finder keeps the last copy of a file when the others were deleted somewhere else, and says it couldn't finish when it can't read your drives.
+  - Saving a backup over an old one no longer ruins the old one if the drive is full or gets unplugged.
+  - "Find my apps and games again" brings back an app, game or folder you hid, if you tick it.
+  - A picture that came with a theme no longer follows you into later themes through a preset.
+  - The Recycle Bin card shows what is in the bin now, not what was there on your last visit.
+  - Search: nudging the mouse no longer changes what Enter opens, and "Run as administrator" is only offered where it works.
+  - Settings and Tweaks: the wheel and clicks work before you move the mouse, dragging the volume or song position no longer freezes, and opening Settings closes a closer look or scan left on top.
+  - Settings says why "Date under the clock" or a widget choice does nothing where it can't show.
+  - Home: no empty dark box with the Music part off and no apps, and readable Output and Mic names on narrow, zoomed screens.
+  - Raindrops on a second monitor are no longer cut off at the taskbar.
+  - Lyrics: none at wrong times for players that don't report a song's length, and in karaoke the highlight follows the mouse when the lines move.
+  - If another account or program is using duskscape.'s port, it says so instead of doing nothing.
+
 ## 1.0.2 (2026-12-27)
 
 - **New layout "Edge"** (Settings > Layout > Edge): panels grow out of the screen's edges. The song pill at the top opens into the player under the mouse, your apps are in a slim panel on the right side, and search rises from the bottom.

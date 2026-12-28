@@ -2,10 +2,20 @@
 use super::*;
 
 // the background's right-click menu: (its line, what it does). Windows' own menu (View, Sort by, Undo...) is the "more options" line, drawn in the same card (nshell.rs)
-pub const DESK: [(&str, &str); 11] = [("@folder New folder", "folder"), ("-", ""), ("@desktop Display settings", "display"), ("@pencil Personalize", "personalize"), ("@terminal Open in Terminal", "terminal"), ("-", ""),
+const DESK: [(&str, &str); 11] = [("@folder New folder", "folder"), ("-", ""), ("@desktop Display settings", "display"), ("@pencil Personalize", "personalize"), ("@terminal Open in Terminal", "terminal"), ("-", ""),
     ("@gear duskscape. settings", "custom"), ("@plus Add things (Edit look)", "edit"), ("@win >open\tShow more options", "win"), ("-", ""), ("Close duskscape.", "quit")];
+// its lines; light: the background's brightness, for the slider (npop.rs draws a "@bright" line as one); vivid: how strong its colours are ("@vivid"). Both only on Home and the other monitors, whose own they are
+pub fn desk(light: Option<f64>, vivid: Option<f64>) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = DESK.iter().map(|l| (l.0.to_string(), l.1.to_string())).collect();
+    if let Some(n) = vivid { v.insert(6, (format!("@vivid {n}"), String::new())); }
+    if let Some(n) = light { v.insert(6, (format!("@bright {n}"), String::new())); }
+    v
+}
+// how bright the background of `page` (another monitor: "home") is drawn, 1 = as it is (homeLight: Home alone)
+pub fn home_light(s: &J, page: &str) -> f32 { let n = s.get("homeLight").num() as f32; if page == "home" && n > 0.0 { n / 100.0 } else { 1.0 } }
 
 impl Home {
+    pub(super) fn desk_lines(&self, sliders: bool) -> Vec<(String, String)> { let n = self.s.get(crate::nwall::vivid_key(&self.s)).num(); desk(sliders.then(|| (home_light(&self.s, "home") * 100.0).round() as f64), sliders.then_some(if n > 0.0 { n } else { 100.0 })) }
     // Windows' own colour, file or folder picker (ncontrols.rs), on a thread of its own; what was picked comes back as an answer
     pub(super) fn pick_dialog(&self, kind: String, cur: String) {
         let proxy = self.proxy.clone();
@@ -61,7 +71,7 @@ impl Home {
                 }
                 "backup" => { // everything that is yours as one .duskscapebackup file (the hub writes the text: hub\backup.rs)
                     let Some(f) = crate::ncontrols::save_file("duskscape. backup\0*.duskscapebackup\0", "Back up everything", "My duskscape.duskscapebackup") else { return };
-                    let b = net::fetch("/backup", false).filter(|b| std::fs::write(&f, b).is_ok());
+                    let b = net::fetch("/backup", false).filter(|b| crate::hub::util::write_safe(&f, b)); // (an older backup stays until the new one is whole)
                     let left = b.as_ref().map_or(0, |b| String::from_utf8_lossy(&b[b.len().saturating_sub(40)..]).rsplit_once("\"leftOut\":").map_or(0, |t| t.1.trim_end_matches('}').parse::<usize>().unwrap_or(0)));   // (the last field, so 96 MB need not be read through)
                     let name = f.rsplit('\\').next().unwrap_or(&f);
                     send("p:toast", if left > 0 { format!("Saved {name}, but {left} file{} left out (too big, too many, damaged, or a theme's video)", if left == 1 { " was" } else { "s were" }) } else if b.is_some() { format!("Saved {name}") } else { "Couldn't save the backup there".into() }.into_bytes());
@@ -132,8 +142,12 @@ impl Home {
             }
             Menu::Queue => self.queue_list.iter().enumerate().map(|(i, (t, a))| (if self.has("qcovers") { format!("@song {t}\t{a}") } else if a.is_empty() { format!("@note {t}") } else { format!("@note {t}  \u{b7}  {a}") }, format!("{i}\u{1}{t}"))).collect(),   // (the title rides along: the pick finds the same song even if the queue moved meanwhile)
             Menu::Song => vec![("@heart Add to Liked Songs".into(), "like".into())], // (right-click on the player: Spotify's own heart, spotify.rs like())
-            Menu::Desk => DESK.iter().map(|l| (l.0.to_string(), l.1.to_string())).collect(),
-            Menu::Game | Menu::Drop | Menu::Shell => vec![], // (made by game_menu: it knows which game; by the drop-down)
+            Menu::Desk => {
+                let mut v = self.desk_lines(self.page == "home");
+                if self.page == "media" && crate::nascii::on(&self.s) { v.insert(6, (if crate::nascii::on_music(&self.s) { "@close Turn off ASCII on this page" } else { "@terminal Turn on ASCII on this page" }.into(), "asciimusic".into())); }
+                v
+            }
+            Menu::Game | Menu::Drop | Menu::Shell | Menu::News => vec![], // (made by game_menu: it knows which game; by the drop-down; by the notice)
         };
         let lines = if lines.is_empty() { vec![(if m == Menu::Queue { "Nothing is queued up in Spotify." } else { "Nothing found." }.to_string(), String::new())] } else { lines };
         self.show_menu(m, lines);
@@ -167,8 +181,14 @@ impl Home {
                 "display" | "personalize" | "terminal" => self.post(format!("/desk/{id}")),
                 "edit" => { let _ = self.proxy.send_event(Msg::Front); self.run_search(vec![crate::nsearch::Action::EditLook]); } // (picked on another monitor, this window can be under others: it comes forward, as for the settings)
                 "custom" => { let _ = self.proxy.send_event(Msg::Settings); }
+                "asciimusic" => { let on = !crate::nascii::on_music(&self.s); self.s = self.s.clone().set("wallAsciiMusic", J::Bool(on)); self.fade.ask(0.3); self.run_search(vec![crate::npages::save(&[("wallAsciiMusic", J::Bool(on))])]); }
                 _ => { self.menu = Some((m, ids)); crate::nshell::open(self.proxy.clone()); } // (this menu stays up until the list is in: main.rs, Msg::ShellMenu)
             },
+            Menu::News => { // the new version's notice: this one hidden (Settings > General still says it), or no more of them
+                let (k, v) = if id == "off" { ("updateCheck", J::Bool(false)) } else { ("updateSkip", self.s.get("updateNew").clone()) };
+                if id == "off" { self.s = self.s.clone().set("updateNew", J::Null); self.toast = Some(("Off. Turn it back on in Settings > General".into(), Instant::now())); }
+                self.run_search(vec![crate::nsearch::Action::Send("settings".into(), "/settings".into(), format!("{{\"{k}\":{}}}", v.js()))]);
+            }
             Menu::Shell => match id.split_once(':') {
                 Some(("in", path)) => self.shell_menu(path),
                 Some((_, n)) => if let Ok(n) = n.parse() { crate::nshell::pick(n) },

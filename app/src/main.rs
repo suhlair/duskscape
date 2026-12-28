@@ -403,7 +403,7 @@ fn main() {
         if let Some(b) = args.iter().position(|a| a == "--barpad").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.bottom_pad = b; } // "--barpad 48": as if the taskbar took 48px
         if let Some(q) = args.iter().position(|a| a == "--search").and_then(|n| args.get(n + 1)) { home.open_search(if q == "-" { "" } else { q }); } // "--search display": the search open, that typed
         if let Some(t) = args.iter().position(|a| a == "--settings").and_then(|n| args.get(n + 1)) { home.page = "custom".into(); home.pages.set_section(t); if args.iter().any(|a| a == "--settings-more") { home.pages.show_more(); } } // "--settings taskbar": that page of Settings (ncustom.rs PAGES), "--settings-more": its More unfolded
-        if args.iter().any(|a| a == "--setup") { home.job("setup"); } // "--setup": the first-run setup as it would open (only read from the hub: never finished)
+        if args.iter().any(|a| a == "--setup") { home.job("setup"); if let Some(n) = args.iter().position(|a| a == "--setup-step").and_then(|n| args.get(n + 1)).and_then(|v| v.parse().ok()) { home.setup_step(n); } } // "--setup": the setup as it would open (only read from the hub: never finished); "--setup-step 0" to 4: the first run's pages, 5: the last with its list open
         if let Some(k) = args.iter().position(|a| a == "--scan").and_then(|n| args.get(n + 1)) { home.scan.demo(k == "dupes"); } // "--scan big|dupes": the scan results with sample files (nothing scanned)
         if let Some(p) = args.iter().position(|a| a == "--power-sure").and_then(|n| args.get(n + 1)) { home.search.demo_sure(p); } // "--search - --power-sure restart": that power button after its first click (nothing is sent)
         if args.iter().any(|a| a == "--clip") { home.search.demo_clip(); } // "--search - --clip": the Clipboard tab with sample items (the real clipboard is never read)
@@ -445,6 +445,7 @@ fn main() {
         let Some(screen) = screens.get(n).copied() else { return };
         let mut bar = nbar::Bar::make(&event_loop, n, screen.bar(), screen.full, event_loop.create_proxy(), false);
         nnotify::poll(); // the clock's dot as it would be now (reads only; never asks Windows for anything)
+        bar.force_mouse = args.iter().position(|a| a == "--mouse").and_then(|n| args.get(n + 1)).and_then(|p| { let (x, y) = p.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }); // "--mouse 90,20": as if the pointer were there
         bar.force = args.windows(3).filter(|w| w[0] == "--set").map(|w| (w[1].clone(), json::J::parse(&w[2]))).collect(); // "--set barOff [\"clock\"]": as if that were saved (the value is JSON)
         if args.iter().any(|a| a == "--offline") { bar.set_online(false); } // "--offline": as if there were no network
         let front = unsafe { GetForegroundWindow() };
@@ -471,7 +472,17 @@ fn main() {
     // The hub first (hub\mod.rs): it owns the settings and answers every window. Its port taken = duskscape. is running already.
     // What it has to say to the windows ("look", "song", "reveal", "quit") comes straight onto the event loop.
     let to_windows = std::sync::Mutex::new(proxy.clone());
-    if !hub::start(home_dir.clone(), net::port(), Some(Box::new(move |what| { if let Ok(p) = to_windows.lock() { let _ = p.send_event(match what { "song" => Msg::Song, "reveal" => Msg::Reveal, "quit" => Msg::Quit, "theme" => Msg::Net(nhome::ID, "themeopen".into(), vec![]), "nosave" => Msg::Net(nhome::ID, "p:toast".into(), b"Couldn't save your settings (is the disk full?)".to_vec()), _ => Msg::Repaint }); } }))) { return; }
+    if !hub::start(home_dir.clone(), net::port(), Some(Box::new(move |what| { if let Ok(p) = to_windows.lock() { let _ = p.send_event(match what { "song" => Msg::Song, "reveal" => Msg::Reveal, "quit" => Msg::Quit, "theme" => Msg::Net(nhome::ID, "themeopen".into(), vec![]), "nosave" => Msg::Net(nhome::ID, "p:toast".into(), b"Couldn't save your settings (is the disk full?)".to_vec()), _ => Msg::Repaint }); } }))) {
+        // The port taken and no watchdog of ours in this sign-in: say so, or a double-click does nothing. Waited for: a copy just starting takes the port first
+        for _ in 0..10 {
+            let m = unsafe { OpenMutexW(0x0010_0000, 0, wide("Local\\duskscape-watchdog").as_ptr()) };
+            if m != 0 { unsafe { CloseHandle(m) }; return; }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        #[link(name = "user32")] extern "system" { fn MessageBoxW(owner: isize, text: *const u16, title: *const u16, kind: u32) -> i32; }
+        unsafe { MessageBoxW(0, wide("duskscape. can't start: another account on this PC has it open, or another program is using its port (4777). Close it there, then try again.").as_ptr(), wide("duskscape.").as_ptr(), 0x1_0030) }; // a warning sign, in front
+        return;
+    }
     // ...and the watchdog (see "--watchdog" above), through cmd's "start" so it is nobody's child
     start_watchdog(tries);
     let mut wanted: usize = args.iter().position(|a| a == "--monitor").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok()).unwrap_or_else(|| hub::st().settings.get("monitor").num() as usize);
@@ -664,7 +675,7 @@ fn main() {
             },
             Event::UserEvent(Msg::PreviewOff) => if !preview.as_ref().is_some_and(|p| nprev::UP.load(Relaxed) && unsafe { let (mut at, mut r) = (Point { x: 0, y: 0 }, Rect::default()); GetCursorPos(&mut at); GetWindowRect(p.hwnd, &mut r) != 0 && at.x >= r.l && at.x < r.r && at.y >= r.t && at.y < r.b }) { preview_hide_at = Some(Instant::now() + Duration::from_millis(180)); }, // time to move the mouse up onto it (350 felt as if they would not go away); not with the mouse already on the strip: the taskbar's mouse-leave can come after the strip's mouse-enter, and closed it under the mouse
             Event::UserEvent(Msg::PreviewKeep) => preview_hide_at = None,
-            Event::UserEvent(Msg::AutoHide(on)) => { auto_hide = on; bar_left_at = None; }
+            Event::UserEvent(Msg::AutoHide(on)) => { auto_hide = on; bar_left_at = None; for b in bars.iter_mut() { b.live_page(&home.page); } }
             Event::UserEvent(Msg::HomeJob(job)) => { // (picked in Settings, here or on another monitor: your windows stay, so the main screen comes over them if it is not in front)
                 let g = over_fg; let fg = unsafe { GetForegroundWindow() };
                 if g != 0 && (!over_game.is_empty() || fg == g) { if over_game.is_empty() { over_fg = 0; } else { unlift!(); } unsafe { ShowWindowAsync(g, 7); } front!(); } // (Settings was open over a full-screen game: that one is minimised, or it came back over the page just opened)
@@ -798,7 +809,7 @@ fn main() {
             Event::UserEvent(Msg::Taskbar(on)) => {
                 if on != bar_on {
                     bar_on = on; if let Some((side, size, hides)) = home.bar_side() { SIDE.store(side, Relaxed); BAR_SIZE.store(size, Relaxed); BAR_HIDES.store(hides, Relaxed); } BAR_ON.store(on, Relaxed);
-                    if SIDE.load(Relaxed) != 0 || BAR_SIZE.load(Relaxed) != 0 { screens = monitors(); resided = true; } // (what sits on the monitors moves with it, next turn)
+                    if SIDE.load(Relaxed) != 0 || BAR_SIZE.load(Relaxed) != 0 { let now = monitors(); if now.len() == screens.len() { screens = now; } resided = true; } // (what sits on the monitors moves with it, next turn; one just plugged in or out: the old list stays with the old windows until the tick rebuilds)
                     if on && bars.is_empty() { bars = make_bars(target, &screens, &proxy, online); }
                     refresh = on; // (new bars get their windows now, not at the list's next unasked turn)
                     peek_until = None;
@@ -916,7 +927,7 @@ fn main() {
                 let raised = RAISED.swap(0, Relaxed);
                 if raised != 0 { unsafe { SetWindowPos(raised, HWND_BOTTOM, 0, 0, 0, 0, 0x0013) }; }
             }
-            Event::UserEvent(Msg::WallFrame(slot)) => { nwall::frame_shown(slot); if shown && !home.behind && home.shows_video(slot) { home.window.request_redraw(); } for b in backdrops.iter().filter(|b| b.shows_video(slot) && !SCREEN_OFF.load(Relaxed)) { b.window.request_redraw(); } } // (a covered backdrop skips the drawing itself)
+            Event::UserEvent(Msg::WallFrame(slot)) => { nwall::frame_shown(slot); if shown && !home.behind && home.shows_video(slot) { home.window.request_redraw(); } for b in backdrops.iter().filter(|b| b.shows_video(slot) && !b.behind) { b.window.request_redraw(); } } // (a covered backdrop skips the drawing itself)
             Event::UserEvent(Msg::Front) => front!(), // (it drops back by itself when another window comes forward: main_was_front)
             Event::UserEvent(Msg::Settings) => { front!(); home.open_settings(""); } // (ncustom.rs)
             Event::UserEvent(Msg::SettingsOn(tab)) => { front!(); home.open_settings(tab); }
@@ -1001,7 +1012,7 @@ fn main() {
                             }
                             else { bars.clear(); } // (a bar left over would point at a monitor that is gone)
                             if let Some(scr) = screens.get(main_at) { let f = scr.main(main_full); unsafe { SetWindowPos(main_hwnd, 0, f.l, f.t, f.r - f.l, f.b - f.t, 0x0004 | 0x0010) }; }
-                            home.window.request_redraw();
+                            home.owed = true; home.window.request_redraw();
                             bar_log(&format!("monitors changed: {} now, rebuilt", screens.len()));
                         }
                     }
@@ -1011,7 +1022,7 @@ fn main() {
                         bar_log("monitors changed: sizes read again, windows re-placed");
                         for b in bars.iter_mut() { let s = &screens[b.monitor]; let r = s.bar(); unsafe { SetWindowPos(b.hwnd, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x0004 | 0x0010) }; b.set_rect(r, s.full); }
                         for b in backdrops.iter_mut() { let w = screens[b.monitor].main(false); unsafe { SetWindowPos(b.hwnd, 0, w.l, w.t, w.r - w.l, w.b - w.t, 0x0004 | 0x0010) }; /* (keeps its place in the stack: the search may be open on it) */ b.set_monitor(b.monitor, w); }
-                        if let Some(scr) = screens.get(main_at) { let f = scr.main(main_full); unsafe { SetWindowPos(main_hwnd, 0, f.l, f.t, f.r - f.l, f.b - f.t, 0x0004 | 0x0010) }; home.window.request_redraw(); }
+                        if let Some(scr) = screens.get(main_at) { let f = scr.main(main_full); unsafe { SetWindowPos(main_hwnd, 0, f.l, f.t, f.r - f.l, f.b - f.t, 0x0004 | 0x0010) }; home.owed = true; home.window.request_redraw(); }
                     }
                 }
                 if let Some((before, until)) = &revealing {
@@ -1075,6 +1086,7 @@ fn main() {
                     if was_behind && !home.behind { home.window.request_redraw(); home.came_back(); } // (uncovered: the song's time was not kept up meanwhile)
                     { let _p = Prof("tick: home", Instant::now()); home.tick(); }
                 }
+                for b in &mut backdrops { let was = b.behind; b.behind = SCREEN_OFF.load(Relaxed) || screens.get(b.monitor).is_some_and(|s| all_covered(&s.work, b.hwnd)); if was && !b.behind { b.window.request_redraw(); } } // (as home.behind: covered by other windows, it stands still)
                 if SCREEN_OFF.load(Relaxed) != screen_off { screen_off = !screen_off; if !screen_off { for b in &backdrops { b.window.request_redraw(); } for b in &bars { b.window.request_redraw(); } } } // (on again: the backdrops and taskbars too are drawn as things are now)
                 // Raised for the search, duskscape. stays in front after a click on it (it only pins itself back for Esc, the
                 // Windows key or opening something). It drops back behind once you go to another program's window.
@@ -1192,7 +1204,7 @@ fn main() {
                 // spike (a page full of pictures) is trimmed; 120 let a 108 MB spike stay.
                 // (every 15s over 30 MB was too eager: while the song's time redraws each second, what was handed back was taken back at
                 // once, thousands of page faults a minute; now only a real rise, once a minute)
-                if mem_check.elapsed() > Duration::from_secs(60) && anim::wake().is_none() { mem_check = Instant::now(); if spike(trim_over(usize::MAX), &mut mem_usual, &mut mem_trimmed) { trim_memory(); } } // (never in the middle of a page change)
+                if mem_check.elapsed() > Duration::from_secs(60) && anim::wake().is_none() && (home.behind || home.settled()) { mem_check = Instant::now(); home.rest(); for b in &backdrops { b.rest(); } gfx::give_back(); if spike(trim_over(usize::MAX), &mut mem_usual, &mut mem_trimmed) { trim_memory(); } } // (never in the middle of a page change, nor right before one: the frames after it had it all to fetch again)
                 // The Windows-key listener only exists while the extra is on AND no game whose profile says "off" is running.
                 // For such a game it is removed entirely, so there is nothing for an anti-cheat to see and the key behaves normally.
                 // (checked every 450ms, and at once when the profiles change: the listener is off from the moment a game with the
@@ -1369,7 +1381,7 @@ fn main() {
             }
             // While something moves: each frame waits for the screen's own refresh, then the next is drawn at once. Timed waits
             // drifted against the refresh, so now and then two frames fell in one refresh and none in the next: a judder.
-            Event::RedrawEventsCleared if anim::wake().is_some() || slide != if bar_away { 1.0 } else { 0.0 } => { unsafe { DwmFlush() }; *control_flow = ControlFlow::Poll; }
+            Event::RedrawEventsCleared if anim::wake().is_some() || slide != if bar_away { 1.0 } else { 0.0 } => { let _p = Prof("waiting for the screen", Instant::now()); unsafe { DwmFlush() }; *control_flow = ControlFlow::Poll; }
             // The same for what moves all song long (music rings, sound bars, vinyl), one frame every so many refreshes
             Event::RedrawEventsCleared => {
                 let n = [nwall::pace(), if shown { home.pace() } else { 0 }].into_iter().filter(|n| *n > 0).min().unwrap_or(0);

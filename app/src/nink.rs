@@ -99,7 +99,7 @@ mod tests {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
         #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
         let hwnd = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 2560, 1440, 0, 0, 0, std::ptr::null()) }; // (a popup never shown)
-        let win: ID2D1RenderTarget = crate::gfx::surface(hwnd, 2560, 1440, 1.0).unwrap().cast().unwrap(); let dc: ID2D1DeviceContext = win.cast().unwrap();
+        let shown = crate::gfx::surface(hwnd, 2560, 1440, 1.0).unwrap(); let win = shown.rt(); let dc: ID2D1DeviceContext = win.cast().unwrap();
         let (mut ink, mut rings) = (Ink::default(), crate::nrings::Rings::default());
         for set in [r#"{"wallRings":"silk"}"#, r#"{"wallInk":"water"}"#, r#"{"wallInk":"bubble"}"#, r#"{"wallInk":"edge"}"#] {
             let s = J::parse(set); let mut all = vec![]; let mut read: Option<ID2D1Bitmap1> = None;

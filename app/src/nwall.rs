@@ -418,18 +418,24 @@ struct Shown { n: u64, h: f32, black: bool, sky: bool, beat: f32, parts: Vec<(Rc
 thread_local! { static SHOWN: RefCell<HashMap<usize, Shown>> = RefCell::new(HashMap::new()); } // (by monitor; every window draws on the one thread)
 // Particles > Stars with no picture, video or rings behind them: a dark sky, no album glow
 pub fn sky(s: &J, other: bool) -> bool { s.get("wallDust").str() == "stars" && !(other && s.get("wallOther").str() == "none") && !crate::nrings::ground(s, other) && video(s, other).is_none() && Wall::wanted(s, other).is_none() }
-// The soft glow in the song's colour, at the right, over the background. Not over one you chose drawn in letters: it tinted them, and they changed colour with every song
-pub fn tinted(s: &J, other: bool) -> bool { !crate::nrings::ground(s, other) && !sky(s, other) && !(crate::nascii::on(s) && (video(s, other).is_some() || Wall::wanted(s, other).is_some() || !other && !s.get("wallLayers").arr().is_empty())) }
+// The soft glow in the song's colour, at the right, over the background. Not over one you chose: it tinted your picture, another colour with every song
+pub fn tinted(s: &J, other: bool) -> bool { !crate::nrings::ground(s, other) && !sky(s, other) && video(s, other).is_none() && Wall::wanted(s, other).is_none() && (other && !s.get("wallOther").str().is_empty() || s.get("wallLayers").arr().is_empty()) }
+// The Music page with the album cover all over it, instead of the background
+pub fn cover_page(s: &J, other: bool, page: &str) -> bool { page == "media" && s.get("beta").has_str("nowplaying") && !crate::nrings::ground(s, other) && !sky(s, other) && !gfx::solid(s) }
+// how strong the background's colours are drawn, 1 = as they are (the background's right-click menu). Drawn in letters it has a strength of its own (nascii.rs); `covered`: the album cover is drawn over it
+pub fn vivid(s: &J, page: &str, covered: bool) -> f32 { let (n, letters) = (s.get("wallVivid").num() as f32, crate::nascii::on(s) && (page != "media" || crate::nascii::on_music(s))); if n > 0.0 && !letters && !covered { n / 100.0 } else { 1.0 } }
+// ...and which setting its slider moves
+pub fn vivid_key(s: &J) -> &'static str { if crate::nascii::on(s) { "wallAsciiVivid" } else { "wallVivid" } }
 fn drifts(s: &J) -> bool { !matches!(s.get("wallDust").str(), "" | "stars") } // (the stars stand still: drawn once, they cost nothing)
 // The taskbar shows this screen's background through itself: with Normal over the music rings, a picture, layers or stars (a video or slideshow: a
-// plain bar), and with Clear, Blurred or Frosted over anything but the album's glow, which the taskbar draws by itself
+// plain bar), and with Clear, Blurred, Frosted or Glass over anything but the album's glow, which the taskbar draws by itself
 pub fn bar_sees(s: &J, other: bool) -> bool {
     let (o, rings) = (if other { s.get("wallOther").str() } else { "" }, crate::nrings::ground(s, other)); // (the circle of bars ends just above the taskbar: not carried on)
     if o == "none" || !s.get("extras").has_str("taskbar") { return false; }
     let own = o == "own";
     let plays = video(s, other).is_some() || on(s, if own { "slideDir2" } else { "slideDir" });
     let still = rings || !plays && (sky(s, other) || Wall::wanted(s, other).is_some() || !own && !s.get("wallLayers").arr().is_empty());
-    let glass = |k: &str| matches!(s.get(k).str(), "clear" | "blur" | "frost"); // (barSearch: its look while the search is open)
+    let glass = |k: &str| matches!(s.get(k).str(), "clear" | "blur" | "frost" | "glass"); // (barSearch: its look while the search is open)
     still && s.get("barLook").str().is_empty() || (glass("barLook") || glass("barSearch")) && (still || plays)
 }
 static FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -442,7 +448,7 @@ impl Under {
     // the background of a screen `w` wide, as seen by a window that starts at `at` on it; false: that screen has shown nothing yet
     pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, at: (f32, f32), s: &J, other: bool, monitor: usize) -> bool { SHOWN.with(|m| {
         let m = m.borrow(); let Some(sh) = m.get(&monitor).filter(|s| !s.parts.is_empty() || s.sky) else { return false };
-        let z = crate::bar_zoom(); // (a Large bar's own units are bigger than the screen's, which `w`, `at` and what was kept are in)
+        let z = crate::bar_zoom(); // (a Small bar's own units are smaller than the screen's, which `w`, `at` and what was kept are in)
         let shift = |sc: f32, dx: f32, dy: f32| unsafe { rt.SetTransform(&gfx::Matrix3x2 { M11: sc / z, M12: 0.0, M21: 0.0, M22: sc / z, M31: (w / 2.0 * (1.0 - sc) + dx - at.0) / z, M32: (sh.h / 2.0 * (1.0 - sc) + dy - at.1) / z }) };
         let all = rect(0.0, 0.0, w, sh.h);
         shift(1.0, 0.0, 0.0);
@@ -464,7 +470,8 @@ impl Under {
             }
             shift(*sc, *dx, *dy);
             let (zx, zy) = ((to.right - to.left) / c.w as f32, (to.bottom - to.top) / c.of as f32);
-            gfx::draw(rt, &self.bits[i].1, rect(to.left + c.at.0 as f32 * zx, to.top + c.at.1 as f32 * zy, c.at.2 as f32 * zx, c.at.3 as f32 * zy), 1.0);
+            let r = rect(to.left + c.at.0 as f32 * zx, to.top + c.at.1 as f32 * zy, c.at.2 as f32 * zx, c.at.3 as f32 * zy);
+            if i == 0 && c.rings.is_none() && s.get("wallFit").str() == "pixel" && (video(s, other).is_some() || Wall::wanted(s, other).is_some()) { unsafe { rt.DrawBitmap(&self.bits[i].1, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None); } } else { gfx::draw(rt, &self.bits[i].1, r, 1.0); } // (pixel art: as hard-edged as above it)
         }
         shift(1.0, 0.0, 0.0);
         gfx::fill(rt, all, 0.0, rgba(0, 0, 0, s.get("wallDim").num() as f32 / 100.0));
@@ -615,7 +622,7 @@ impl Wall {
         let mut was = gfx::Matrix3x2::identity();
         unsafe { rt.GetTransform(&mut was); rt.SetTransform(&gfx::Matrix3x2 { M11: sc, M12: 0.0, M21: 0.0, M22: sc, M31: was.M31 + w / 2.0 * (1.0 - sc) + dx, M32: was.M32 + h / 2.0 * (1.0 - sc) + dy }); }
         let all = rect(0.0, 0.0, w, h);
-        let fit = match s.get("wallFit").str() { f @ ("fit" | "stretch" | "centre") => f, _ => "fill" };
+        let fit = match s.get("wallFit").str() { f @ ("pixel" | "fit" | "stretch" | "centre") => f, _ => "fill" };
         if fit != self.fit { self.fit = fit.to_string(); self.pic = None; self.vid = None; }
         let k = px.0 as f32 / w.max(1.0);
         let playing = PLAYING.load(Relaxed) && !held;
@@ -627,7 +634,7 @@ impl Wall {
         let vid = if rings.is_some() { None } else { video(s, other) };
         let paced = vid.is_some() && self.paced(s, other); // (a video: its frames pace the drawing, `tick`)
         let slow = paced && gif(s, other);
-        let black = rings.is_none() && fit != "fill" && (vid.is_some() || !self.bytes.is_empty()); if black { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); } // (the bars round a whole picture: black, as Windows does)
+        let black = rings.is_none() && !fills(fit) && (vid.is_some() || !self.bytes.is_empty()); if black { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); } // (the bars round a whole picture: black, as Windows does)
         let mut parts = vec![]; let mut keep = |c: &Option<Rc<Cut>>, to: D2D_RECT_F, m: (f32, f32, f32)| if let (true, Some(c)) = (bar, c) { parts.push((c.clone(), to, m)); };
         let drew = if let Some(b) = &rings { self.vid = None; gfx::draw(rt, b, all, 1.0); keep(low, all, (sc, dx, dy)); true } else if let Some((path, slot)) = vid {
             let part = match s.get("wallSize").str() { "half" => 2, "quarter" => 1, "full" | "" if !(crate::nascii::on(s) && (other || crate::nascii::on_music(s))) => 4, _ => 2 }; // (drawn in letters everywhere, half is all they can show: four looks at the picture across a letter) // (from the setting: worked out from the width, two monitors could differ and open it again and again)
@@ -672,7 +679,7 @@ impl Wall {
     pub fn front(&self, rt: &ID2D1RenderTarget, w: f32, h: f32) { if let Some(b) = &self.circle { gfx::draw(rt, b, rect(0.0, 0.0, w, h), 1.0); } }
     // where the whole picture went (None: there is none)
     fn picture(&mut self, rt: &ID2D1RenderTarget, px: (u32, u32), all: D2D_RECT_F, k: f32) -> Option<D2D_RECT_F> {
-        let bar = self.bar.is_some(); let low = |p: &gfx::Px| bar.then(|| Rc::new(Cut { solid: false, ..Cut::of(&p.px, p.w as usize * 4, p.w, p.h, 0.8) }));
+        let bar = self.bar.is_some(); let low = |p: &gfx::Px| bar.then(|| Rc::new(Cut { solid: false, ..Cut::of(&p.px, p.w as usize * 4, p.w, p.h, low_from(p.w, p.h, px, &self.fit)) }));
         let name = |b: &[u8], fit: &str| { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); b.hash(&mut h); format!("pic {:x} {fit} {px:?} {k}", h.finish()) }; // (by its bytes: `key` already names the next one while that is on its way)
         if self.fit == "fill" {
             if self.pic.is_none() && !self.bytes.is_empty() { let read = || gfx::decode_cover(&self.bytes, px.0, px.1); let p = if bar { read() } else { None }; self.pic_low = p.as_ref().and_then(low); self.pic = one(rt, name(&self.bytes, &self.fit), || p.or_else(read).and_then(|p| gfx::bitmap(rt, &p, k))); }
@@ -680,7 +687,7 @@ impl Wall {
         }
         // the whole picture, made no bigger than the screen (a huge photo would cost its full size in memory), one bitmap pixel = one DIP
         if self.pic.is_none() && !self.bytes.is_empty() {
-            let at = if self.fit == "stretch" { Some(px) } else { gfx::size_of(&self.bytes).map(|(iw, ih)| { let sc = (px.0 as f32 / iw as f32).min(px.1 as f32 / ih as f32).min(1.0); (((iw as f32 * sc).round() as u32).max(1), ((ih as f32 * sc).round() as u32).max(1)) }) };
+            let at = if self.fit == "stretch" { Some(px) } else { gfx::size_of(&self.bytes).map(|(iw, ih)| { let (a, b) = (px.0 as f32 / iw as f32, px.1 as f32 / ih as f32); let sc = if self.fit == "pixel" { a.max(b).min(16384.0 / iw.max(ih) as f32) } else { a.min(b) }.min(1.0); /* (pixel art fills the screen: no smaller than that needs, or it is blown up again; 16384: the longest a graphics card takes) */ (((iw as f32 * sc).round() as u32).max(1), ((ih as f32 * sc).round() as u32).max(1)) }) };
             let read = || at.and_then(|a| gfx::decode(&self.bytes, Some(a), None)); let p = if bar { read() } else { None }; self.pic_low = p.as_ref().and_then(low); self.pic = one(rt, name(&self.bytes, &self.fit), || p.or_else(read).and_then(|p| gfx::bitmap(rt, &p, 1.0)));
         }
         let b = &self.pic.as_ref()?.0;
@@ -698,9 +705,7 @@ impl Wall {
             self.vid = one(rt, key, || unsafe { rt.CreateBitmap(D2D_SIZE_U { width: f.w, height: f.h }, None, 0, &props) }.ok()).map(|(b, x)| (b, 0, f.w, f.h, x));
         }
         if let Some(v) = self.vid.as_mut() { if v.4.seq.get() == f.seq || unsafe { v.0.CopyFromMemory(None, f.px.as_ptr() as _, f.w * 4) }.is_ok() { v.1 = f.seq; v.4.seq.set(f.seq); // (another monitor may have put this frame in already)
-            // (Fill crops a video of another shape than the screen: the lowest rows seen are not the lowest it has)
-            let (a, b) = (f.w as f32 / f.h as f32, px.0 as f32 / px.1.max(1) as f32); let seen = if self.fit != "fill" { 1.0 } else if crate::edge() > 1 { (b / a).min(1.0) } else { (a / b).min(1.0) };
-            self.vid_low = self.bar.map(|_| Rc::new(Cut::of(&f.px, f.w as usize * 4, f.w, f.h, 0.5 + 0.3 * seen))); } }
+            self.vid_low = self.bar.map(|_| Rc::new(Cut::of(&f.px, f.w as usize * 4, f.w, f.h, low_from(f.w, f.h, px, &self.fit)))); } }
     }
 }
 // Particles > Stars: small faint stars that stand still, one square of them (kept in `kept`) laid side by side
@@ -743,22 +748,28 @@ fn over(rt: &ID2D1RenderTarget, w: f32, h: f32, s: &J, beat: f32) {
             18..=21 => gfx::fill(rt, all, 0.0, rgba(255, 130, 50, 0.08)), 6..=8 => gfx::fill(rt, all, 0.0, rgba(255, 215, 150, 0.06)), _ => {} }
     }
 }
+// from where down a w x h picture is kept for the taskbar (Fill and Pixel art crop one of another shape than the screen: the lowest rows seen are not the lowest it has)
+fn low_from(w: u32, h: u32, px: (u32, u32), fit: &str) -> f32 {
+    let (a, b) = (w as f32 / h.max(1) as f32, px.0 as f32 / px.1.max(1) as f32);
+    0.5 + 0.3 * if !fills(fit) { 1.0 } else if crate::edge() > 1 { (b / a).min(1.0) } else { (a / b).min(1.0) }
+}
+fn fills(fit: &str) -> bool { matches!(fit, "fill" | "pixel") }
 // a frame of bw x bh pixels filling `to`, cropped from its middle (center/cover)
-fn cover(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, bw: f32, bh: f32, to: D2D_RECT_F) {
+fn cover(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, bw: f32, bh: f32, to: D2D_RECT_F, fit: &str) {
     let (tw, th) = (to.right - to.left, to.bottom - to.top);
     let (sw, sh) = if bw / bh > tw / th { (bh * tw / th, bh) } else { (bw, bw * th / tw) };
     let src = rect((bw - sw) / 2.0, (bh - sh) / 2.0, sw, sh);
-    unsafe { rt.DrawBitmap(b, Some(&to), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src)); }
+    unsafe { rt.DrawBitmap(b, Some(&to), 1.0, if fit == "pixel" { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR }, Some(&src)); }
 }
 // a frame of bw x bh bitmap units on `to` as Settings > Background > Fit says; k: screen pixels per bitmap unit's worth of DIP (Centre: shown at its own size)
 fn place(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, bw: f32, bh: f32, to: D2D_RECT_F, fit: &str, k: f32) {
-    if fit == "fill" { return cover(rt, b, bw, bh, to); }
+    if fills(fit) { return cover(rt, b, bw, bh, to, fit); }
     unsafe { rt.DrawBitmap(b, Some(&lands(bw, bh, to, fit, k)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None); }
 }
 // ...and where the whole of it lands (Fill: past the edges of `to`)
 fn lands(bw: f32, bh: f32, to: D2D_RECT_F, fit: &str, k: f32) -> D2D_RECT_F {
     let (tw, th) = (to.right - to.left, to.bottom - to.top);
-    let sc = match fit { "stretch" => 0.0, "fill" => (tw / bw).max(th / bh), "centre" => (tw / bw).min(th / bh).min(1.0 / k.max(0.01)), _ => (tw / bw).min(th / bh) };
+    let sc = match fit { "stretch" => 0.0, "fill" | "pixel" => (tw / bw).max(th / bh), "centre" => (tw / bw).min(th / bh).min(1.0 / k.max(0.01)), _ => (tw / bw).min(th / bh) };
     if sc == 0.0 { to } else { let (dw, dh) = (bw * sc, bh * sc); rect(to.left + (tw - dw) / 2.0, to.top + (th - dh) / 2.0, dw, dh) }
 }
 // where the mouse is across this screen, -0.5..0.5 each way (the tilt follows it)
@@ -777,8 +788,17 @@ mod tests {
     #[test]
     fn letters_keep_the_backgrounds_own_colours() {
         let t = |s: &str| tinted(&J::parse(s), false);
-        assert!(t(r#"{"wallpaper":"image/jpeg"}"#) && !t(r#"{"wallpaper":"image/jpeg","wallAscii":"still"}"#));
+        assert!(!t(r#"{"wallpaper":"image/jpeg"}"#) && !t(r#"{"wallVideo":"a.gif"}"#) && t("{}") && !t(r#"{"wallpaper":"image/jpeg","wallAscii":"still"}"#));
         assert!(t(r#"{"wallAscii":"still"}"#)); // (with no background of your own the glow is all there is to draw)
+    }
+    #[test]
+    fn vibrancy_is_the_backgrounds_alone() {
+        let v = |s: &str, page: &str| { let s = J::parse(s); (vivid(&s, page, cover_page(&s, false, page)), vivid_key(&s)) };
+        assert_eq!(v(r#"{"wallVivid":150}"#, "home"), (1.5, "wallVivid")); assert_eq!(v("{}", "home").0, 1.0);
+        assert_eq!(v(r#"{"wallVivid":150,"wallAscii":"still"}"#, "home"), (1.0, "wallAsciiVivid"));
+        assert_eq!((v(r#"{"wallVivid":150,"beta":["nowplaying"]}"#, "media").0, v(r#"{"wallVivid":150}"#, "media").0), (1.0, 1.5)); // (the Music page's cover keeps its own colours)
+        assert_eq!(v(r#"{"wallVivid":150,"wallAscii":"still","wallAsciiMusic":false}"#, "media").0, 1.5); // (letters off on this page: the plain background)
+        assert!(!tinted(&J::parse(r#"{"wallLayers":["a"]}"#), true)); // (your own layers, on the other monitors too)
     }
     #[test]
     fn a_kept_frame_looks_the_same() { unsafe {
@@ -794,22 +814,23 @@ mod tests {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
         let (w, h, bar) = (960u32, 540u32, 24u32);
         // (a small picture made here: a BMP of slopes)
-        let (bw, bh) = (400u32, 300u32); let mut bmp = b"BM".to_vec();
-        for v in [54 + bw * bh * 4, 0, 54, 40, bw, bh] { bmp.extend(v.to_le_bytes()); } bmp.extend([1, 0, 32, 0]); for v in [0u32; 6] { bmp.extend(v.to_le_bytes()); }
-        for y in 0..bh { for x in 0..bw { bmp.extend([(x * 255 / bw) as u8, (y * 255 / bh) as u8, ((x + y) / 4) as u8, 255]); } }
+        let make = |bw: u32, bh: u32| { let mut bmp = b"BM".to_vec();
+            for v in [54 + bw * bh * 4, 0, 54, 40, bw, bh] { bmp.extend(v.to_le_bytes()); } bmp.extend([1, 0, 32, 0]); for v in [0u32; 6] { bmp.extend(v.to_le_bytes()); }
+            for y in 0..bh { for x in 0..bw { bmp.extend([(x * 255 / bw) as u8, (y * 255 / bh) as u8, ((x + y) / 8) as u8, 255]); } } bmp };
+        let (bmp, tall, wide) = (make(400, 300), make(300, 900), make(1400, 300)); // (the last two: far from the screen's shape)
         for side in 0..4u8 { crate::EDGE_TEST.set(side); let (bx, by, bw2, bh2) = [(0, h - bar, w, bar), (0, 0, w, bar), (0, 0, bar, h), (w - bar, 0, bar, h)][side as usize];
-        for (i, set) in [r#""wallRings":"silk""#, r#""wallDust":"stars","barLook":"clear""#, r#""wallRings":"chrome","wallRingShape":"lines""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear","wallFit":"fit""#, r#""wallpaper":true,"wallLayers":["a"],"wallBeat":"zoom","barLook":"blur""#, r#""wallpaper":true,"wallFit":"stretch""#, r#""wallInk":"water""#, r#""wallInk":"bubble""#].iter().enumerate() {
+        for (i, set) in [r#""wallRings":"silk""#, r#""wallDust":"stars","barLook":"clear""#, r#""wallRings":"chrome","wallRingShape":"lines""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear""#, r#""wallpaper":true,"wallMotion":"drift","barLook":"clear","wallFit":"fit""#, r#""wallpaper":true,"wallLayers":["a"],"wallBeat":"zoom","barLook":"blur""#, r#""wallpaper":true,"wallFit":"stretch""#, r#""wallpaper":true,"wallFit":"pixel""#, r#""wallpaper":true,"wallFit":"pixel","tall":1"#, r#""wallpaper":true,"wallFit":"pixel","wide":1"#, r#""wallInk":"water""#, r#""wallInk":"bubble""#].iter().enumerate() {
             let s = J::parse(&format!(r##"{{"extras":["taskbar"],"accent":"#e8173f","wallDim":20,{set}}}"##));
             assert!(bar_sees(&s, false), "{i}");
             let ((big, a), (small, b)) = (gfx::offscreen(w, h, 1.0).unwrap(), gfx::offscreen(bw2, bh2, 1.0).unwrap());
-            let mut wall = Wall { bytes: bmp.clone(), layers: if set.contains("Layers") { vec![("a".into(), bmp.clone(), None, None)] } else { vec![] }, ..Default::default() };
+            let mut wall = Wall { bytes: if set.contains("tall") { &tall } else if set.contains("wide") { &wide } else { &bmp }.clone(), layers: if set.contains("Layers") { vec![("a".into(), bmp.clone(), None, None)] } else { vec![] }, ..Default::default() };
             let mut under = Under::default();
             for _ in 0..2 { // (twice: the second time the taskbar only refreshes its copy)
                 unsafe { a.BeginDraw(); a.Clear(None); }
                 let sky = sky(&s, false); assert_eq!(sky, set.contains("stars"));
                 assert!(wall.under(&a, w as f32, h as f32, &s, (w, h), false, 0, 90 + i));
                 if sky { wall.over(&a, w as f32, h as f32, &s); }
-                if !crate::nrings::ground(&s, false) && !sky { gfx::radial(&a, rect(0.0, 0.0, w as f32, h as f32), 0.82 * w as f32, 0.52 * h as f32, 0.6 * w as f32, 0.75 * h as f32, D2D1_COLOR_F { a: 0.42, ..gfx::accent(&s) }, 0.7); }
+                if tinted(&s, false) { gfx::radial(&a, rect(0.0, 0.0, w as f32, h as f32), 0.82 * w as f32, 0.52 * h as f32, 0.6 * w as f32, 0.75 * h as f32, D2D1_COLOR_F { a: 0.42, ..gfx::accent(&s) }, 0.7); }
                 unsafe { a.EndDraw(None, None).unwrap(); b.BeginDraw(); b.Clear(None); }
                 assert!(under.draw(&b, w as f32, (bx as f32, by as f32), &s, false, 90 + i));
                 unsafe { b.EndDraw(None, None).unwrap(); }

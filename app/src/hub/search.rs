@@ -189,9 +189,14 @@ fn repeated(name: &str, link: &str, apps: &[String], seen: &mut Vec<(String, Str
     seen.push(it); false
 }
 
+// "Run as administrator" only where it opens something: not the Store apps Windows says no to, web links, or documents (an id that is a path)
+fn can_admin(id: &str, no_admin: &[String]) -> bool {
+    !no_admin.iter().any(|n| n == id) && !id.contains("://") && (!id.contains('\\') || [".exe", ".bat", ".cmd", ".msc"].iter().any(|x| ends_ci(id, x)))
+}
+
 pub fn search(q: &str) -> J {
     let low = q.to_lowercase();
-    let start_apps = st().start_apps.clone();
+    let (start_apps, no_admin) = { let h = st(); (h.start_apps.clone(), h.no_admin.clone()) };
     let words: Vec<&str> = low.split_whitespace().collect();
     // apps: starts with what was typed, then every typed word starts a word of the name ("vs code"), then the text anywhere in it
     let mut hits: Vec<(usize, usize)> = start_apps.iter().enumerate().filter_map(|(i, a)| { let n = a.0.to_lowercase();
@@ -199,7 +204,7 @@ pub fn search(q: &str) -> J {
         Some((r * 1000 + if r == 2 { n.find(&low)?.min(999) } else { 0 }, i)) }).collect();
     hits.sort_by_key(|h| h.0);
     let mut apps: Vec<Found> = hits.iter().take(6).map(|(_, i)| { let a = &start_apps[*i];
-        Found { group: "app", name: a.0.clone(), sub: "App".into(), target: format!("shell:AppsFolder\\{}", a.1), path: None, app_index: Some(*i), admin: true, where_: games::where_of(&a.1) } }).collect();
+        Found { group: "app", name: a.0.clone(), sub: "App".into(), target: format!("shell:AppsFolder\\{}", a.1), path: None, app_index: Some(*i), admin: can_admin(&a.1, &no_admin), where_: games::where_of(&a.1) } }).collect();
     let (q_words, wants_settings): (Vec<&str>, bool) = (words.iter().filter(|w| !FILLER.contains(w)).cloned().collect(), words.iter().any(|w| w.starts_with("setting")));
     let want: &[&str] = if !q_words.is_empty() { &q_words } else if wants_settings { &["settings"] } else { &[] };
     let mut scored: Vec<(i32, usize, bool, &[&str; 3])> = SETTINGS_PAGES.iter().map(|p| (false, p)).chain(TOOLS.iter().map(|p| (true, p))).enumerate().map(|(n, (tool, p))| (fits(want, p[0], p[2]), n, tool, p)).filter(|x| x.0 >= 0).collect();
@@ -241,6 +246,12 @@ pub fn lookup(searches: &[(u64, Vec<Found>)], sid: &str, i: &str) -> Option<Foun
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn administrator_only_where_it_works() {
+        let no = vec!["Calc!App".to_string()];
+        assert!(can_admin("Paint!App", &no) && can_admin(r"{G}\cmd.EXE", &no));
+        assert!(!can_admin("Calc!App", &no) && !can_admin("https://x.y", &no) && !can_admin(r"{G}\readme.txt", &no));
+    }
     // "result N of search S": only the last 6 searches answer, and a bad number finds nothing
     #[test]
     fn open_result_lookup() {

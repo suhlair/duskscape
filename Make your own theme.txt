@@ -70,7 +70,7 @@ the file.
   "blankParts"      A list, any of: "clock", "apps", "music", "sound", "games", "widgets", "folders", "top"
                       (only used with layout "blank": the parts of Home that show).
   "looks"           A list, any of: "glitch", "artcolor", "covers", "big", "contrast", "noline", "nextsong",
-                      "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername"
+                      "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername", "glasscolor"
                       glitch = the cover breaks up for a moment on big beats, artcolor = colours follow the album cover, covers = the same as
                       "gamesView": "covers" (older theme files; a "gamesView" in the file wins),
                       big = larger text and tiles, contrast = high contrast,
@@ -78,15 +78,18 @@ the file.
                       gamecards = matching cards for games without cover art, compactsound = the sound
                       row as two small icons, dotnames = the page dots grow into the page names,
                       noplaytime = no playtime on games, tilenames = app and game names always show
-                      (otherwise only under the mouse), nohovername = no names under the mouse either.
+                      (otherwise only under the mouse), nohovername = no names under the mouse either,
+                      glasscolor = the "glass" taskbar keeps the app icons' own colours (else they are white).
                       Every look switch is switched ON exactly as listed and the others OFF.
-  "barLook"         One of: "", "clear", "blur", "frost", "solid" (duskscape.'s taskbar: "" = the usual one).
-  "barSearch"       The same list: the taskbar's look while the search is open ("" = no change).
+  "barLook"         One of: "", "clear", "blur", "frost", "glass", "solid" (duskscape.'s taskbar: "" = the usual one;
+                      "glass" = a floating round bar with white icons, in 1.0.3 and newer).
+  "barSearch"       The same list without "glass": the taskbar's look while the search is open ("" = no change).
   "barTint"         Colour, or "" (the taskbar's own colour; a light one is darkened until its icons show).
-  "barSee"          A number from 0 to 100 (how much shows through a "clear", "blur" or "frost" taskbar, or
+  "barSee"          A number from 0 to 100 (how much shows through a "clear", "blur", "frost" or "glass" taskbar, or
                       one with its own colour: 100 = the most. duskscape. writes it only when it is not 100;
                       versions of duskscape. from before 24 December 2026 refuse a file that has it).
-  "wallFit"         One of: "fill" (edges cropped), "fit" (shown whole), "stretch", "centre" (its own size).
+  "wallFit"         One of: "fill" (edges cropped), "fit" (shown whole), "stretch", "centre" (its own size),
+                      "pixel" (small pixel pictures and GIFs keep hard edges; duskscape. 1.0.2 and older refuse a file that has it).
   "wallDim"         A number from 0 to 80 (how much darker the wallpaper, video or rings are drawn, percent).
   "wallMotion"      One of: "", "drift" (moves slowly by itself), "mouse" (shifts with the mouse). "" = off.
   "wallBeat"        One of: "", "glow", "zoom", "both" (what the background does on each bass beat).
@@ -95,6 +98,10 @@ the file.
   "wallAscii"       One of: "", "still", "flicker" (the background drawn in small letters; versions of duskscape. before
                       1.0.2 refuse a file that has it).
   "wallAsciiSize"   A number from 6 to 24 (how big those letters are).
+  "wallAsciiVivid"  A number from 20 to 180 (how strong their colours are; 100 is the usual. Versions of duskscape. before
+                      1.0.3 refuse a file that has it).
+  "wallVivid"       A number from 20 to 180 (how strong the background's colours are when it is not in letters; 100 is the usual.
+                      Versions of duskscape. before 1.0.3 refuse a file that has it).
   "wallInk"         One of: "", "water", "bubble" or "edge" (moving ink, or a light round the screen's edge; shown instead of a wallpaper or video;
                       versions of duskscape. before 1.0.1 refuse a file that has it).
   "wallInkCols"     One of: "silver" (silver and gold), "cover" (the song's), "change" (they take turns).
@@ -164,7 +171,8 @@ Settings for each part (all optional; anything else is silently dropped):
 Numbers outside a range are pulled back to the nearest end (radius 999 becomes 60). Avoid "x",
 "y", "w", "h" unless the person asks: they depend on the screen size.
 
-Fonts (only these; they come with Windows):
+Fonts (only these; all but the first come with Windows):
+  "Duskscape Pixel" (pixel letters; 1.0.3 and newer),
   "Segoe UI", "Segoe UI Variable Display", "Bahnschrift", "Arial", "Calibri", "Cambria", "Candara",
   "Consolas", "Cascadia Code", "Comic Sans MS", "Constantia", "Corbel", "Courier New",
   "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Ink Free", "Lucida Console",
