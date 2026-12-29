@@ -3,7 +3,7 @@
 //   devices(capture, id)     the plugged-in outputs (or microphones) as [{id,name,active}]. With an id that is one of
 //                            them, that one becomes the default first (as picking it in Settings does)
 //   recycle_bin(empty)       the Recycle Bin as {count,bytes}; empty: emptied for good first
-//   storage()                what fills C:, as a tree of the big folders (and big files) with their sizes
+//   storage(d)               what fills that drive, as a tree of the big folders (and big files) with their sizes
 //   procs()                  the file names of the programs running now, in lower case (the hub's playtime count)
 use windows::core::{Interface, GUID, HRESULT, IUnknown, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -90,7 +90,7 @@ pub fn recycle_bin(empty: bool) -> String {
     }
 }
 
-// What fills C: (System page > Storage > View storage). Every folder's size counts everything inside it, all the way down;
+// What fills a drive (System page > Storage > View storage). Every folder's size counts everything inside it, all the way down;
 // the answer keeps only folders and files of 256 MB and up, the 14 biggest in each folder, 7 levels deep (the smaller ones
 // still count towards their folder's size). Links and junctions to other folders are not followed, so nothing is counted
 // twice; folders Windows won't let us read are skipped. read_dir on Windows hands over each entry's size with the name,
@@ -128,9 +128,9 @@ fn node_json(n: &Node, out: &mut String) {
     }
     out.push('}');
 }
-pub fn storage() -> String {
+pub fn storage(d: char) -> String {
     let _low = BelowNormal::new();
-    let root = walk(std::path::Path::new("C:\\"), "C:".into(), 0);
+    let root = walk(std::path::Path::new(&format!("{d}:\\")), format!("{d}:"), 0);
     let mut out = String::new();
     node_json(&root, &mut out);
     out

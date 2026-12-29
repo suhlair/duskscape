@@ -70,7 +70,7 @@ the file.
   "blankParts"      A list, any of: "clock", "apps", "music", "sound", "games", "widgets", "folders", "top"
                       (only used with layout "blank": the parts of Home that show).
   "looks"           A list, any of: "glitch", "artcolor", "covers", "big", "contrast", "noline", "nextsong",
-                      "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername", "glasscolor"
+                      "gamecards", "compactsound", "dotnames", "noplaytime", "tilenames", "nohovername", "glasscolor", "glassfit"
                       glitch = the cover breaks up for a moment on big beats, artcolor = colours follow the album cover, covers = the same as
                       "gamesView": "covers" (older theme files; a "gamesView" in the file wins),
                       big = larger text and tiles, contrast = high contrast,
@@ -79,6 +79,7 @@ the file.
                       row as two small icons, dotnames = the page dots grow into the page names,
                       noplaytime = no playtime on games, tilenames = app and game names always show
                       (otherwise only under the mouse), nohovername = no names under the mouse either,
+                      glassfit = the "glass" taskbar is only as wide as what is on it, in the middle.
                       glasscolor = the "glass" taskbar keeps the app icons' own colours (else they are white).
                       Every look switch is switched ON exactly as listed and the others OFF.
   "barLook"         One of: "", "clear", "blur", "frost", "glass", "solid" (duskscape.'s taskbar: "" = the usual one;
@@ -105,6 +106,10 @@ the file.
   "wallInk"         One of: "", "water", "bubble" or "edge" (moving ink, or a light round the screen's edge; shown instead of a wallpaper or video;
                       versions of duskscape. before 1.0.1 refuse a file that has it).
   "wallInkCols"     One of: "silver" (silver and gold), "cover" (the song's), "change" (they take turns).
+  "wallLive"        One of: "", "halo", "strand", "ribbon", "molten", "petal" or "nacre" (a slow moving picture, shown instead of a
+                      wallpaper or video; versions of duskscape. before 1.0.4 refuse a file that has it).
+  "wallLiveCols"    One of: "own" (its own colours), "cover" (turned towards the song's).
+  "wallLiveBeat"    true or false (whether it speeds up with the music).
   "wallRings"       One of: "", "silk", "chrome", "bars" (rings that move with the music. Silk and chrome
                       are shown instead of a wallpaper or video; bars is a circle on top of any background).
   "wallRingShape"   One of: "bands", "lines" (silk and chrome only).

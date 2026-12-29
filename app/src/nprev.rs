@@ -194,7 +194,10 @@ impl Preview {
         crate::anim::to(("prev.hv", h), if lit { 1.0 } else { 0.0 }, crate::nbar::FADE)
     }
 
+    // hidden: its frame's memory goes back, once a minute (main.rs), so going along the icons does not make it again each time
+    pub fn rest(&self) { if let Some((s, ..)) = self.rt.as_ref().filter(|_| !UP.load(Relaxed)) { s.rest(); } }
     pub fn paint(&mut self) {
+        if !UP.load(Relaxed) { return; }
         crate::anim::begin(crate::anim::PREV, 0, false); // (the cards' hover glows are the strip's own)
         let k = self.window.scale_factor() as f32;
         let size = self.window.inner_size();
@@ -202,6 +205,7 @@ impl Preview {
         if self.rt.as_ref().map_or(true, |r| r.1 != k) { self.rt = gfx::surface(self.hwnd, px.0, px.1, k).map(|t| (t, k, px)); self.icons.clear(); } // (pictures belong to the old surface)
         let Some((hrt, _, was)) = self.rt.clone() else { return };
         if was != px { hrt.resize(px.0, px.1); if let Some(r) = self.rt.as_mut() { r.2 = px; } }
+        hrt.wake();
         let rt = hrt.rt();
         if !self.draw_all(&rt, px, k) { self.rt = None; self.icons.clear(); self.window.request_redraw(); }
         if crate::anim::active(crate::anim::PREV) { self.window.request_redraw(); } // (the cards' hover glows, which used to stop half way)

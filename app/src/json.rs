@@ -135,7 +135,9 @@ fn number_keys_first(v: &mut Vec<(String, J)>) {
 }
 fn string(b: &[u8], i: &mut usize, strict: bool) -> Option<J> {
     if b.get(*i) != Some(&b'"') { return None; }
-    *i += 1; let mut out: Vec<u16> = Vec::new(); let mut raw: Vec<u8> = Vec::new();
+    *i += 1;
+    if let Some(n) = b[*i..].iter().position(|c| *c == b'"' || *c == b'\\' || *c < 0x20).filter(|n| b[*i + n] == b'"') { let s = String::from_utf8_lossy(&b[*i..*i + n]).into_owned(); *i += n + 1; return Some(J::Str(s)); } // (nothing to undo in it, as nearly always: one copy, not three; a theme's picture is one text of many MB)
+    let mut out: Vec<u16> = Vec::new(); let mut raw: Vec<u8> = Vec::new();
     let flush = |raw: &mut Vec<u8>, out: &mut Vec<u16>| { out.extend(String::from_utf8_lossy(raw).encode_utf16()); raw.clear(); };
     loop {
         let c = *b.get(*i)?; *i += 1;
@@ -176,6 +178,7 @@ mod tests {
         assert_eq!(j.js(), "{\"2\":[],\"10\":{},\"b\":2,\"a\":[true,null,-0.5,1000,\"q\\\"é\\n\"]}");
         assert_eq!(J::strict("{\"a\":[1,{\"b\":[]}],\"c\":{}}").unwrap().pretty(2), "{\n  \"a\": [\n    1,\n    {\n      \"b\": []\n    }\n  ],\n  \"c\": {}\n}");
         assert_eq!([super::js_num(1e21), super::js_num(1.5e-7), super::js_num(0.85), super::js_num(-0.0), super::js_num(1765000000000.0), super::js_num(f64::NAN)], ["1e+21", "1.5e-7", "0.85", "0", "1765000000000", "null"]);
+        assert_eq!(J::strict("[\"Grüße 😀\",\"\",\"a\\tß\"]").unwrap().js(), "[\"Grüße 😀\",\"\",\"a\\tß\"]"); assert_eq!((J::strict("\"ab"), J::parse("[\"a\tb\"]").at(0).str()), (None, "a\tb"));
         assert_eq!(J::s("a<\u{1}\u{2028}").js(), "\"a<\\u0001\u{2028}\"");
     }
     #[test]

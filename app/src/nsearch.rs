@@ -100,6 +100,7 @@ impl Search {
         }
         self.fonts.as_ref()
     }
+    pub fn rest(&mut self) { if !self.open { self.icons.forget(); } } // (shut: its results' icons and big previews leave the graphics card; their files stay, so opening it asks for nothing. Its shadow is small, and slow to make: kept)
     pub fn forget(&mut self) { self.icons.forget(); self.shadow = None; }   // (a new drawing surface: pictures are made again)
     // open it (the menu button, the Windows key, a letter typed on Home: `first`)
     pub fn show(&mut self, first: &str) -> Vec<Action> {
@@ -191,8 +192,7 @@ impl Search {
         let key = ((dw * k) as u32, (dh * k) as u32);
         if !low && self.shadow.as_ref().map_or(true, |s| s.0 != key) {
             let (sw, sh) = (((dw - 60.0) * k).max(1.0) as u32, ((dh - 60.0) * k).max(1.0) as u32);
-            let (px, pad) = gfx::box_shadow(sw, sh, 0.0, 64.0 * k, rgba(0, 0, 0, 0.65));
-            self.shadow = Some((key, gfx::bitmap(rt, &px, k).map(|b| (b, pad as f32 / k))));
+            self.shadow = Some((key, gfx::soft_shadow(rt, sw, sh, 0.0, 64.0 * k, rgba(0, 0, 0, 0.65), k)));
         }
         if let (Some((_, Some((b, pad)))), false) = (&self.shadow, low) { gfx::draw(rt, b, rect(dx + 30.0 + 34.0 - pad, dy + 30.0 - 24.0 - pad, dw - 60.0 + 2.0 * pad, dh - 60.0 + 2.0 * pad), 1.0); }
         // the panel: near-solid dark glass (color-mix(var(--bg) 70%, #000000f2)), a faint edge, round at the bottom

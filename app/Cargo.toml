@@ -1,6 +1,6 @@
 [package]
 name = "duskscape"
-version = "1.0.3"
+version = "1.1.0"
 edition = "2021"
 
 [dependencies]
@@ -12,7 +12,7 @@ windows = { version = "0.62", features = ["Foundation", "Media_Control", "Storag
   "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Storage_FileSystem",   # (the two Shell ones: the folder picker, ncontrols.rs)
   "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Imaging", "Win32_Graphics_Dxgi_Common",
   "UI_Notifications", "UI_Notifications_Management", "ApplicationModel",   # (these three: Windows' notifications and the app each is from, nnotify.rs)
-  "Win32_Networking", "Win32_Networking_NetworkListManager",
+  "Win32_Networking", "Win32_Networking_NetworkListManager", "Win32_Security_Cryptography",   # (the last: is an update really ours? hub\update.rs)
   "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry",   # (these three: Windows' own desktop menu, nshell.rs)
   "Win32_Media_MediaFoundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi"] }   # (the networking two: is this PC on a network at all? main.rs watch_network. The last four: the video background, decoded on the graphics card, nwall.rs)
 windows-numerics = "0.3.1"   # points and transforms for Direct2D (already part of the build through windows)

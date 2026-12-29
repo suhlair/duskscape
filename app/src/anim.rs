@@ -22,15 +22,16 @@ impl Tween {
     }
 }
 // amp: the "aniv2" setting (Full's movement, with the aniv2 curve); kick: the next `to` is something that moves (`slide`), so it may pull back first
-pub struct Store { tweens: HashMap<u64, Tween>, mode: Mode, quiet: bool, owner: u8, scope: u64, frozen: Option<f32>, amp: bool, kick: bool }
-impl Default for Store { fn default() -> Store { Store { tweens: HashMap::new(), mode: Mode::Full, quiet: false, owner: 0, scope: 0, frozen: None, amp: false, kick: false } } }
+pub struct Store { tweens: HashMap<u64, Tween>, mode: Mode, quiet: bool, owner: u8, scope: u64, frozen: Option<f32>, amp: bool, kick: bool, speed: f32 } // (speed: the "Animation speed" setting, 1 = as made)
+impl Default for Store { fn default() -> Store { Store { tweens: HashMap::new(), mode: Mode::Full, quiet: false, owner: 0, scope: 0, frozen: None, amp: false, kick: false, speed: 1.0 } } }
 impl Store {
     fn still(&self) -> bool { self.mode == Mode::Off || self.quiet }
+    fn takes(&self, secs: f32) -> f32 { (if self.mode == Mode::Subtle { secs * 0.6 } else if self.amp { secs * 1.4 } else { secs }) / self.speed } // (aniv2 takes longer: its burst is under a third of the time)
     fn curve(&self) -> u8 { if !self.amp { 0 } else if self.kick { 2 } else { 1 } }
     // glide towards `target`; the value to draw now. Seen for the first time: already there (nothing animates in from nowhere).
     pub fn to(&mut self, key: u64, target: f32, secs: f32, now: Instant) -> f32 {
         let (owner, still, frozen, curve) = (self.owner, self.still(), self.frozen, self.curve());
-        let secs = if self.mode == Mode::Subtle { secs * 0.6 } else if self.amp { secs * 1.4 } else { secs }; // (aniv2 takes longer: its burst is under a third of the time)
+        let secs = self.takes(secs);
         if self.tweens.len() > 400 { self.tweens.retain(|_, t| !t.done(now) || now.saturating_duration_since(t.at).as_secs_f32() < 1.0); } // (ones settled a while ago are forgotten, not an entrance just set to its start: seen again, they start where they should be)
         let t = self.tweens.entry(key).or_insert(Tween { from: target, to: target, at: now, secs, owner, curve });
         t.owner = owner;
@@ -44,7 +45,7 @@ impl Store {
     // an entrance to 1 like `to`, but how far along it is in TIME (0..1, not eased): for one that waits its turn (`after`)
     fn along(&mut self, key: u64, secs: f32, now: Instant) -> f32 {
         let (owner, still, frozen, curve) = (self.owner, self.still(), self.frozen, self.curve());
-        let secs = if self.mode == Mode::Subtle { secs * 0.6 } else if self.amp { secs * 1.4 } else { secs }; // (aniv2 takes longer: its burst is under a third of the time)
+        let secs = self.takes(secs);
         let t = self.tweens.entry(key).or_insert(Tween { from: 1.0, to: 1.0, at: now, secs, owner, curve });
         t.owner = owner;
         if let Some(p) = frozen { let v = if t.from == 1.0 { 1.0 } else { p }; if p >= 1.0 { t.from = 1.0; t.to = 1.0; } return v; } // (a snapshot: no clock)
@@ -61,6 +62,8 @@ fn key(k: impl Hash) -> u64 { let mut h = std::collections::hash_map::DefaultHas
 
 // the windows that animate (each redraws only for its own)
 pub const HOME: u8 = 1; pub const BAR: u8 = 2; pub const POP: u8 = 3; pub const BACK: u8 = 4; pub const PREV: u8 = 5;
+// ...and one of several alike, by its monitor: a hover on one screen's taskbar had every other screen's drawn again for each of its frames
+pub fn of(kind: u8, monitor: usize) -> u8 { kind + 8 * (monitor as u8 & 31) }
 // A window starts drawing: the tweens asked for from here on are its own, told apart from another screen's at the same
 // spot by `scope` (the page shown); `quiet`: covered by another window or a game, so everything jumps to its end.
 pub fn begin(owner: u8, scope: impl Hash, quiet: bool) { let k = key((owner, scope)); STORE.with(|s| { let mut s = s.borrow_mut(); s.owner = owner; s.quiet = quiet; s.scope = k; }); }
@@ -101,15 +104,12 @@ pub fn wake() -> Option<Instant> { let now = Instant::now(); STORE.with(|s| { le
 pub fn mode() -> Mode { STORE.with(|s| s.borrow().mode) }
 pub fn on() -> bool { STORE.with(|s| { let s = s.borrow(); s.mode != Mode::Off && s.frozen != Some(1.0) }) } // worth preparing an animation at all?
 pub fn freeze(at: f32) { STORE.with(|s| s.borrow_mut().frozen = Some(at.clamp(0.0, 1.0))); }
-// The "Animations" setting; never chosen: Full, or Off where Windows' own "Animation effects" is switched off.
-pub fn set_mode(setting: &str) {
-    #[link(name = "user32")] extern "system" { fn SystemParametersInfoW(action: u32, n: u32, out: *mut i32, flags: u32) -> i32; }
-    let m = match setting {
-        "full" | "aniv2" => Mode::Full, "subtle" => Mode::Subtle, "off" => Mode::Off,
-        _ => { let mut on = 1i32; unsafe { SystemParametersInfoW(0x1042, 0, &mut on, 0) }; if on == 0 { Mode::Off } else { Mode::Full } } // SPI_GETCLIENTAREAANIMATION
-    };
-    STORE.with(|s| { let mut s = s.borrow_mut(); s.mode = m; s.amp = setting == "aniv2"; });
+// The "Animations" setting; never chosen: Full, whatever Windows' own "Animation effects" says (the owner's choice, 2026-12-29).
+pub fn set_mode(setting: &str, speed: &str) {
+    let m = match setting { "subtle" => Mode::Subtle, "off" => Mode::Off, _ => Mode::Full };
+    STORE.with(|s| { let mut s = s.borrow_mut(); s.mode = m; s.amp = setting == "aniv2"; s.speed = speed.parse().unwrap_or(1.0f32).clamp(0.25, 4.0); });
 }
+pub fn speed() -> f32 { STORE.with(|s| s.borrow().speed) } // for code that times itself
 pub fn mode_name() -> &'static str { match mode() { Mode::Full if amp() => "aniv2", Mode::Full => "full", Mode::Subtle => "subtle", Mode::Off => "off" } }
 fn amp() -> bool { STORE.with(|s| s.borrow().amp) }
 // the curve for code that times itself (staggered fly-ins, the toast, the taskbar's slide): aniv2's when that is picked
@@ -151,6 +151,8 @@ pub fn window_alpha(hwnd: isize, a: f32) {
 pub struct Fade { old: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap>, want: Option<f32>, secs: f32, drawn: usize, pub glitch: bool, born: Option<Instant> } // (glitch: Style "Neon", the old frame torn into strips instead of fading)
 impl Fade {
     pub fn reset(&mut self) { self.drawn = 0; self.old = None; } // a new surface: no frame of its own yet (a freed one's address can come back, so `drawn` alone was fooled)
+    pub fn holds(&self) -> bool { self.old.is_some() } // (over, but the old frame is still kept, a trace of it on screen: one more frame lets both go)
+    pub fn at(&self, key: impl Hash) -> f32 { to(key, 1.0, self.secs) } // how far along it is (asked between `begin` and `end`, while it `holds`)
     pub fn hold(&mut self) { self.want = None; self.old = None; } // (a slider being dragged: no fade, or the old frame's knob trailed behind the mouse as after-images)
     pub fn ask(&mut self, secs: f32) { if on() { self.want = Some(self.want.map_or(secs, |s| s.max(secs))); } }
     pub fn begin(&mut self, rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget, key: impl Hash, quiet: bool) {
@@ -201,6 +203,15 @@ pub fn mix(a: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, b: windo
 mod tests {
     use super::*;
     fn ms(n: u64) -> Duration { Duration::from_millis(n) }
+    // the frame drawn once it is over: the old picture let go, nothing of it left on screen
+    #[test]
+    fn a_fade_ends_with_nothing_left() { unsafe {
+        use crate::gfx::{fill, offscreen, rect, rgba}; let all = rect(0.0, 0.0, 16.0, 16.0); let (keep, rt) = offscreen(16, 16, 1.0).unwrap(); let mut f = Fade::default();
+        let frame = |f: &mut Fade, c: u8| { rt.BeginDraw(); begin(77, 0, false); f.begin(&rt, "t.fade", false); fill(&rt, all, 0.0, rgba(c, c, c, 1.0)); f.end(&rt, "t.fade", all); rt.EndDraw(None, None).unwrap(); let mut px = vec![0u8; 1024]; keep.CopyPixels(std::ptr::null(), 64, &mut px).unwrap(); px[0] };
+        frame(&mut f, 0); f.ask(0.1); assert!(!f.holds());
+        let mid = frame(&mut f, 255); assert!(f.holds() && mid < 255, "{mid}"); while active(77) { frame(&mut f, 255); std::thread::sleep(ms(5)); }
+        assert_eq!(frame(&mut f, 255), 255); assert!(!f.holds());
+    } }
     #[test]
     fn frames_fit_the_screen() { let n = |hz: u64, want| nearest(Duration::from_micros(1_000_000 / hz), want); assert_eq!([n(60, 120.0), n(143, 120.0), n(165, 120.0), n(240, 120.0), n(270, 120.0), n(143, 60.0), n(60, 30.0)], [1, 1, 1, 2, 2, 2, 2]); }
     #[test]
@@ -213,6 +224,12 @@ mod tests {
         assert_eq!(s.to(1, 1.0, 0.2, t0 + ms(200)), 1.0);
         assert_eq!(s.to(1, 1.0, 0.2, t0 + ms(5000)), 1.0);
         assert!(!s.active(0, t0 + ms(200)));                    // settled: nothing left to draw
+    }
+    #[test]
+    fn the_speed_setting() {
+        let (mut s, t0) = (Store::default(), Instant::now()); s.speed = 0.5;
+        s.to(1, 0.0, 0.2, t0); s.to(1, 1.0, 0.2, t0);
+        assert!(s.active(0, t0 + ms(390)) && !s.active(0, t0 + ms(410))); // half as fast: twice as long
     }
     #[test]
     fn never_goes_backwards_or_past_the_end() {
@@ -263,6 +280,11 @@ mod tests {
         assert_eq!(glide("t"), 0.0);                            // ...and ends where the wheel put it
         nudge("t", 5.0);
         assert_eq!(glide("t"), 0.0);                            // a touchpad's small step is not slowed
+    }
+    #[test]
+    fn every_monitor_has_an_owner_of_its_own() {
+        let all: std::collections::HashSet<u8> = (0..32).flat_map(|m| [of(BAR, m), of(BACK, m)]).collect();
+        assert!(all.len() == 64 && [HOME, POP, PREV].iter().all(|o| !all.contains(o)));
     }
     #[test]
     fn the_curve_is_an_ease_out() {

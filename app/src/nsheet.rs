@@ -1,6 +1,6 @@
 // ---- perch2's closer looks from the System page, drawn natively (were pages\main\js\extras.js openSheet / openMemory /
 // openStorage and css\system.css #sheet): a card over the page, dimmed behind. "What's using memory": the programs
-// using the most (the hub's /memory, read again every 5s while open). "What's using C:": the big folders (the hub's
+// using the most (the hub's /memory, read again every 5s while open). "What's using D:": a drive's big folders (the hub's
 // /storage, duskscape.exe's walk of the drive), clicked into, each with Open (shown in File Explorer).
 use crate::gfx::{self, hex, rect, rgba, Font};
 use crate::json::J;
@@ -21,7 +21,8 @@ use crate::gfx::lu;
 use crate::nhome::gb;
 
 pub struct Sheet {
-    pub open: Option<Kind>, mem: J, disk: J, at: Vec<String>, waiting: bool, next_read: Instant, asking: bool,
+    pub open: Option<Kind>, pub drive: String, pub room: Option<(f64, f64)>, mem: J, disk: J, // drive: the one looked into; room: its (free, total) GB (None: stats' C: numbers)
+    at: Vec<String>, waiting: bool, next_read: Instant, asking: bool,
     scroll: f32, scroll_max: f32, fonts: Option<Fonts>, spots: Vec<(D2D_RECT_F, Hit)>, pub mouse: Option<(f32, f32)>, down: Option<Hit>,
     shadow: Option<((u32, u32), Option<(ID2D1Bitmap, f32)>)>,
     sure: Option<(String, Instant)>, failed: Option<(String, Instant)>, // End task: the program asked "Sure?", and one that could not be ended (by name: the list re-sorts every 5s)
@@ -29,7 +30,7 @@ pub struct Sheet {
 }
 impl Sheet {
     pub fn new() -> Sheet {
-        Sheet { open: None, mem: J::Null, disk: J::Null, at: vec![], waiting: false, next_read: Instant::now(), asking: false, scroll: 0.0, scroll_max: 0.0, fonts: None, spots: vec![], mouse: None, down: None, shadow: None, sure: None, failed: None, turned: None }
+        Sheet { open: None, drive: "C:".into(), room: None, mem: J::Null, disk: J::Null, at: vec![], waiting: false, next_read: Instant::now(), asking: false, scroll: 0.0, scroll_max: 0.0, fonts: None, spots: vec![], mouse: None, down: None, shadow: None, sure: None, failed: None, turned: None }
     }
     pub fn forget(&mut self) { self.shadow = None; }
     pub fn show(&mut self, k: Kind, fresh: bool) -> Vec<Action> {
@@ -38,9 +39,15 @@ impl Sheet {
             Kind::Mem => { self.waiting = self.mem == J::Null; self.next_read = Instant::now() + Duration::from_secs(5); self.asking = true; vec![Action::Ask("h:mem".into(), "/memory".into(), false), Action::Redraw] }
             Kind::Disk => {
                 self.waiting = fresh || !matches!(self.disk, J::Obj(_)); self.at.clear();   // ("Scan again": say it is walking, not show the old tree as if done)   // (asked again every time: the hub caches for 10 minutes itself; the old answer stays up meanwhile)
-                vec![Action::Ask("h:disk".into(), if fresh { "/storage?fresh".into() } else { "/storage".into() }, false), Action::Redraw]
+                vec![Action::Ask("h:disk".into(), format!("/storage?d={}{}", &self.drive[..1], if fresh { "&fresh" } else { "" }), false), Action::Redraw]
             }
         }
+    }
+    // a drive's closer look (another drive than before: its old tree is not this one's)
+    pub fn show_disk(&mut self, d: &str, room: Option<(f64, f64)>, fresh: bool) -> Vec<Action> {
+        if d != self.drive { self.disk = J::Null; self.at.clear(); }
+        self.drive = d.into(); self.room = room;
+        self.show(Kind::Disk, fresh)
     }
     pub fn close(&mut self) { self.open = None; }
     pub fn on_net(&mut self, what: &str, body: Vec<u8>) -> bool {
@@ -48,7 +55,8 @@ impl Sheet {
         match what {
             "mem" => { self.asking = false; if j != J::Null { self.mem = j; } if self.open == Some(Kind::Mem) { self.waiting = false; } }
             w if w.starts_with("ended:") => { if body.is_empty() { self.failed = Some((w[6..].to_string(), Instant::now())); } self.next_read = Instant::now(); } // (read again at once: it is gone, or says it could not be)
-            "disk" => { if self.open == Some(Kind::Disk) { self.waiting = false; } self.disk = if j.get("s") != &J::Null { j } else { J::Str("failed".into()) };
+            "disk" => { if !j.get("n").str().is_empty() && j.get("n").str() != self.drive { return true; } // (a late answer for another drive)
+                if self.open == Some(Kind::Disk) { self.waiting = false; } self.disk = if j.get("s") != &J::Null { j } else { J::Str("failed".into()) };
                 let mut n = &self.disk; let found = self.at.iter().take_while(|p| match n.get("c").arr().iter().find(|k| k.get("n").str() == p.as_str()) { Some(k) => { n = k; true } None => false }).count();
                 if found < self.at.len() { self.at.truncate(found); self.scroll = 0.0; }   // (the folder being looked in is not in the new list: up to the nearest one that is)
             }
@@ -90,14 +98,14 @@ impl Sheet {
         struct Row { icon: Option<(&'static str, bool)>, name: String, extra: String, size: String, part: f32, dim: bool, deep: bool, open: bool, end: Option<&'static str> }
         let mut rows: Vec<Row> = vec![];
         let mut crumbs: Vec<String> = vec![];
-        let (title, sum): (&str, String);
-        let mut wait: Option<&str> = None;
+        let (title, sum): (String, String);
+        let mut wait: Option<String> = None;
         match kind {
             Kind::Mem => {
-                title = "What's using memory";
+                title = "What's using memory".into();
                 let total = if stats.get("ramTotal").num() > 0.0 { stats.get("ramTotal").num() } else { 16.0 } * 1073741824.0;
                 sum = if stats != &J::Null { format!("{} of {} GB in use. The bars are out of all your memory.", stats.get("ramGb").num(), stats.get("ramTotal").num()) } else { String::new() };
-                if self.waiting { wait = Some("Checking\u{2026}"); }
+                if self.waiting { wait = Some("Checking\u{2026}".into()); }
                 for p in self.mem.arr() {
                     let c = p.get("c").num();
                     let n = p.get("n").str().to_lowercase(); let was = |s: &Option<(String, Instant)>| s.as_ref().is_some_and(|s| s.0 == n);
@@ -107,14 +115,15 @@ impl Sheet {
                 }
             }
             Kind::Disk => {
-                title = "What's using C:";
-                if self.waiting { wait = Some("Going through everything on C:. The first look can take up to a minute."); sum = String::new(); }
-                else if self.disk.str() == "failed" { wait = Some("Couldn't look through C: just now. Try again in a moment."); sum = String::new(); }
+                let d = &self.drive;
+                title = format!("What's using {d}");
+                if self.waiting { wait = Some(format!("Going through everything on {d}. The first look can take up to a minute.")); sum = String::new(); }
+                else if self.disk.str() == "failed" { wait = Some(format!("Couldn't look through {d} just now. Try again in a moment.")); sum = String::new(); }
                 else {
                     let node = self.node().clone();
-                    crumbs = std::iter::once("C:".to_string()).chain(self.at.iter().cloned()).collect();
+                    crumbs = std::iter::once(d.clone()).chain(self.at.iter().cloned()).collect();
                     let s = node.get("s").num();
-                    sum = format!("{} in here{}. Click a folder to look inside it.", gb(s), if self.at.is_empty() && stats.get("diskTotal").num() > 0.0 { format!(" \u{b7} {} GB free of {} GB", stats.get("diskFree").num(), stats.get("diskTotal").num()) } else { String::new() });
+                    sum = format!("{} in here{}. Click a folder to look inside it.", gb(s), match self.room.or_else(|| (stats.get("diskTotal").num() > 0.0).then(|| (stats.get("diskFree").num(), stats.get("diskTotal").num()))) { Some((free, total)) if self.at.is_empty() => format!(" \u{b7} {free} GB free of {total} GB"), _ => String::new() });
                     let kids = node.get("c").arr();
                     for kd in kids {
                         let deep = kd.get("c") != &J::Null;
@@ -133,8 +142,7 @@ impl Sheet {
         // its shadow (0 30px 90px #000a), made once for its size
         let key = ((cw * k) as u32, (ch * k) as u32);
         if self.shadow.as_ref().map_or(true, |s| s.0 != key) {
-            let (px, pad) = gfx::box_shadow((cw * k) as u32, (ch * k) as u32, 20.0 * k, 45.0 * k, rgba(0, 0, 0, 0.67));
-            self.shadow = Some((key, gfx::bitmap(rt, &px, k).map(|b| (b, pad as f32 / k))));
+            self.shadow = Some((key, gfx::soft_shadow(rt, key.0, key.1, 20.0 * k, 45.0 * k, rgba(0, 0, 0, 0.67), k)));
         }
         if let Some((_, Some((b, pad)))) = &self.shadow { gfx::draw(rt, b, rect(card.left - pad, card.top + 30.0 - pad, cw + 2.0 * pad, ch + 2.0 * pad), 1.0); }
         gfx::fill(rt, card, 20.0, hex("#141417", 1.0)); gfx::border(rt, card, 20.0, hex("#ffffff17", 1.0));
@@ -155,7 +163,7 @@ impl Sheet {
             small_btn(rt, ar, "Scan again", hov == Some(Hit::Again)); self.spots.push((ar, Hit::Again));
             tr = ar.left - 10.0;
         }
-        if let Some(l) = gfx::line(&f.title, title, tr - hx, lu(25.2), 0.0) { gfx::text(rt, &l, hx, hy + (34.0 - lu(25.2)) / 2.0, gfx::c_text()); }
+        if let Some(l) = gfx::line(&f.title, &title, tr - hx, lu(25.2), 0.0) { gfx::text(rt, &l, hx, hy + (34.0 - lu(25.2)) / 2.0, gfx::c_text()); }
         // the body, scrolled inside the card
         let body = rect(card.left + 1.0, card.top + 62.0 + 1.0, cw - 2.0, ch - 62.0 - 2.0);
         unsafe { rt.PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
@@ -168,7 +176,7 @@ impl Sheet {
             let cy = y + 30.0 + 11.0;
             gfx::ring(rt, rect(x0, cy - 9.0, 18.0, 18.0), 2.0, hex("#ffffff24", 1.0));
             gfx::fill(rt, rect(x0 + 5.0, cy - 9.0, 8.0, 2.0), 1.0, acc); // (the spinner's lit part: still)
-            if let Some((l, _)) = gfx::lines(&f.wait, t, iw - 30.0, lu(19.6), 0.0, 3) { gfx::text(rt, &l, x0 + 30.0, cy - lu(19.6) / 2.0, gfx::c_dim()); }
+            if let Some((l, _)) = gfx::lines(&f.wait, &t, iw - 30.0, lu(19.6), 0.0, 3) { gfx::text(rt, &l, x0 + 30.0, cy - lu(19.6) / 2.0, gfx::c_dim()); }
         } else {
             if !crumbs.is_empty() { // C: › Users › you: each goes back there
                 let mut cx = x0;
@@ -257,7 +265,7 @@ impl Sheet {
             }
             Some(Hit::Open(i)) => {
                 let Some(kd) = self.node().get("c").arr().get(i).cloned() else { return vec![] };
-                let path: Vec<J> = self.at.iter().cloned().chain(std::iter::once(kd.get("n").str().to_string())).map(J::Str).collect();
+                let path: Vec<J> = std::iter::once(self.drive.clone()).chain(self.at.iter().cloned()).chain(std::iter::once(kd.get("n").str().to_string())).map(J::Str).collect();
                 vec![Action::Send(format!("h:opened:{}", kd.get("n").str()), "/storage/open".into(), J::Arr(path).js()), Action::Toast(format!("Opening {}", kd.get("n").str()))]
             }
             Some(Hit::End(i)) => { // the hub ends every process of that program; it asks twice, like the System page's End
@@ -282,6 +290,12 @@ mod tests {
         s.on_net("disk", br#"{"s":9,"c":[{"n":"Users","s":8,"c":[{"n":"me","s":7,"c":[{"n":"new","s":6}]}]}]}"#.to_vec());
         assert_eq!(s.at, ["Users", "me"]); assert_eq!(s.node().get("s").num(), 7.0);
         s.on_net("disk", br#"{"s":9,"c":[{"n":"Users","s":8,"c":[{"n":"me","s":7}]}]}"#.to_vec()); assert_eq!(s.at, ["Users", "me"]);   // still there: stays
+    }
+    #[test]
+    fn a_late_answer_for_another_drive_is_ignored() {
+        let mut s = Sheet::new(); s.show_disk("D:", None, false);
+        s.on_net("disk", br#"{"n":"C:","s":9}"#.to_vec()); assert!(s.waiting && s.disk == J::Null);
+        s.on_net("disk", br#"{"n":"D:","s":5}"#.to_vec()); assert!(!s.waiting && s.node().get("s").num() == 5.0);
     }
     #[test]
     fn a_double_click_opens_only_one_thing() {

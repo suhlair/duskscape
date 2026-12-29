@@ -11,7 +11,7 @@ your music, games, apps and PC stats in one place, coloured by the album you are
 
 Windows 11. Free. Everything stays on your PC: duskscape. goes online only for four things. Three are off until you
 switch them on: the weather on Home (the town you typed goes to Open-Meteo), album covers in Spotify's queue (song names go to Deezer), lyrics (the song's name and artist go to LRCLIB). The fourth is on from the start, and you can turn it off in the first setup, on the notice itself or in Settings > General:
-"Tell me when there's a new version" (it asks GitHub for the newest version's number when duskscape. starts, then once a day). It never downloads or installs an update by itself.
+"Tell me when there's a new version" (it asks GitHub for the newest version's number when duskscape. starts, then once a day). It never downloads or installs an update by itself: only when you click Update, and only a file that carries our own update stamp (separate from the Windows signature, which duskscape. doesn't have).
 
 ## What it does
 
@@ -26,7 +26,7 @@ switch them on: the weather on Home (the town you typed goes to Open-Meteo), alb
   search index, with previews, "Run as administrator" and "Open file location". Right-click a result for the same.
 - **Taskbar** (optional): pinned and open apps as icons, live previews when you hover, right-click menu. The Windows
   taskbar is only hidden while duskscape.'s is on, and comes back by itself if duskscape. ever stops.
-  It can sit on any side of the screen, in three sizes. Looks: see-through, blurred, frosted, solid, or a floating "Glass" bar with white or full-colour icons.
+  It can sit on any side of the screen, in three sizes. Looks: see-through, blurred, frosted, solid, or a floating "Glass" bar with white or full-colour icons, as wide as the screen or only as wide as your apps.
 - **Right-click the background** for new folder, display settings, Personalize, Terminal, duskscape.'s settings and
   Close duskscape. "Show more options" is Windows' own desktop menu (View, Sort by, New, what other programs add), in the same look.
 - **Second monitor**: shows the backdrop with a "Move duskscape. here" button.
@@ -38,6 +38,7 @@ switch them on: the weather on Home (the town you typed goes to Open-Meteo), alb
 - **Layouts**: eight arrangements of the Home page to pick from: Cover, Minimal, Stage, Headline, Focus, Edge, Picture, and Empty (you add the parts you want).
 - **Backgrounds**: a picture, slideshow, video or GIF of your own (with a speed slider), music rings, moving ink or rain on the glass,
   and any of them drawn in small letters (ASCII). Pixel art can stay sharp. Right-click the background on Home for brightness and colour vibrancy sliders.
+- **Mouse cursor**: a cyberpunk set, or any cursor pack of your own from a folder. Off brings back the one you had.
 - **Style**: Mix (the album colour behind everything), Solid (one flat colour) and Neon.
 - **Themes**: pick one of 21 ready-made looks (each shown before it is used, and easy to undo), save your whole look as one file to share, or load someone else's.
 - **First-run setup**: a few short pages to pick a look, a layout, the music player and the taskbar, each shown on the screen as you pick it. duskscape. finds your apps, Steam games and folders by itself; "Change" shows the list.
@@ -59,7 +60,7 @@ switch them on: the weather on Home (the town you typed goes to Open-Meteo), alb
 duskscape.'s own taskbar takes the place of Windows' (with the apps you have pinned there) unless you untick it in the setup; switch it any time in Settings > Taskbar.
 
 - **Close it:** right-click the background, or the power button in the top-right corner, then **Close duskscape.**
-- **Update it:** open a newer duskscape-setup.exe. Your settings stay.
+- **Update it:** click "Version ... is out" at the top of the screen, then **Update now**. Or open a newer duskscape-setup.exe yourself (versions before 1.1.0 have no Update button). Your settings stay.
 - **Remove it:** Windows Settings > Apps > Installed apps > duskscape. > Uninstall. It asks whether to delete your settings too.
 
 ## Make it yours

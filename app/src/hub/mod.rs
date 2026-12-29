@@ -13,6 +13,8 @@
 // Wooting, no taskbar change (scripts\check-screens.js uses it on a copy of the data).
 pub mod util;
 mod backup;
+pub mod desktop; // "Bring my old desktop to Home"
+pub mod cursors; // Settings > General > Mouse cursor
 mod games;
 mod lyrics; // the playing song's words, with their times (LRCLIB)
 pub mod look;
@@ -20,6 +22,7 @@ mod routes;
 mod search;
 mod settings; pub use settings::FPS; #[cfg(test)] pub use settings::speed_ok;
 pub mod system;
+pub mod update;
 
 use crate::json::J;
 use std::collections::HashMap;
@@ -42,6 +45,7 @@ static PORT: AtomicU16 = AtomicU16::new(4777);
 // Where things live (README.md shows the folder layout). data\ holds everything personal and is never published.
 pub fn root() -> &'static str { ROOT.get().map_or(".", |s| s.as_str()) }
 pub fn set_root(r: String) { let _ = ROOT.set(r); } // (removing duskscape. needs the folders without a running hub: ninstall.rs)
+pub fn rooted() -> bool { ROOT.get().is_some() } // (not in a snapshot run, which only asks a hub)
 pub fn data(name: &str) -> String { util::join(&[root(), "data", name]) }
 pub fn script(name: &str) -> String { util::join(&[root(), "scripts", name]) }
 pub fn icon(id: &str) -> String { util::join(&[root(), "data", "icons", &format!("{id}.png")]) }
@@ -55,7 +59,7 @@ pub struct Hub {
     pub settings: J,                       // data\settings.json (settings.rs)
     pub cfg: J,                            // config\apps.json
     pub items: Vec<J>,                     // cfg's apps, games, folders and tools, with %NAMES% in their paths filled in
-    pub start_apps: Vec<(String, String)>, // every app in the Start menu: (name, AppID), read once at start
+    pub start_apps: Vec<(String, String)>, // every app in the Start menu: (name, AppID)
     pub no_admin: Vec<String>,             // AppIDs of Store apps Windows cannot "Run as administrator"
     pub live_accent: String,               // colour of the album cover now playing (never saved)
     pub live_view: J,                      // the main screen right now: { page, art, song } (never saved)
@@ -67,7 +71,6 @@ pub struct Hub {
     pub searches: Vec<(u64, Vec<search::Found>)>, // the last few result lists, so a click can say "result 3 of search 12"
     pub search_no: u64,
     pub scan: (u64, Vec<(String, Option<usize>)>), // the scan on screen: its number and files, each with its group of copies (duplicates only)
-    pub storage: (Option<Instant>, Option<String>), // what fills C:, and when it was worked out
     pub weather: (String, Option<Instant>, J),
     pub cover_cache: HashMap<String, Option<Vec<u8>>>, // queue covers from Deezer, for this run
     pub games: games::Games,
@@ -169,9 +172,53 @@ fn new_hub(cfg: J) -> Hub {
     let items = settings::list_items(&cfg);
     Hub {
         settings: settings::load(), cfg, items, start_apps: vec![], no_admin: vec![], live_accent: String::new(), live_view: J::Obj(vec![]), song: J::Obj(vec![("none".into(), J::Bool(true))]),
-        queue: J::Arr(vec![]), app_vols: J::Arr(vec![]), proc_list: J::Arr(vec![]), mem_list: vec![], searches: vec![], search_no: 0, scan: (0, vec![]), storage: (None, None),
+        queue: J::Arr(vec![]), app_vols: J::Arr(vec![]), proc_list: J::Arr(vec![]), mem_list: vec![], searches: vec![], search_no: 0, scan: (0, vec![]),
         weather: (String::new(), None, J::Null), cover_cache: HashMap::new(), games: games::Games::load(), pins: system::Pins::default(), detected: None, picking: false, cpu: system::cpu_times(),
     }
+}
+// Windows says when an app was installed or removed: something changed in a Start menu folder, or among the Store apps' own folders.
+// Reading the whole list starts PowerShell, so it is not done on a timer (it was: every 10 minutes, all day).
+#[link(name = "kernel32")]
+extern "system" { fn FindFirstChangeNotificationW(dir: *const u16, inside: i32, what: u32) -> isize; fn FindNextChangeNotification(h: isize) -> i32; fn WaitForMultipleObjects(n: u32, h: *const isize, all: i32, ms: u32) -> u32; }
+struct AppNews { hands: Vec<isize>, again: bool }
+impl AppNews {
+    fn new() -> Self {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        let menu = r"\Microsoft\Windows\Start Menu";
+        Self::on(&[(var("APPDATA") + menu, true), (var("ProgramData") + menu, true), (var("LOCALAPPDATA") + r"\Packages", false)])
+    }
+    fn on(dirs: &[(String, bool)]) -> Self {
+        let hands = dirs.iter().map(|(d, inside)| { let d: Vec<u16> = d.encode_utf16().chain([0]).collect(); unsafe { FindFirstChangeNotificationW(d.as_ptr(), *inside as i32, if *inside { 0x13 } else { 3 }) } }).collect::<Vec<_>>(); // 3 = a file or folder made, renamed or gone; 0x10 = or saved over (an update can point its shortcut somewhere else)
+        if hands.iter().any(|h| *h == -1) { return Self { hands: vec![], again: false }; } // (one of them can't be watched: the old timer, below)
+        Self { hands, again: true } // (read once more 2 minutes after the start: right at sign-in Windows may not know every app yet)
+    }
+    // did something change within this time?
+    fn changed(&self, within: Duration) -> bool {
+        let n = self.hands.len() as u32;
+        unsafe { WaitForMultipleObjects(n, self.hands.as_ptr(), 0, within.as_millis() as u32) < n }
+    }
+    fn listen_again(&self) { for h in &self.hands { if unsafe { WaitForMultipleObjects(1, h, 0, 0) } == 0 { unsafe { FindNextChangeNotification(*h) }; } } }
+    // Back when the list should be read again: 10 seconds after a change (an installer makes several), but never within 2 minutes of the
+    // last read; once more 2 minutes after that (a Store app's folder can come before the app is ready); and every 6 hours whatever happens.
+    fn wait(&mut self, read_at: Instant) {
+        if self.hands.is_empty() { std::thread::sleep(Duration::from_secs(600)); return; }
+        let changed = self.changed(Duration::from_secs(if self.again { 120 } else { 6 * 3600 }));
+        self.again = changed;
+        std::thread::sleep(Duration::from_secs(if changed { 10 } else { 0 }).max(Duration::from_secs(120).saturating_sub(read_at.elapsed()))); // (the 2 minutes also if the wait itself ever fails)
+        if changed { self.listen_again(); }
+    }
+}
+#[test]
+fn a_new_app_is_noticed() {
+    let dir = std::env::temp_dir().join(format!("duskscape-news-{}", std::process::id())); std::fs::create_dir_all(dir.join("in")).unwrap();
+    let news = AppNews::on(&[(dir.to_string_lossy().into(), true)]); let soon = Duration::from_millis(300);
+    assert!(!news.changed(soon)); // nothing yet
+    std::fs::write(dir.join("in").join("a.lnk"), "x").unwrap();
+    assert!(news.changed(Duration::from_secs(5))); news.listen_again(); while news.changed(soon) { news.listen_again(); } // (settles)
+    std::fs::remove_file(dir.join("in").join("a.lnk")).unwrap();
+    assert!(news.changed(Duration::from_secs(5))); // and heard a second time
+    assert!(AppNews::on(&[("Z:\\no such folder".into(), true)]).hands.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 // Starts the hub: false if the port is taken (duskscape. is running already). `tell` hands "look" / "song" / "reveal" / "quit"
 // to the windows (None: there are none).
@@ -189,15 +236,16 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
     // a crash's reason goes in data\hub-crash.log (one request failing does not end duskscape.: only its own thread)
     std::panic::set_hook(Box::new(|why| log_crash(&why.to_string())));
     std::thread::spawn(move || for conn in listener.incoming().flatten() { std::thread::spawn(move || { unsafe { com() }; answer(conn); }); });
-    // Every app in your Start menu (same list Windows search uses for apps), read at start, then again every 10 minutes (every 5 seconds until a read works), so apps installed later show up.
-    std::thread::spawn(|| loop {
+    // Every app in your Start menu (same list Windows search uses for apps), read at start (every 5 seconds until a read works), then when an app comes or goes (AppNews).
+    std::thread::spawn(|| { let mut news = AppNews::new(); loop {
+        let read_at = Instant::now();
         let (_, out) = util::ps(&["-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a = @(Get-StartApps | Sort-Object Name); $n = @((New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items() | Where-Object { $_.ExtendedProperty('System.AppUserModel.HostEnvironment') -eq 1 } | ForEach-Object { $_.Path }); ConvertTo-Json @{a=$a;n=$n} -Compress"], &[], 60000);   // (the lock is not held during this run)
         let read = J::strict(out.trim_start_matches('\u{feff}')).unwrap_or(J::Null);
         let apps: Vec<(String, String)> = read.get("a").arr().iter().map(|a| (a.get("Name").str().to_string(), a.get("AppID").str().to_string())).collect();
         let ok = !apps.is_empty();
         if ok { let no_admin = read.get("n").arr().iter().map(|x| x.str().to_string()).collect(); let mut h = st(); h.start_apps = apps; h.no_admin = no_admin; }
-        std::thread::sleep(Duration::from_secs(if ok { 600 } else { 5 }));
-    });
+        if ok { news.wait(read_at); } else { std::thread::sleep(Duration::from_secs(5)); }
+    } });
     std::thread::spawn(|| { games::steam_path(); });   // look Steam up once at start, so steam_dir can answer straight away
     // search-result and preview icons (c-, t-, s-, x-) are only a cache: forget the ones not touched for 30 days (taskbar pins are t-... and are made again when missing)
     std::thread::spawn(|| { let old = Duration::from_secs(30 * 86400); for f in util::names(&util::join(&[self::root(), "data", "icons"])).unwrap_or_default() {
@@ -235,7 +283,7 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
         std::thread::sleep(Duration::from_secs(20));
         for k in ["tweaks", "startup", "audio", "mic"] { remembered(k); std::thread::sleep(Duration::from_secs(4)); }
     });
-    std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(60)); games::play_tick(util::now_ms()); system::update_tick(); });
+    std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(60)); games::play_tick(util::now_ms()); system::update_tick(); update::tidy(); });
     true
 }
 // Closing on purpose ("Close duskscape."): data\quit.flag tells the watchdog not to start duskscape. again. The windows hand a
@@ -385,6 +433,12 @@ mod tests {
         for (on, want) in [(true, r#"["queue","taskbar"]"#), (true, r#"["queue","taskbar"]"#), (false, r#"["queue"]"#)] {
             assert_eq!((code("/setup", format!(r#"{{"apps":[],"games":[],"folders":[],"bar":{on}}}"#)), now("extras").js().as_str()), (200, want));
         }
+        // a desktop file's tile is on Home, hiding takes it off, and removing it leaves the real file alone
+        let real = d.join("note.txt"); std::fs::write(&real, "x").unwrap();
+        st().settings.put("files", super::J::Arr(vec![super::util::obj(vec![("id", super::J::s("f-note")), ("name", super::J::s("note.txt")), ("run", super::J::Str(real.to_string_lossy().into_owned()))])])); st().settings.put("hidden", j("[]"));
+        let listed = || ask(true, "/home.json", b"").get("files").arr().len();
+        assert_eq!(listed(), 1); st().settings.put("hidden", j(r#"["f-note"]"#)); assert_eq!(listed(), 0);
+        assert!(!post("/file/remove/f-note", String::new()) && now("files").arr().is_empty() && real.exists());
         // a hidden game added again is shown again, by the id it is there under
         let game = d.join("a.lnk"); std::fs::write(&game, "x").unwrap(); let p = super::J::Str(game.to_string_lossy().into_owned());
         st().settings.put("games", super::J::Arr(vec![super::util::obj(vec![("id", super::J::s("g-mine")), ("name", super::J::s("A")), ("run", p.clone())])])); st().settings.put("hidden", super::J::Arr(vec![super::J::s("g-mine"), super::J::s("other")]));

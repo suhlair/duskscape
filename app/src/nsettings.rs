@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1RenderTarget};
 
 const FOLDER: &str = "M3 6a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";   // (core.js ICON.folder)
-const GROUPS: [&str; 3] = ["apps", "games", "folders"];
+const GROUPS: [&str; 5] = ["apps", "games", "folders", "", "files"]; // (3 is the taskbar's pins, which are not in the prefs)
 
 #[derive(Clone, PartialEq)]
 enum Hit { Pick(&'static str, String), Show(usize, usize), Up(usize, usize), Down(usize, usize), Remove(usize, usize), Button(&'static str, usize), City }
@@ -139,10 +139,12 @@ impl Settings {
             }
             // (layout Empty: Home ignores this list then; the other pages' music bar does not)
             "sections" => if s.get("layout").str() == "blank" { vec![Block::P("The Empty layout gets its parts in Edit look, under Add. This one is for the other pages."), Block::Picks("sections", picks(&[("music", "Music bar")], &|v| !has("hiddenSections", v)))] }
-                else { vec![Block::P("Show on Home"), Block::Picks("sections", picks(if crate::nhome::panels(s) { &[("games", "Games"), ("music", "Music"), ("folders", "Folders")] } else { &[("games", "Games"), ("music", "Music"), ("sound", "Sound"), ("folders", "Folders")] }, &|v| !has("hiddenSections", v)))] },
+                else { vec![Block::P("Show on Home"), Block::Picks("sections", picks(if s.get("layout").str() == "picture" { &[("games", "Games"), ("music", "Music"), ("folders", "Folders"), ("files", "Files"), ("clock", "Clock"), ("cover", "Album cover"), ("apps", "Apps"), ("corner", "Bottom left corner")] } else if crate::nhome::panels(s) { &[("games", "Games"), ("music", "Music"), ("folders", "Folders"), ("files", "Files"), ("clock", "Clock"), ("cover", "Album cover"), ("apps", "Apps")] } else { &[("games", "Games"), ("music", "Music"), ("sound", "Sound"), ("folders", "Folders"), ("files", "Files"), ("clock", "Clock"), ("cover", "Album cover"), ("apps", "Apps")] }, &|v| !has("hiddenSections", v)))] },
             "apps" => vec![Block::Tiles(0), Block::Wide("addapp", "Add an app\u{2026}".into())],
             "games" => vec![Block::Tiles(1)],
             "folders" => vec![Block::P("The first one is the button at the bottom of Home."), Block::Tiles(2), Block::Wide("addfolder", "Add a folder\u{2026}".into())],
+            "files" => if s.get("files").arr().is_empty() { vec![Block::P("Nothing here yet. Add files or folders below, or bring over your old desktop in Settings > Home."), Block::Wide("homefile", "Add a file\u{2026}".into()), Block::Wide("homedir", "Add a folder\u{2026}".into())] }
+                else { vec![Block::P("Files and folders on Home. Removing one here never deletes the real file."), Block::Tiles(4), Block::Wide("homefile", "Add a file\u{2026}".into()), Block::Wide("homedir", "Add a folder\u{2026}".into())] },
             "barauto" => vec![Block::P("Hide the taskbar only on these pages"), Block::Picks("barauto", self.prefs.get("pages").arr().iter().map(|p| (p.at(0).str().to_string(), p.at(1).str().to_string(), has("barAuto", p.at(0).str()))).collect())],
             "pins" => vec![Block::P("To pin an app, open it and right-click its icon on the taskbar."), Block::Tiles(3), Block::Wide("resetpins", if self.pins_sure.is_some() { "Click again to go back to Windows' pins" } else { "Use Windows' pins again" }.into())],
             "gameclose" => {
@@ -168,7 +170,7 @@ impl Settings {
         if g == 3 { return self.pins.iter().enumerate().map(|(i, n)| (format!("barpin{i}"), n.clone(), true, true)).collect(); } // (the taskbar's pins: always shown, by place)
         let order = s.get("order").arr();
         let rank = |id: &str| order.iter().position(|o| o.str() == id).unwrap_or(1_000_000);
-        let mut v: Vec<(String, String, bool, bool)> = self.prefs.get(GROUPS[g]).arr().iter().map(|a| { let id = a.get("id").str().to_string(); (id.clone(), a.get("name").str().to_string(), !s.get("hidden").has_str(&id), a.get("mine").truthy()) }).collect();
+        let mut v: Vec<(String, String, bool, bool)> = self.prefs.get(GROUPS[g]).arr().iter().map(|a| { let id = a.get("id").str().to_string(); (id.clone(), a.get("name").str().to_string(), !s.get("hidden").has_str(&id), g == 4 || a.get("mine").truthy()) }).collect(); // (every file can be taken off Home)
         v.sort_by_key(|t| rank(&t.0)); // (stable: never moved keep their own order, after the moved ones)
         v
     }
@@ -179,7 +181,7 @@ impl Settings {
         out.append(&mut self.later);
         self.spots.clear();
         // the tiles' list is read again when tiles were added or taken away (and the folders to scan: they go by their place in the hub's list)
-        let key = format!("{}|{}|{}", s.get("pinned").arr().len(), s.get("games").arr().len(), s.get("folders").arr().len());
+        let key = format!("{}|{}|{}|{}", s.get("pinned").arr().len(), s.get("games").arr().len(), s.get("folders").arr().len(), s.get("files").arr().len());
         if key != self.prefs_key { if !self.prefs_key.is_empty() { out.push(Action::Ask("s:set:prefs".into(), "/prefs.json".into(), false)); out.push(Action::Ask("s:set:roots".into(), "/scan/roots".into(), false)); } self.prefs_key = key; }
         // the taskbar's pins are read at first, and again when they changed (here, or on the bar itself)
         let key = format!("{}{}{}", s.get("barPins").js(), s.get("barHidden").js(), s.get("barOrder").js());
@@ -439,7 +441,7 @@ impl Settings {
             }
             Hit::Remove(g, i) => {
                 let Some(t) = self.tiles(s, g).get(i).cloned() else { return vec![] };
-                let path = match g { 0 => "/unpin/", 1 => "/game/remove/", _ => "/folder/remove/" };
+                let path = match g { 0 => "/unpin/", 1 => "/game/remove/", 4 => "/file/remove/", _ => "/folder/remove/" };
                 vec![Action::Ask("settings".into(), format!("{path}{}", t.0), true)]
             }
             Hit::Button(b, n) => self.button(b, n, s),
@@ -450,8 +452,10 @@ impl Settings {
             match b {
                 "startup" => vec![Action::Ask("s:set:startup".into(), format!("/startup/{}", if self.startup() { "off" } else { "on" }), true)],
                 "addapp" => vec![Action::AppsTab],
+                "updatenow" => vec![Action::Ask("s:set:sent".into(), "/update/get".into(), true), Action::Opened("duskscape. closes and opens again when it's ready".into())],
                 "update" => vec![Action::Ask("s:set:sent".into(), "/update/open".into(), true), Action::Opened("Opening the download page\u{2026}".into())],
                 "addfolder" => vec![Action::Toast("Pick a folder in the window that opens\u{2026}".into()), Action::Ask("settings".into(), "/folder/add".into(), true)],
+                "homefile" | "homedir" => vec![Action::Dialog(b.into(), String::new())],
                 "setup" => vec![Action::Home("setup".into())],
                 "addgame" => { // your games whose tile is their own program, then the programs open now; none that has a profile already
                     self.profs = crate::profiles::saved(s);
@@ -528,6 +532,14 @@ mod tests {
         s.roots[0].pick(2); s.roots[1].pick(3);
         assert_eq!(read(&mut s, r#"[{"name":"Downloads"},{"name":"Other"}]"#), ("1".into(), "1".into()));   // still Other
         assert_eq!(read(&mut s, r#"[{"name":"Downloads"}]"#), ("0".into(), "pc".into()));   // gone: the first
+    }
+    // a file's tile always has its remove button, and it only asks for the tile to be taken off Home
+    #[test]
+    fn a_file_tile_is_removed_from_home_only() {
+        let mut p = Settings::new(); p.mouse = Some((5.0, 5.0)); p.prefs = J::parse(r#"{"files":[{"id":"x1","name":"Notes"}]}"#);
+        let s = J::parse("{}"); assert!(p.tiles(&s, 4)[0].3);
+        p.spots = vec![(rect(0.0, 0.0, 10.0, 10.0), Hit::Remove(4, 0))]; p.press();
+        assert!(matches!(p.release(&s).first(), Some(Action::Ask(_, path, true)) if path == "/file/remove/x1"));
     }
     // a game profile's menus save the line that was picked: each opened by its button, its lines read, one picked by its number
     #[test]

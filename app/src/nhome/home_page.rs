@@ -5,7 +5,7 @@ const WIDE_STAGE: f32 = 580.0; // the cover in Stage, and in Headline
 const WIDE_HEAD: f32 = 440.0;
 // Stage and Headline: where things go (spread): x and y of each, or just a y
 #[derive(Default, Clone, Copy)]
-struct Spread { cover: (f32, f32), clock: (f32, f32), picks: f32, song: (f32, f32), title: f32, time: f32, ctl: f32, low: f32, widgets: f32, games: (f32, f32), apps: (f32, f32), folder: (f32, f32) } // (song: x and width)
+struct Spread { cover: (f32, f32), clock: (f32, f32), picks: f32, song: (f32, f32), title: f32, time: f32, ctl: f32, low: f32, widgets: f32, games: (f32, f32), apps: (f32, f32), folder: (f32, f32), files: f32 } // (song: x and width)
 // Stage: how far each side's own middle is from the page's
 fn stage_off(w: f32) -> f32 { ((w / 2.0 + WIDE_STAGE / 2.0) / 2.0).min(610.0) }
 // where a line's ink starts and ends in its box (a letter's own side room left out)
@@ -57,7 +57,9 @@ impl Home {
         // Minimal one column of bare icons; the others (Cover, Stage, Headline) the apps in a bar along the bottom when the music part is off
         let none = !self.song.get("title").truthy();
         let app_side = match self.s.get("tileSize").str() { "s" => 40.0, "m" => 48.0, _ => 56.0 };
-        let apps: Vec<String> = self.home.get("apps").arr().iter().map(|a| a.get("id").str().to_string()).collect();
+        let apps: Vec<String> = if self.off("apps") { vec![] } else { self.home.get("apps").arr().iter().map(|a| a.get("id").str().to_string()).collect() };
+        let files: Vec<String> = if self.off("files") { vec![] } else { self.home.get("files").arr().iter().map(|a| a.get("id").str().to_string()).collect() };
+        let (no_clock, no_cov) = (self.gone("clock"), self.gone("cover"));
         let games: Vec<String> = self.home.get("games").arr().iter().map(|a| a.get("id").str().to_string()).collect();
         let folder = self.home.get("folders").at(0).get("name").str().to_string();
         // Beta "big" (beta.css: zoom 1.2 on the page's content): laid out in the room / 1.2 and drawn 1.2 times as big; taller
@@ -89,8 +91,8 @@ impl Home {
         let span_w = ((w - 112.0) / z).min(1600.0); // (Cover: a wider span, so the cover sits well to the left)
         let span_x = 56.0 / z + ((w - 112.0) / z - span_w) / 2.0;
         let sp_room = if split { room } else { room - (1.0 + 10.0 + app_side + 22.0 + 10.0 + 1.0) - 36.0 }; // (Cover: the apps sit in the right column, so the cover is centred on the whole room, level with that column)
-        let sp_cov = (sp_room - 24.0).min(span_w * 0.38).clamp(200.0, SP_COVER);
-        let (home_x, home_w) = if split { (span_x + sp_cov + SP_GAP, span_w - sp_cov - SP_GAP) } else { (home_x, home_w) };
+        let (sp_cov, sp_gap) = if no_cov { (0.0, 0.0) } else { ((sp_room - 24.0).min(span_w * 0.38).clamp(200.0, SP_COVER), SP_GAP) }; // (the cover hidden: the column has the whole page)
+        let (home_x, home_w) = if split { (span_x + sp_cov + sp_gap, span_w - sp_cov - sp_gap) } else { (home_x, home_w) };
         let (home_x, home_w) = if wide { let all = (w - 112.0) / z; let ww = all.min(if head { 1680.0 } else { 1808.0 }); (56.0 / z + (all - ww) / 2.0, ww) } else { (home_x, home_w) };
         let (lx, lw) = (home_x, home_w);
         let hero_w = (if wide { home_w } else if sp { 460.0 + 48.0 } else { 620.0 }).min(lw);
@@ -101,13 +103,13 @@ impl Home {
         let cpx = self.clock_px() * ck;
         let small_clock; let clock_f = if ck < 1.0 { small_clock = crate::neditor::made(&f.clock.family, f.clock.weight, f.clock.size * ck); small_clock.as_ref().unwrap_or(&f.clock) } else { &f.clock };
         let clock_lh0 = CLOCK_LH * cpx / 120.0;
-        let clock_lh = st_clock.lh(clock_f, clock_lh0); let date_lh = st_date.lh(&f.body, lu(22.4));
+        let (clock_lh, date_lh) = if no_clock { (0.01, 0.0) } else { (st_clock.lh(clock_f, clock_lh0), st_date.lh(&f.body, lu(22.4))) }; // (never quite 0: it is divided by, below)
         // the player, top to bottom: the cover, the title, the artist, the time row, the buttons (home.css .hero-np)
         let np_line = self.has("queue") && self.queue_style() == "line"; // (the Up next line under the buttons: 12 apart, 30 high)
         let mut np_h = COVER + 16.0 + lu(30.0) + 3.0 + lu(21.0) + 14.0 + 23.0 + 10.0 + 52.0 + 10.0 + 24.0 + if np_line { 12.0 + 30.0 } else { 0.0 };
         let (pad_t, pad_b) = (20.0, 22.0);
         let top_part = pad_t + clock_lh + 12.0 + date_lh + pad_b;
-        let show_out = !self.off("sound"); let show_mic = self.has("mic") && !(self.bare() && self.off("sound")); // (layout Empty: Mic comes back with the Sound part)
+        let show_out = !self.off("sound"); let show_mic = self.has("mic") && show_out;
         let pick_h = 45.0;
         // Output and Mic, measured first: in a column too narrow for both each gets half and a long
         // device name wraps onto a second line, centred (the button is then 21px taller)
@@ -184,7 +186,14 @@ impl Home {
             _ if split => strip(rows_h(games.len(), 48.0 + 26.0)), // (Cover: the games as a close row of bare icons, no heading, no names)
             _ => hb + grid_h(games.len(), cols_g, 66.0, 12.0),
         };
-        let fold_h = if folder.is_empty() { 0.0 } else { 2.0 + 18.0 + lu(22.4) };
+        let fold_h = if folder.is_empty() || self.off("folders") { 0.0 } else { 2.0 + 18.0 + lu(22.4) };
+        // what came over from the old desktop: small bare icons under everything, two lines of them and then "+12"
+        const FILE: f32 = 40.0;
+        let files_n = per(FILE + 26.0).min(files.len().max(1));
+        let (files_on, more_files) = if files.len() <= 2 * files_n { (files.len(), None) } else if self.all_files { (files.len(), Some("Less".to_string())) } else { (2 * files_n - 1, Some(format!("+{}", files.len() + 1 - 2 * files_n))) };
+        let files_h = if files.is_empty() { 0.0 } else { rows_h(files_on + more_files.is_some() as usize, FILE + 26.0) };
+        let extra = if files_h > 0.0 { files_h - rows_h((files_on + more_files.is_some() as usize).min(2 * files_n), FILE + 26.0) } else { 0.0 }; // ("+12" opened: those lines scroll, they don't shrink the page)
+        let fold_gap = if fold_h > 0.0 && files_h > 0.0 { 14.0 } else { 0.0 };
         let picks = show_out || show_mic;
         // ---- Stage and Headline: every place, for a page whose top is at `t` ----
         let clock_ln = st_clock.line(clock_f, &clock_text(&local_time(), self.s.get("clock24").truthy()), 2000.0, clock_lh0, CLOCK_LS * cpx / 120.0);
@@ -218,7 +227,7 @@ impl Home {
             } else {
                 s.clock = (home_x, t + 12.0); s.picks = t + 12.0 + ccap / 2.0 - pick_row / 2.0; // (12 nearer the cover than the strip's line)
                 s.cover = (home_x, t + ccap + 72.0);
-                s.song = (home_x + WIDE_HEAD + 50.0, home_w - WIDE_HEAD - 50.0); s.title = s.cover.1 + WIDE_HEAD - 76.0; // (the name's last baseline)
+                s.song = if no_cov { (home_x, home_w) } else { (home_x + WIDE_HEAD + 50.0, home_w - WIDE_HEAD - 50.0) }; s.title = s.cover.1 + WIDE_HEAD - 76.0; // (the name's last baseline)
                 s.time = s.cover.1 + WIDE_HEAD + 30.0; s.ctl = s.time + 23.0 + 14.0;
                 y = s.ctl + 52.0 + 40.0;
             }
@@ -231,6 +240,7 @@ impl Home {
             }
             y += apps.len().div_ceil(apps_n).max(1) as f32 * (tile + 6.0) - 6.0;
             if fold_w > 0.0 { if head { s.folder = (home_x + home_w - fold_w, y - (tile + fold_h) / 2.0); } else { s.folder = (home_x + (home_w - fold_w) / 2.0, y + 20.0); y += 20.0 + fold_h; } }
+            if files_h > 0.0 { s.files = y + 20.0; y += 20.0 + files_h; }
             (y - top, s)
         };
         // where each part's top goes (the card, Output and Mic, widgets, apps, games, folder) for a card hh tall, and the
@@ -244,7 +254,7 @@ impl Home {
             if !dock && bar { seq.push((3, apps_h)); }
             if show_games { seq.push((4, games_h)); }
             if split && bar { seq.push((3, apps_h)); } // (Cover: the apps right under the games, centred with them)
-            if fold_h > 0.0 && !self.off("folders") { seq.push((5, fold_h)); }
+            if fold_h + files_h > 0.0 { seq.push((5, fold_h + fold_gap + files_h)); }
             let pin = dock && !split; // (no player: the apps' bar pinned to the bottom)
             if pin && bar { seq.push((3, apps_h)); }
             let gap = if sp { 36.0 } else { 20.0 }; // (Cover: its parts further apart)
@@ -262,10 +272,10 @@ impl Home {
         let right_h = sp_head + np_h - COVER - 16.0;
         let hero0 = if no_np { top_part } else if split { frame + right_h } else { top_part + 18.0 + np_h };
         // taller than the room: the cover smaller by that much, down to 120 (render.js fitHome)
-        let over = (place(hero0).0 - room).max(0.0); // (page units: the cover gives back what the page is over by)
+        let over = (place(hero0).0 - extra - room).max(0.0); // (page units: the cover gives back what the page is over by)
         // (and smallest of all, with the cover at 120 and everything at 3/4 and the clock at 2/3 still too tall: no cover)
-        let no_art = !no_np && !split && !wide && place(hero0 - (COVER - 120.0) - (clock_lh - clock_lh / ck * (2.0 / 3.0))).0 * 0.75 * z0 > z * room + 0.5; // (decided from the sizes alone, not from where the shrinking is now, or the cover would flicker)
-        let cov = if no_np { COVER } else if stage { WIDE_STAGE } else if head { WIDE_HEAD } else if split { sp_cov } else if no_art { 0.0 } else { (COVER - over).clamp(120.0, COVER) };
+        let no_art = !no_np && !split && !wide && (no_cov || (place(hero0 - (COVER - 120.0) - (clock_lh - clock_lh / ck * (2.0 / 3.0))).0 - extra) * 0.75 * z0 > z * room + 0.5); // (decided from the sizes alone, not from where the shrinking is now, or the cover would flicker)
+        let cov = if no_np { COVER } else if no_cov { 0.0 } else if stage { WIDE_STAGE } else if head { WIDE_HEAD } else if split { sp_cov } else if no_art { 0.0 } else { (COVER - over).clamp(120.0, COVER) };
         let art_gap = if no_art { 16.0 } else { 0.0 };
         if split { np_h = right_h - sp_head; } else { np_h -= COVER - cov + art_gap; }
         let hero_h = if split { hero0 } else { hero0 - (COVER - cov) - art_gap };
@@ -308,17 +318,17 @@ impl Home {
         let (cover_in, cover_drop) = if fly > 0.0 { (0.0, (1.0 - crate::anim::after(("home.part", 7usize), fly_last, FLY_GO, fly_all)) * fly) } else { (crate::anim::enter(("home.part", 7usize), 0.5, 1.0).1, 0.0) };
         let (song_dy, art_pop) = (crate::anim::enter("song.in", 0.45, 12.0).1, crate::anim::enter("cover.in", 0.5, 1.0).1); // a new song's name rises in; its cover grows the last 3%
         // still taller with the cover at its smallest (a small screen, 1366x768): everything smaller to fit, down to 3/4, then the clock smaller, then it scrolls
-        let tot_min = if no_np || split || wide || no_art { tot } else { place(hero_h - (cov - 120.0)).0 }; // (the page with the cover at 120)
+        let tot_min = if no_np || split || wide || no_art { tot } else { place(hero_h - (cov - 120.0)).0 } - extra; // (the page with the cover at 120)
         let mut fit = z * room / tot_min / z0;
         if fit < 0.75 { let room75 = room * z / (0.75 * z0); fit = 0.75 * (room75 - (tot_min - clock_lh)) / (clock_lh / ck); } // (at 3/4: the clock what is left)
         // (still too tall with the clock at 2/3 and no cover: the whole page smaller than 3/4, down to 3/5)
         if fit < 0.5 { fit = z * room / (tot_min - clock_lh + clock_lh / ck * (2.0 / 3.0)) / z0 / 1.5; }
-        if wide { let f = (z * room / tot).min((w - 112.0) / if stage { 1560.0 } else { 1400.0 }) / z0; fit = if f < 0.75 { f / 1.5 } else { f }; } // (narrower or lower than its places need: the whole page smaller, down to 3/5)
+        if wide { let f = (z * room / (tot - extra)).min((w - 112.0) / if stage { 1560.0 } else { 1400.0 }) / z0; fit = if f < 0.75 { f / 1.5 } else { f }; } // (narrower or lower than its places need: the whole page smaller, down to 3/5)
         let fit = fit.clamp(0.4, 1.0);
         self.hd.max = ((tot - room) * z).max(0.0);
         // (what is on the page, in sizes that don't depend on how big it is drawn: `settle` starts again when that changes)
         let lh = (st_clock.lh(&f.clock, CLOCK_LH * self.clock_px() / 120.0), date_lh);
-        let what = format!("{:?}", ((w, h, self.bottom_pad, z0), &lay, app_side, (apps.len(), games.len(), show_games), fold_h, (no_np, np_line, self.beta("compactsound"), covers, self.off("folders")), &btns, &cov_w, lh, if wgt_on.is_empty() { 0.0 } else { self.wg.height(&wgt_on, 280.0) }));
+        let what = format!("{:?}", ((w, h, self.bottom_pad, z0), &lay, app_side, (apps.len(), games.len(), show_games), (fold_h, files_h, no_clock, no_cov), (no_np, np_line, self.beta("compactsound"), covers, self.off("folders")), &btns, &cov_w, lh, if wgt_on.is_empty() { 0.0 } else { self.wg.height(&wgt_on, 280.0) }));
         if what == self.fit_for.0 { self.fit_for.1 = self.fit_for.1.saturating_add(1); } else { self.fit_for = (what, 0); }
         let to = super::settle(self.fit_z, fit, self.fit_for.1);
         let cov_to = if cov > 0.0 && (cov - self.np_cover).abs() > 0.25 { cov } else { self.np_cover };
@@ -430,7 +440,7 @@ impl Home {
                 let (asz, alh) = if stage { (20.0, 30.0) } else { (32.0, 44.0) };
                 let af = crate::neditor::made(&f.np_artist.family, f.np_artist.weight, asz).unwrap_or_else(|| f.np_artist.clone());
                 if let Some(l) = crate::neditor::Sty::of(&styles, "songartist", "#hero-np .np-artist").line(&af, &artist, tw, alh, 0.0) {
-                    let (x, y) = from(if stage { 2 } else { 3 }, 'r', (if stage { tx + (tw - l.width) / 2.0 } else { tx }, if stage { sd.title + 48.0 * 0.7 + 14.0 } else { sd.cover.1 + cov - 6.0 - l.baseline }, l.width, alh));
+                    let (x, y) = from(if stage { 2 } else { 3 }, 'r', (if stage { tx + (tw - l.width) / 2.0 } else { tx }, if stage { sd.title + 48.0 * 0.7 + 14.0 } else { sd.cover.1 + WIDE_HEAD - 6.0 - l.baseline }, l.width, alh));
                     let (st, r) = ed("songartist", "#hero-np .np-artist", "Song artist", rect(x, y, l.width, alh)); let sc = begin(rt, &st, r); st.decor(rt, r);
                     gfx::text(rt, &l, x, y, st.col(if neon { sec } else { soft() })); end(rt, sc);
                 }
@@ -844,6 +854,26 @@ impl Home {
                 let l = st.line(&f.body, &folder, 1000.0, lu(22.4), 0.0).unwrap_or(l);
                 gfx::text(rt, &l, r.left + 39.0, r.top + 10.0, st.col(gfx::c_text()));
                 end(rt, sc);
+            }
+        }
+        // the files: icons only, the name under the one the mouse is on
+        if files_h > 0.0 {
+            let (t, n) = (FILE + 26.0, files_n); let y0 = if wide { sd.files + at[3] - fin[3] } else { at[5] + fold_h + fold_gap };
+            let (x0, count) = (if head { home_x - 13.0 } else { home_x + (home_w - n as f32 * (t + 6.0) + 6.0) / 2.0 }, files_on + more_files.is_some() as usize);
+            for i in 0..count {
+                let line = i / n; let left = if head { 0 } else { n - (count - line * n).min(n) };
+                let (x, y) = (x0 + ((i % n) as f32 + left as f32 / 2.0) * (t + 6.0), y0 + line as f32 * (t + 6.0));
+                if i == files_on { // "+12" and "Less"
+                    let r = sn(rect(x + 8.0, y + 13.0, t - 16.0, FILE)); let on = ht_of(Hit::MoreFiles);
+                    hits.push((r, Hit::MoreFiles)); gfx::fill(rt, r, 12.0, hex("#ffffff14", 1.0)); if on > 0.0 { gfx::fill(rt, r, 12.0, hex("#ffffff14", on)); }
+                    if let Some(l) = more_files.as_ref().and_then(|m| gfx::line(&f.g_name, m, t, lu(19.6), 0.0)) { gfx::text(rt, &l, (r.left + r.right - l.width) / 2.0, (r.top + r.bottom - lu(19.6)) / 2.0, gfx::c_text()); }
+                    continue;
+                }
+                let (id, hit) = (&files[i], Hit::File(i)); let name = self.home.get("files").at(i).get("name").str();
+                let (st, tr) = ed("apptile", &format!("#files > [data-id=\"{id}\"]"), name, rect(x, y, t, t));
+                let sc = begin(rt, &st, tr); st.decor_r(rt, tr, 16.0); hits.push((st.vis(tr), hit));
+                icon(id, x + 13.0, y + 13.0 + lift(hit), FILE, hit); end(rt, sc);
+                if ht_of(hit) > 0.0 && !self.beta("nohovername") { if let Some(l) = gfx::line(&f.g_name, name, 400.0, lu(19.6), 0.0) { let mut c = gfx::c_text(); c.a *= ht_of(hit); gfx::text(rt, &l, x + (t - l.width) / 2.0, y + 13.0 + FILE + 4.0, c); } }
             }
         }
         gfx::shift(rt, 0.0, 0.0); unsafe { rt.PopAxisAlignedClip(); } super::CLIP.with(|v| v.set(None));

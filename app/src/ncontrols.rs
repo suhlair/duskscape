@@ -12,6 +12,7 @@
 // - pick_color, pick_file, save_file, pick_folder: Windows' own pickers. They wait for the person, so run them on a
 //   thread of their own (nhome.rs pick_dialog does: nsearch::Action::Dialog("color:WHAT", now) and the like).
 use crate::gfx::{self, hex, rect, rgba, Font, Line};
+use crate::json::J;
 use std::time::Instant;
 use tao::keyboard::{Key, KeyCode, ModifiersState};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
@@ -408,6 +409,30 @@ pub fn snapshot(file: &str) -> bool {
     // what the keys did, written beside the picture
     let _ = std::fs::write(format!("{file}.txt"), format!("one: {:?} selected {:?}\narea caret {} of {}\ndrop-down: {} {:?}\n", one.value, one.selected(), area.caret, area.value.len(), dd.value(), dd.labels()));
     ok && gfx::save_png(&bmp, file)
+}
+
+// ---- the keys that change page (Settings > Search & keys > Page keys): settings.pageKeys, {"home":"f1","next":"ctrl+arrowright"} ----
+pub const PAGE_KEYS: [(&str, &str); 8] = [("prev", "Previous page"), ("next", "Next page"), ("home", "Home"), ("media", "Music"), ("games", "Games"), ("custom", "Settings"), ("tweaks", "Tweaks"), ("system", "System")];
+// a key as it is saved, from its name (key_name) and what is held with it; None: one that can't be used (Esc always goes back, Alt and the Windows key are Windows' own)
+pub fn combo(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
+    if alt || matches!(key, "" | "Escape" | "Dead" | "Unidentified") || key.chars().any(char::is_control) || key.len() > 16 { return None; }
+    Some(format!("{}{}{}", if ctrl { "ctrl+" } else { "" }, if shift { "shift+" } else { "" }, if key == " " { "space".to_string() } else { key.to_lowercase() }))
+}
+pub fn key_of<'a>(s: &'a J, what: &str) -> &'a str { let k = s.get("pageKeys"); if k.has(what) { return k.get(what).str(); } match what { "prev" => "arrowleft", "next" => "arrowright", _ => "" } }
+pub fn page_key(s: &J, combo: &str) -> Option<&'static str> { PAGE_KEYS.iter().map(|p| p.0).find(|p| key_of(s, p) == combo) }
+// ...and as it is shown: "Ctrl + ←"
+pub fn key_label(c: &str) -> String {
+    let (ctrl, r) = c.strip_prefix("ctrl+").map_or((false, c), |r| (true, r)); let (shift, r) = r.strip_prefix("shift+").map_or((false, r), |r| (true, r));
+    let n = match r { "" => return "None".into(), "arrowleft" => "\u{2190}".into(), "arrowright" => "\u{2192}".into(), "arrowup" => "\u{2191}".into(), "arrowdown" => "\u{2193}".into(), "pageup" => "Page Up".into(), "pagedown" => "Page Down".into(), _ => { let mut c = r.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) } };
+    format!("{}{}{n}", if ctrl { "Ctrl + " } else { "" }, if shift { "Shift + " } else { "" })
+}
+#[test]
+fn page_keys() {
+    let s = J::parse(r#"{"pageKeys":{"home":"h","next":"ctrl+arrowdown","prev":""}}"#);
+    assert_eq!((page_key(&s, "h"), page_key(&s, "ctrl+arrowdown"), page_key(&s, "arrowright"), page_key(&s, "arrowleft")), (Some("home"), Some("next"), None, None));
+    assert_eq!((page_key(&J::Null, "arrowright"), page_key(&J::Null, "f1")), (Some("next"), None));
+    assert_eq!((combo("H", false, true, false).as_deref(), combo("Escape", false, false, false), combo("a", false, false, true), combo(" ", true, false, false).as_deref()), (Some("shift+h"), None, None, Some("ctrl+space")));
+    assert_eq!((key_label("ctrl+shift+h"), key_label("+"), key_label("f5"), key_label("")), ("Ctrl + Shift + H".into(), "+".into(), "F5".into(), "None".into()));
 }
 
 #[cfg(test)]

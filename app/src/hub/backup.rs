@@ -24,7 +24,7 @@ const DECOR_TOTAL: usize = 40 << 20;
 pub struct Snap { settings: J, cfg: J, played: J, tiles: Vec<String> }
 pub fn snap(h: &Hub) -> Snap {
     let s = &h.settings;
-    let tiles = h.items.iter().chain(s.get("pinned").arr()).chain(s.get("games").arr()).chain(s.get("folders").arr()).map(|i| i.get("id").str().to_string()).collect();
+    let tiles = h.items.iter().chain(s.get("pinned").arr()).chain(s.get("games").arr()).chain(s.get("folders").arr()).chain(s.get("files").arr()).map(|i| i.get("id").str().to_string()).collect();
     Snap { settings: s.clone(), cfg: h.cfg.clone(), played: h.games.played.clone(), tiles }
 }
 // None: your notes or to-dos can't be read right now (a backup without them would look whole)
@@ -108,10 +108,13 @@ pub fn clean(b: &J, start_apps: &[(String, String)]) -> Result<Clean, String> {
         .map(|f| obj(vec![("id", J::Str(format!("u-{}", md5_10(f.get("run").str().as_bytes())))), ("name", f.get("name").clone()), ("run", f.get("run").clone())])).collect();
     let games: Vec<J> = things(s, "games", "settings.games", &["id", "name", "run"], &["id", "name", "run"])?.into_iter().filter(|g| { let r = str_of(g, "run"); here(games::steam_link(&r).is_some() || (on_drive(&r) && exists(&r))) })
         .map(|g| obj(vec![("id", g.get("id").clone()), ("name", J::Str(js_slice(g.get("name").str(), 60))), ("run", g.get("run").clone())])).collect();
+    // desktop files and folders (POST /desktop/import): still there
+    let files: Vec<J> = things(s, "files", "settings.files", &["id", "name", "run"], &["name", "run"])?.into_iter().filter(|f| here(on_drive(f.get("run").str()) && exists(f.get("run").str())))
+        .map(|f| obj(vec![("id", J::Str(format!("f-{}", md5_10(f.get("run").str().to_lowercase().as_bytes())))), ("name", f.get("name").clone()), ("run", f.get("run").clone())])).collect();
     // programs pinned to duskscape.'s taskbar: an .exe that is there (POST /barpin/add)
     let bar_pins: Vec<J> = things(s, "barPins", "settings.barPins", &["name", "exe"], &["exe"])?.into_iter().filter(|p| { let e = str_of(p, "exe"); here(on_drive(&e) && ends_ci(&e, ".exe") && exists(&e)) })
         .map(|p| { let e = p.get("exe").str(); obj(vec![("name", J::s(&basename(e)[..basename(e).len() - 4])), ("exe", J::s(e))]) }).collect();
-    let mut mine = obj(vec![("pinned", J::Arr(pinned)), ("folders", J::Arr(folders)), ("games", J::Arr(games)), ("barPins", J::Arr(bar_pins)), ("setupDone", J::Bool(*s.get("setupDone") != J::Bool(false)))]);
+    let mut mine = obj(vec![("pinned", J::Arr(pinned)), ("folders", J::Arr(folders)), ("games", J::Arr(games)), ("files", J::Arr(files)), ("barPins", J::Arr(bar_pins)), ("setupDone", J::Bool(*s.get("setupDone") != J::Bool(false)))]);
     for k in ["barHidden", "barOrder"] {   // (only ever compared with Windows' own pins)
         let l = list(s, k, &format!("settings.{k}"))?;
         if l.iter().any(|x| !text(x, 600)) { return Err(format!("\"settings.{k}\" must be a list of shortcut paths")); }
@@ -225,7 +228,7 @@ mod tests {
         let (exe, tmp) = (std::env::current_exe().unwrap().to_string_lossy().replace('\\', "\\\\"), std::env::temp_dir().to_string_lossy().trim_end_matches('\\').replace('\\', "\\\\"));
         let apps = [("Test".to_string(), "Test.App_1234!App".to_string())];
         let good = format!(r##"{{"duskscapeBackup":1,"made":"x","settings":{{"accent":"#3b82f6","pinned":[{{"id":"p-x","name":"Test","appId":"Test.App_1234!App"}}],"folders":[{{"id":"u-x","name":"Temp","run":"{tmp}"}}],
-            "games":[{{"id":"g-cs2","name":"CS2","run":"steam://rungameid/730"}}],"barPins":[{{"name":"x","exe":"{exe}"}}],"barHidden":["C:\\A.LNK"],"barOrder":[]}},
+            "games":[{{"id":"g-cs2","name":"CS2","run":"steam://rungameid/730"}}],"files":[{{"id":"f-x","name":"A file","run":"{exe}"}}],"barPins":[{{"name":"x","exe":"{exe}"}}],"barHidden":["C:\\A.LNK"],"barOrder":[]}},
             "apps":{{"apps":[{{"id":"me1","name":"Me","run":"{exe}","args":["--version"]}}],"games":[{{"id":"g1","name":"G","run":"steam://rungameid/1"}}],"folders":[],"tools":[],"menus":{{"taskbar":[{{"name":"Show duskscape.","do":"front"}},{{"name":"-"}},{{"name":"Me","run":"{exe}"}}]}}}},
             "notes":"hello","todo":[{{"t":"a","d":true}}],"covers":{{"g-cs2":"{PNG}"}},"icons":{{"me1":"{PNG}"}},"wallpaper":{{"type":"image/png","data":"{PNG}"}},"playtime":{{"g-a":{{"minutes":5,"lastPlayed":1,"firstTracked":1,"x":1}}}}}}"##);
         let whole = J::strict(&good).expect("the made-up backup is JSON");
@@ -265,6 +268,8 @@ mod tests {
         assert_eq!((r.skipped, r.mine.get("pinned").arr().len()), (1, 1));
         let r = out(r#""folders":["#, &format!(r#""folders":[{{"name":"A file","run":"{exe}"}},{{"name":"Nowhere","run":"C:\\not-here"}},"#));
         assert_eq!((r.skipped, r.mine.get("folders").arr().len()), (2, 1));
+        let r = out(r#""files":["#, r#""files":[{"name":"Gone","run":"C:\\not-here"},{"name":"Net","run":"\\\\server\\share"},"#);
+        assert_eq!((r.skipped, r.mine.get("files").arr().len()), (2, 1));
         let r = out(r#""games":[{"id":"g-cs2""#, r#""games":[{"id":"g-x","name":"x","run":"cmd /c calc"},{"id":"g-y","name":"y","run":"file://server/share/x.exe"},{"id":"g-cs2""#);
         assert_eq!((r.skipped, r.mine.get("games").arr().len()), (2, 1));
         let r = out(r#""barPins":["#, &format!(r#""barPins":[{{"exe":"{tmp}"}},{{"exe":"C:\\not-here\\x.exe"}},"#));
@@ -322,14 +327,14 @@ mod tests {
         std::fs::write(d.join("v.mp4"), b"x").unwrap();
         let (exe, tmp) = (std::env::current_exe().unwrap().to_string_lossy().into_owned(), d.to_string_lossy().into_owned());
         let (q, id) = (|s: &str| J::s(s).js(), |s: &str| md5_10(s.as_bytes()));
-        let s = J::strict(&format!(r##"{{"accent":"#112233","bg":"#445566","hidden":["a"],"order":["b"],"pinned":[{{"id":"p-{}","name":"Test","appId":"T!A"}}],"folders":[{{"id":"u-{}","name":"F","run":{tmp}}}],"hiddenSections":["games"],"blankParts":["clock"],
-            "clock24":true,"animations":"subtle","name":"Me","tileSize":"l","layout":"blank","style":"neon","neonPair":"gold","nav":"","queueStyle":"round","wallpaper":"image/png","wallpaperV":1,"wallpaper2":"image/png","wallpaper2V":1,"wallVideo2":{video},"slideDir2":{tmp},"wallOther":"own","wallVideo":{video},"wallFps":"60","wallSize":"half",
-            "wallFit":"fit","wallDim":20,"homeLight":60,"wallAscii":"still","wallAsciiSize":14,"wallAsciiVivid":150,"wallVivid":130,"wallAsciiMusic":false,"wallSpeed":"1.35","wallBattery":"pause","wallLayers":["0123456789.png"],"wallMotion":"drift","barLook":"blur","barSide":"left","barSize":"xs","barTint":"#101820","barSearch":"clear","barSee":50,"slideDir":{tmp},"slideMins":"15","wallBeat":"glow","wallDust":"snow","wallInk":"water","wallInkCols":"cover","wallRings":"bars","wallRingShape":"bands","wallRingIdle":"drift","extras":["taskbar"],"beta":["big"],
+        let s = J::strict(&format!(r##"{{"accent":"#112233","bg":"#445566","hidden":["a"],"order":["b"],"pageKeys":{{"home":"f1"}},"pinned":[{{"id":"p-{}","name":"Test","appId":"T!A"}}],"folders":[{{"id":"u-{}","name":"F","run":{tmp}}}],"files":[{{"id":"f-{}","name":"v.mp4","run":{video}}}],"hiddenSections":["games"],"blankParts":["clock"],
+            "clock24":true,"animations":"subtle","animSpeed":"1.35","name":"Me","tileSize":"l","layout":"blank","style":"neon","neonPair":"gold","nav":"","queueStyle":"round","wallpaper":"image/png","wallpaperV":1,"wallpaper2":"image/png","wallpaper2V":1,"wallVideo2":{video},"slideDir2":{tmp},"wallOther":"own","wallVideo":{video},"wallFps":"60","wallSize":"half",
+            "wallFit":"fit","wallDim":20,"homeLight":60,"wallAscii":"still","wallAsciiSize":14,"wallAsciiVivid":150,"wallVivid":130,"wallAsciiMusic":false,"wallSpeed":"1.35","wallBattery":"pause","wallLayers":["0123456789.png"],"wallMotion":"drift","barLook":"blur","barSide":"left","barSize":"xs","barTint":"#101820","barSearch":"clear","barSee":50,"slideDir":{tmp},"slideMins":"15","wallBeat":"glow","wallDust":"snow","wallInk":"","wallInkCols":"cover","wallLive":"mist","wallLiveCols":"cover","wallLiveBeat":true,"wallRings":"bars","wallRingShape":"bands","wallRingIdle":"drift","extras":["taskbar"],"beta":["big"],
             "gamesView":"icons","monitor":1,"styles":{{"hero":{{"radius":5}}}},"games":[{{"id":"g-x","name":"X","run":"steam://rungameid/1"}}],"setupDone":true,"barPins":[{{"name":{},"exe":{}}}],"barHidden":["c:\\a.lnk"],"barOrder":["c:\\b.lnk"],"barOff":["music"],"barAuto":["games"],"gameClose":["a"],
             "gameProfiles":{{"x.exe":{{"name":"X","bar":"none","winkey":"on","close":["b"],"closeGlobal":false}}}},"widgets":["todo"],"statLines":["disk"],"weatherCity":"Lisbon","weatherUnit":"f","coverDetail":0.3,"coverBright":0.8,"homeGames":"covers","kbMode":"glow","kbBright":50,"decor":[{{"id":"a","t":"pic","page":"","x":1,"y":2,"w":30,"h":40,"file":"0123456789.png"}}],
             "myWidgets":[{{"name":"W","items":[{{"id":"a","t":"cal","page":"","x":1,"y":2,"w":30,"h":40}}]}}],"fonts":[{{"file":"0123456789.ttf","name":"Mine"}}],"fontAll":"Mine","favLayouts":["stage"],"favStyles":["solid"],"shuffle":"timed","shuffleMins":60,"updateCheck":false,"updateSkip":"1.2.3"}}"##,
-            id("T!A"), id(&tmp), q(basename(&exe).trim_end_matches(".exe")), q(&exe), tmp = q(&tmp), video = q(&d.join("v.mp4").to_string_lossy()))).expect("JSON").set("leagueGame", J::Bool(true));
-        for (k, v) in settings::fresh().obj() { assert!(s.has(k) && s.get(k) != v, "{k}: give it a value here that is not its default"); }
+            id("T!A"), id(&tmp), id(&d.join("v.mp4").to_string_lossy().to_lowercase()), q(basename(&exe).trim_end_matches(".exe")), q(&exe), tmp = q(&tmp), video = q(&d.join("v.mp4").to_string_lossy()))).expect("JSON").set("leagueGame", J::Bool(true));
+        for (k, v) in settings::fresh().obj() { assert!(s.has(k) && (s.get(k) != v || k == "wallInk"), "{k}: give it a value here that is not its default"); }   // (the ink and a live wallpaper are never both on)
         let b = make_from(&Snap { settings: s.clone(), cfg: J::Obj(vec![]), played: J::Null, tiles: vec![] }).unwrap();
         for (f, _) in &mine { std::fs::remove_file(dir.join(f)).unwrap(); }
         let c = clean(&J::strict(&b.js()).unwrap(), &[("Test".into(), "T!A".into())]).unwrap_or_else(|e| panic!("{e}"));

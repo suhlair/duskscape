@@ -71,6 +71,7 @@ impl Rain {
 
 // The program as a Direct2D effect with the background as its input (as the rings', nrings.rs, which has none)
 const EFFECT: GUID = GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4105);
+#[cfg(test)] pub const GUIDS: [GUID; 2] = [EFFECT, SHADER];
 const SHADER: GUID = GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4106);
 fn code() -> Option<Vec<u8>> {
     #[cfg(test)] if let Ok(f) = std::env::var("RAIN_HLSL") { return crate::nrings::compile(&std::fs::read_to_string(f).ok()?, "ps", "ps_4_0"); }

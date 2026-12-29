@@ -10,8 +10,9 @@ impl Rect {
     // (A maximised window stops at the taskbar, so it never counts.)
     fn filled_by(&self, w: &Rect) -> bool { w.l <= self.l + 2 && w.t <= self.t + 2 && w.r >= self.r - 2 && w.b >= self.b - 2 }
 }
-// A maximised window with a title bar is never fullscreen (with an auto-hide taskbar its rectangle fills the monitor); borderless games and F11 browsers have no caption.
-fn framed_max(h: isize) -> bool { unsafe { IsZoomed(h) != 0 && GetWindowLongPtrW(h, -16) & 0x00C0_0000 == 0x00C0_0000 } }
+// A maximised window with a title bar is never fullscreen (with an auto-hide taskbar its rectangle fills the monitor); borderless games and F11 browsers have neither that nor a sizing edge (a program with a title bar of its own, as Malwarebytes, has the edge).
+fn framed_max(h: isize) -> bool { unsafe { IsZoomed(h) != 0 && framed(GetWindowLongPtrW(h, -16)) } }
+fn framed(style: isize) -> bool { style & 0x00C0_0000 == 0x00C0_0000 || style & 0x0004_0000 != 0 }
 #[repr(C)]
 struct MonitorInfo { size: u32, monitor: Rect, work: Rect, flags: u32 }
 #[repr(C)]
@@ -23,6 +24,7 @@ struct WindowPos { hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, 
 extern "system" {
     fn EnumDisplayMonitors(hdc: isize, clip: *const Rect, cb: unsafe extern "system" fn(isize, isize, *mut Rect, isize) -> i32, data: isize) -> i32;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    fn RedrawWindow(hwnd: isize, area: *const Rect, region: isize, flags: u32) -> i32;
     fn FindWindowW(class: *const u16, title: *const u16) -> isize;
     fn FindWindowExW(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;

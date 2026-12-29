@@ -64,7 +64,7 @@ If a build or test fails, don't install it. Fix it or undo the edit.
 - `nbar.rs` the taskbar; `nprev.rs` its previews; `tray.rs` the "^" panel; `nnotify.rs` the clock's panel; `nsnap.rs` snapping
 - `nsearch.rs` search; `nclip.rs` clipboard and screenshot; `nwidgets.rs` weather, to-do, calendar; `nsheet.rs` System's closer looks
 - `neditor.rs` Edit look; `ndecor.rs` things added with it; `npieces.rs` stats placed with it
-- `nwall.rs` backgrounds; `nrings.rs` and `rings.hlsl` the music rings; `nink.rs` the moving ink; `nrain.rs` rain; `nascii.rs` the background in letters; `nbg.rs` other monitors; `neon.rs` the Neon style
+- `nwall.rs` backgrounds; `nrings.rs` and `rings.hlsl` the music rings; `nink.rs` the moving ink; `nglow.rs` the live wallpapers; `nrain.rs` rain; `nascii.rs` the background in letters; `nbg.rs` other monitors; `neon.rs` the Neon style
 - `gfx.rs` all drawing; `anim.rs` all movement; `ncontrols.rs` switches, sliders, text boxes; `npop.rs` menus and pickers
 - `media.rs` music and sound; `spotify.rs` Spotify's queue; `keys.rs` the Windows key; `profiles.rs` per-game settings
 

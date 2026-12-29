@@ -154,7 +154,7 @@ impl Pages {
         shift(-fly_page(fly, 0, x + colw + 60.0));
         let mut y = y0;
         let first = self.mode == 0 && !picking;
-        self.top(rt, x, &mut y, colw, &title, if first { None } else if picking && self.mode != 0 { Some(("Back", "twback")) } else { Some(("Tweaks", "twback")) }, first, view, acc);
+        self.top(rt, x, &mut y, colw, &title, if first { Some(("Home", "gohome")) } else if picking && self.mode != 0 { Some(("Back", "twback")) } else { Some(("Tweaks", "twback")) }, first, view, acc);
         if !self.result.is_empty() && !finding && matches!(self.mode, 0 | KEEP) { // how the last change went (not over a list of switches: they would move under the mouse; the toast says it there)
             if let Some((l, n)) = gfx::lines(&f.b, &self.result, colw - 16.0, lu(19.6), 0.0, 5) { let h = n as f32 * lu(19.6); gfx::fill(rt, rect(x, y + 2.0, 3.0, h - 4.0), 1.5, acc); gfx::text(rt, &l, x + 12.0, y, gfx::c_text()); y += h + 14.0; }
         }

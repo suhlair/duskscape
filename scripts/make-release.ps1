@@ -10,6 +10,7 @@ $files = 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'What duskscape. touches.txt', 'M
   'assets/duskscape.ico', 'assets/fonts/Oxanium-OFL.txt', 'vendor/wooting/README.txt'   # (the last two: the licences of the font and the Wooting library)
 # the whole looks on Customize > Themes (READY in npages.rs), each with its picture; "example" is only for the online gallery
 $files += Get-ChildItem gallery\themes -Directory | Where-Object { $_.Name -ne 'example' } | ForEach-Object { "gallery/themes/$($_.Name)/theme.duskscapetheme"; "gallery/themes/$($_.Name)/screenshot.jpg" }
+$files += 'blade', 'minimal', 'pixel', 'glass' | ForEach-Object { $p = $_; Get-ChildItem "cursors\$p" | ForEach-Object { "cursors/$p/$($_.Name)" } }   # the mouse cursors (app\src\hub\cursors.rs)
 $private = ([regex]::Escape($env:USERNAME), 'claude\.com', 'CLAUDE\.md', 'Co-Authored-By', 'owner-notes') -join '|'
 foreach ($f in @('bin/duskscape.exe') + $files) {
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "$f is missing" }

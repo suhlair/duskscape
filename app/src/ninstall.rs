@@ -49,6 +49,8 @@ fn target() -> PathBuf { PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_d
 fn same(a: &Path, b: &Path) -> bool { let s = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into()).to_string_lossy().trim_start_matches("\\\\?\\").trim_end_matches('\\').to_lowercase(); s(a) == s(b) }
 // the folder to remove, or None: this is not a copy that setup made (the project folder, an unpacked zip), and nothing of it may be touched
 fn removable(root: &Path, recorded: Option<&str>) -> bool { recorded.is_some_and(|r| !r.is_empty() && same(root, Path::new(r))) && same(root, &target()) && root.join(LIST).is_file() }
+// was this copy put here by setup? Only then can the Update button replace it (hub\update.rs)
+pub(crate) fn installed(root: &Path) -> bool { removable(root, util::reg_text(KEY, "InstallLocation").as_deref()) }
 fn system(name: &str) -> String { format!("{}\\System32\\{name}", std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())) } // (by its full path: a program of that name beside a downloaded setup file is not run instead)
 fn lines(root: &Path) -> Vec<String> { std::fs::read_to_string(root.join(LIST)).unwrap_or_default().lines().filter(|l| allowed(l)).map(|l| l.to_string()).collect() }
 // something may hold a file for a moment (a virus scanner, duskscape. still ending)
@@ -61,6 +63,10 @@ fn put_files(root: &Path, files: &Files) -> Result<(), String> {
     let part = |p: &str| root.join(format!("{p}.new"));
     let drop_parts = || for (p, _) in files { let _ = std::fs::remove_file(part(p)); };
     let old = lines(root);
+    // (updating: your settings are not touched, but a copy goes to data\before-update first, in case the new version ever gets them wrong)
+    let keep = root.join("data\\before-update");
+    let prev = root.join("data\\before-update.prev"); if keep.is_dir() { let _ = std::fs::remove_dir_all(&prev); let _ = std::fs::rename(&keep, &prev); } // (and the one before it: running setup twice must not put a bad file over the good copy)
+    for p in ["data\\settings.json", "config\\apps.json"] { let from = root.join(p); if from.is_file() { if let Err(e) = std::fs::create_dir_all(&keep).and_then(|_| keep_trying(|| std::fs::write(keep.join(from.file_name().unwrap_or_default()), std::fs::read(&from)?))) { return Err(format!("Couldn't save a copy of your settings first ({e}). Nothing was changed.")); } } }
     for (p, b) in files {
         let to = part(p);
         if let Err(e) = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&to, b)) {
@@ -123,7 +129,7 @@ pub(crate) fn make_link(lnk: &str, root: &Path) -> bool { (|| unsafe {
 const ME: isize = 0x8000_0001u32 as i32 as isize; // HKEY_CURRENT_USER
 fn reg_put(key: &str, name: &str, text: &str) -> bool { let t = crate::wide(text); unsafe { RegSetKeyValueW(ME, crate::wide(key).as_ptr(), crate::wide(name).as_ptr(), 1, t.as_ptr() as _, (t.len() * 2) as u32) == 0 } }
 fn reg_num(key: &str, name: &str, n: u32) { unsafe { RegSetKeyValueW(ME, crate::wide(key).as_ptr(), crate::wide(name).as_ptr(), 4, &n as *const u32 as _, 4); } }
-fn reg_gone(key: &str) { unsafe { RegDeleteTreeW(ME, crate::wide(key).as_ptr()); } }
+pub(crate) fn reg_gone(key: &str) { unsafe { RegDeleteTreeW(ME, crate::wide(key).as_ptr()); } }
 // Task Manager's own "disabled" mark for the Startup shortcut: it outlives the shortcut, and would keep a new one from starting
 const STARTUP_MARKS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
 pub(crate) fn startup_mark_gone() { unsafe { RegDeleteKeyValueW(ME, crate::wide(STARTUP_MARKS).as_ptr(), crate::wide("duskscape..lnk").as_ptr()); } }
@@ -212,6 +218,7 @@ fn remove(root: &Path, all: bool, tweaks: bool) -> Result<(), String> {
         let r = J::parse(&crate::hub::system::run_tweaks(&["-Undo", "all"])); let n = if r.has("tweaks") { r.get("failed").arr().len() } else { tweaks_left(root) };
         if n > 0 { return Err(format!("{n} Windows {} could not be put back. Try again and say Yes if Windows asks, or untick it to leave {}.", if n == 1 { "setting" } else { "settings" }, if n == 1 { "it as it is" } else { "them as they are" })); }
     }
+    crate::hub::cursors::off(&root.to_string_lossy()).map_err(|_| "Your old mouse cursor could not be put back. Try again.".to_string())?; // (before its files go)
     // (only what points at this copy: another duskscape. on this PC keeps its own)
     for (n, l) in shortcuts().iter().enumerate() { if link_to(l).is_some_and(|t| same(&t, &exe)) { let _ = std::fs::remove_file(l); if n == 1 { startup_mark_gone(); } } }
     let ours = format!("\"{}\"", exe.to_string_lossy()).to_lowercase();
@@ -315,10 +322,11 @@ pub fn check(args: &[String], home_dir: &str) {
     let setup = !removing && std::env::current_exe().is_ok_and(|e| has_mark(&e));
     let root = PathBuf::from(home_dir);
     if removing && !removable(&root, util::reg_text(KEY, "InstallLocation").as_deref()) { say("This duskscape. was not put here by its setup, so it can't remove itself. Close it, then delete its folder."); end() }
-    if removing || setup { window(removing, root) }
+    if removing || setup { window(removing, setup && args.iter().any(|a| a == "--update"), root) }
     if !root.join("config\\apps.default.json").is_file() || !root.join("scripts\\tweaks.ps1").is_file() { say("duskscape. can't find its files. Download duskscape-setup.exe again and open it."); end() }
 }
-fn window(removing: bool, root: PathBuf) -> ! {
+// `update`: opened by the Update button (hub\update.rs), so it starts at once, with the shortcuts as they are
+fn window(removing: bool, update: bool, root: PathBuf) -> ! {
     let title = if removing { "Remove duskscape." } else { "duskscape. setup" };
     let mut there = 0;
     loop {
@@ -332,6 +340,7 @@ fn window(removing: bool, root: PathBuf) -> ! {
     if removing { crate::hub::set_root(root.to_string_lossy().into_owned()); } // (run_tweaks reads the script and the old values from there)
     crate::PINNED.store(false, std::sync::atomic::Ordering::Relaxed); // (a main window of duskscape.'s is kept at the back: not this one)
     let mut ui = if removing { Ui::remove(&root) } else { Ui::install() };
+    let update = update && ui.update; let mut at_once = update;
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let (area, k) = crate::monitors().first().map_or((crate::Rect { l: 0, t: 0, r: 1280, b: 720 }, 1.0), |s| (s.work, s.dpi as f32 / 96.0));
@@ -346,7 +355,7 @@ fn window(removing: bool, root: PathBuf) -> ! {
     let root = std::sync::Arc::new(root);
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
-        let mut did: Option<Hit> = None;
+        let mut did: Option<Hit> = std::mem::take(&mut at_once).then_some(Hit::Go);
         match event {
             Event::UserEvent(Msg::Net(_, _, why)) => {
                 if why.is_empty() {
@@ -382,7 +391,7 @@ fn window(removing: bool, root: PathBuf) -> ! {
         }
         if ui.state == State::Working { return; } // (nothing stops it half way)
         match did {
-            Some(Hit::Close) => { if ui.state == State::Done { gone_after(&root); } end() }
+            Some(Hit::Close) => { if ui.state == State::Done { gone_after(&root); } if update && live().is_none() { open(&target().join(EXE)); } end() } // (an update that failed: the duskscape. it closed comes back)
             Some(Hit::Tick(i)) => { if let Some(t) = ui.ticks.get_mut(i) { t.1 = !t.1; } window.request_redraw(); }
             Some(Hit::Go) => {
                 ui.state = State::Working; window.request_redraw();
@@ -426,6 +435,7 @@ mod tests {
         for (p, t) in [("data\\settings.json", "mine"), ("config\\apps.json", "mine"), ("themes\\my own.duskscapetheme", "mine")] { std::fs::write(d.join(p), t).unwrap(); }
         put_files(&d, &unpack(&pack(&[("scripts\\new.ps1", b"2"), ("themes\\example.duskscapetheme", b"t2"), ("config\\apps.default.json", b"{}")])).unwrap()).unwrap();
         assert!(!has("scripts\\old.ps1") && has("scripts\\new.ps1") && !has("scripts\\new.ps1.new")); assert_eq!(std::fs::read_to_string(d.join("themes\\example.duskscapetheme")).unwrap(), "t2");
+        for p in ["settings.json", "apps.json"] { assert_eq!(std::fs::read_to_string(d.join("data\\before-update").join(p)).unwrap(), "mine"); } // (a copy, made first)
         assert!(take_files(&d, false).is_empty());
         assert!(has("data\\settings.json") && has("config\\apps.json") && has("themes\\my own.duskscapetheme") && has(EXE) && !has("scripts") && !has("config\\apps.default.json") && !has(LIST));
         put_files(&d, &v1).unwrap(); assert!(take_files(&d, true).is_empty());

@@ -40,11 +40,12 @@ pub fn cmd(line: &str) -> Option<String> {
     // volume, mute and the mixer never take STATE: a slow Spotify read holds it for seconds, and the slider must not wait for it
     let line = line.trim();
     let (c, arg) = line.split_once(' ').unwrap_or((line, ""));
-    if matches!(c, "vol" | "pcvol" | "mute" | "micmute") { VOLS_STALE.store(true, Ordering::Relaxed); }
+    if matches!(c, "vol" | "pcvol" | "volstep" | "mute" | "micmute") { VOLS_STALE.store(true, Ordering::Relaxed); }
     match c {
         // (Spotify playing: its own loudness in Windows' mixer, the rest of the PC left alone; anything else, and "pcvol", the taskbar's "^" panel, always: the PC's volume)
         "vol" if SPOT.load(Ordering::Relaxed) && spotify_vol(Some((arg.parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0)) / 100.0)).is_some() => { unmute_if_loud(arg); return None }
         "vol" | "pcvol" => { let _ = volume(false).map(|v| unsafe { v.SetMasterVolumeLevelScalar((arg.parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32, std::ptr::null()) }); unmute_if_loud(arg); return None }
+        "volstep" => { let _ = volume(false).map(|v| unsafe { let to = (v.GetMasterVolumeLevelScalar().unwrap_or(0.0) + arg.parse::<f32>().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0); let _ = v.SetMasterVolumeLevelScalar(to, std::ptr::null()); if !arg.starts_with('-') { unmute_if_loud(&format!("{}", to * 100.0)); } }); return None } // (the wheel over the taskbar, in points up or down)
         "mute" => { let _ = volume(false).map(|v| unsafe { let m = v.GetMute().map(|b| b.as_bool()).unwrap_or(false); v.SetMute(!m, std::ptr::null()) }); return None }
         "micmute" => { let _ = volume(true).map(|v| unsafe { let m = v.GetMute().map(|b| b.as_bool()).unwrap_or(false); v.SetMute(!m, std::ptr::null()) }); return None }
         "apps" => return Some(apps_json()),

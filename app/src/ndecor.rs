@@ -79,6 +79,25 @@ pub fn new_item(what: &str, id: &str, page: &str, cx: f32, cy: f32, accent: &str
     }
     J::Obj(f)
 }
+// ---- words (a text, the clock, the date, the song name) and the box they are in ----
+fn is_words(d: &J) -> bool { matches!(d.get("t").str(), "text" | "clock" | "date" | "song") }
+fn live_words(d: &J) -> bool { matches!(d.get("t").str(), "clock" | "date") }
+fn boxed(d: &J) -> bool { !d.get("bg").str().is_empty() || d.get("borderW").num() > 0.0 }
+pub fn size_of(d: &J) -> f32 { if d.get("size") == &J::Null { 28.0 } else { d.get("size").num() as f32 } }
+fn line_h(size: f32) -> f32 { (size * 1.25).round() }
+// The words laid out, and how wide and high the box is they show in. "fit" true: always as big as the words now (the clock and date; a text nobody gave a width: one line,
+// wrapped only past 22 times its letters' size). False: the size it was given. Not there (added before "fit" was): laid out in its own box as ever, but framed round the words, unless that box is seen (a song name, or a text that wraps: its width stays framed, so pulling an edge does not make it jump).
+fn laid(d: &J, words: &str) -> Option<(gfx::Line, f32, f32)> {
+    let (w, h, size, fam) = ((d.get("w").num() as f32).max(4.0), (d.get("h").num() as f32).max(4.0), size_of(d), d.get("font").str());
+    let f = crate::neditor::made(if fam.is_empty() { "Segoe UI Variable Display" } else { fam }, if d.get("bold").truthy() { 700 } else { 400 }, size)?;
+    let (lh, fit, all) = (line_h(size), d.get("fit") == &J::Bool(true), gfx::width(&f, words, 0.0).ceil() + 1.0);
+    let w = if live_words(d) && h < lh * 2.0 { w.max(all) } else { w }; // (a clock from before was cut to "10:42..." once the time got wider than its box)
+    let (mw, most) = if fit { (all.min(if live_words(d) { 1e5 } else { size * 22.0 }), 99) } else { (w, ((h / lh).floor() as u32).max(1)) };
+    let (l, n) = gfx::lines(&f, words, mw, lh, 0.0, most)?;
+    let own = !fit && (d.get("fit") == &J::Bool(false) || boxed(d)); let wide = !fit && !live_words(d) && (d.get("t").str() == "song" || all > mw.min(size * 22.0));
+    let (bw, bh) = if own { (w, h) } else if wide { (w, n as f32 * lh) } else { ((l.width.ceil() + 1.0).min(mw).max(size * 0.5), n as f32 * lh) };
+    Some((l, bw, bh))
+}
 // Bring forward / Send back: the things are drawn in list order, those "under" the page first. Forward puts it over the
 // next one up that shows on a page with it (past another page's things nothing would be seen to move); the top one under the page comes over it instead (and back: the other way round).
 pub fn reorder(list: &mut Vec<J>, id: &str, forward: bool) {
@@ -97,7 +116,7 @@ pub fn reorder(list: &mut Vec<J>, id: &str, forward: bool) {
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); // (every GIF's clock: frame = time since this, round its loop)
 #[derive(Default)]
 pub struct Decor {
-    pics: HashMap<String, Vec<(gfx::Px, u32, Option<ID2D1Bitmap>)>>, // a picture's file name (data\decor): its frames (one, or a GIF's), each with its pixels, how long it shows (ms), and as drawn
+    pics: HashMap<String, (Vec<(gfx::Px, u32)>, Option<(ID2D1Bitmap, usize)>)>, // a picture's file name (data\decor): its frames (one, or a GIF's), each with its pixels and how long it shows (ms); and as drawn: one bitmap, and the frame now in it (one a frame kept a whole GIF on the graphics card too, up to 48 MB)
     pub next: Option<std::time::Instant>, // when a GIF shown now wants its next frame (nhome.rs redraws then)
     asked: HashSet<String>,   // pictures and fonts asked of the hub
     failed: HashMap<String, std::time::Instant>, // pictures whose bytes did not come or decode: asked again after 10s
@@ -119,13 +138,13 @@ impl Decor {
     pub fn has(&self, s: &J, page: &str, kind: &str) -> bool { self.list(s).iter().any(|d| (kind.is_empty() || d.get("t").str() == kind) && on_page(d, page)) }
     pub fn list<'a>(&'a self, s: &'a J) -> &'a [J] { match &self.demo { Some(d) => d.arr(), None => s.get("decor").arr() } }
     // the drawing surface was made again: every stored bitmap belonged to the old one (a GIF is drawn again from its pixels; a still picture let its own go once drawn, so it is asked of the hub again)
-    pub fn forget(&mut self) { let asked = &mut self.asked; self.pics.retain(|f, p| { let held = p.iter().all(|x| !x.0.px.is_empty()); if !held { asked.remove(&format!("pic:{f}")); } held }); for f in self.pics.values_mut() { for (_, _, b) in f.iter_mut() { *b = None; } } }
+    pub fn forget(&mut self) { let asked = &mut self.asked; self.pics.retain(|f, p| { let held = p.0.iter().all(|x| !x.0.px.is_empty()); if !held { asked.remove(&format!("pic:{f}")); } held }); for f in self.pics.values_mut() { f.1 = None; } }
     pub fn has_pic(&mut self, file: &str, bytes: &[u8]) -> bool { {
         // an animated GIF: every frame, whole (all of them at most 48 MB as pixels: a longer one keeps every 2nd or 3rd)
-        if let Some(f) = bytes.starts_with(b"GIF8").then(|| crate::nwall::gif_frames(bytes, 48 << 20)).flatten().filter(|f| f.len() > 1) { self.pics.insert(file.into(), f.into_iter().map(|(p, d)| (p, d, None)).collect()); return true; }
+        if let Some(f) = bytes.starts_with(b"GIF8").then(|| crate::nwall::gif_frames(bytes, 48 << 20)).flatten().filter(|f| f.len() > 1) { self.pics.insert(file.into(), (f, None)); return true; }
         // (a camera photo is ~100 MB as pixels: kept no larger than a big screen)
         let fit = gfx::size_of(bytes).filter(|(w, h)| *w.max(h) > 2560).map(|(w, h)| { let k = 2560.0 / w.max(h) as f32; (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1)) });
-        match gfx::decode(bytes, fit, None) { Some(px) => { self.pics.insert(file.into(), vec![(px, 0, None)]); true } None => { self.asked.remove(&format!("pic:{file}")); self.failed.insert(file.into(), std::time::Instant::now()); false } }
+        match gfx::decode(bytes, fit, None) { Some(px) => { self.pics.insert(file.into(), (vec![(px, 0)], None)); true } None => { self.asked.remove(&format!("pic:{file}")); self.failed.insert(file.into(), std::time::Instant::now()); false } }
     } }
     // one of your fonts' bytes arrived: duskscape.'s own collection has it from now on
     pub fn has_font(&mut self, file: &str, bytes: &[u8], s: &J) {
@@ -140,6 +159,52 @@ impl Decor {
         if key != self.font_key { self.font_key = key; self.asked.retain(|a| !a.starts_with("font:")); gfx::own_fonts(&want, None); crate::neditor::refont(); self.refont = true; } // (a removed one goes)
         for f in &want { if f != "demo" && !gfx::own_font_held(f) && self.failed.get(&format!("font:{f}")).map_or(true, |t| t.elapsed().as_secs() >= 10) && self.asked.insert(format!("font:{f}")) { self.failed.remove(&format!("font:{f}")); acts.push(Action::Ask(format!("ed:font:{f}"), format!("/fonts/{f}"), false)); } }
     }
+    fn words<'a>(&'a self, d: &'a J) -> &'a str { match d.get("t").str() { "clock" => &self.live[0], "date" => &self.live[1], "song" => &self.live[2], _ => d.get("text").str() } }
+    // how big the box shows (words: as laid out)
+    pub fn shown(&self, d: &J) -> (f32, f32) { is_words(d).then(|| laid(d, self.words(d))).flatten().map_or((d.get("w").num() as f32, d.get("h").num() as f32), |l| (l.1, l.2)) }
+    // Words whose letters, font or text changed: the box goes along (`was`: their size before). The clock and date are as big as what they say; a text on one line too; one that wraps and the
+    // song name (its words change) keep a width of their own, grown with the letters.
+    pub fn refit(&self, d: J, was: f32) -> J {
+        if !is_words(&d) { return d; }
+        let (w, h, k, text) = (d.get("w").num() as f32, d.get("h").num() as f32, size_of(&d) / was, d.get("t").str() == "text");
+        let one = d.clone().set("fit", J::Bool(true));
+        let (ow, oh) = self.shown(&one);
+        if live_words(&d) || text && (d.get("fit") == &J::Bool(true) || d.get("fit") == &J::Null && !boxed(&d) && oh <= line_h(size_of(&d)) && ow <= w * k + 1.0) { return one.set("w", J::Num(ow.round() as f64)).set("h", J::Num(oh.round() as f64)); }
+        let d = d.set("fit", J::Bool(false)).set("w", J::Num((w * k).round() as f64));
+        let nh = if text { self.high(&d, h * k) } else { (h / line_h(was)).floor().max(1.0) * line_h(size_of(&d)) };
+        d.set("h", J::Num(nh.round() as f64))
+    }
+    // how high a text of a set width has to be for all its lines (one with a background or outline keeps the room it had: `h`)
+    fn high(&self, d: &J, h: f32) -> f32 {
+        let n = laid(&d.clone().set("h", J::Num(8000.0)).set("fit", J::Null).set("bg", J::Null).set("borderW", J::Null), self.words(d)).map_or(h, |l| l.2);
+        if boxed(d) { n.max(h) } else { n }
+    }
+    // `field` of `old` was just set, giving `d`: words and their box kept together
+    pub fn edited(&self, old: &J, d: J, field: &str) -> J {
+        if !is_words(&d) { return d; }
+        let d = if d.get("t").str() == "text" && old.get("fit") == &J::Null && !boxed(old) && self.shown(old).1 > line_h(size_of(old)) { d.set("fit", J::Bool(false)) } else { d }; // (one from before that wraps keeps its width, also while its words are typed again)
+        match field {
+            "size" | "font" | "bold" | "text" => self.refit(d, size_of(old)),
+            "bg" | "borderW" if old.get("fit") == &J::Null && !boxed(old) => self.refit(d, size_of(old)), // (the box is seen from now on: as the frame was, round the words)
+            "w" | "h" if live_words(&d) => { // the clock and date have no box of their own: their letters grow
+                let (sw, sh) = self.shown(old); let k = if field == "w" { d.get("w").num() as f32 / sw } else { d.get("h").num() as f32 / sh };
+                self.refit(old.clone().set("size", J::Num((size_of(old) * k).round().clamp(8.0, 400.0) as f64)), size_of(old))
+            }
+            "w" | "h" => { let d = d.set("fit", J::Bool(false)); if field == "w" && d.get("t").str() == "text" { let h = self.high(&d, d.get("h").num() as f32); d.set("h", J::Num(h as f64)) } else { d } }
+            _ => d,
+        }
+    }
+    // An edge or corner of words dragged (the box at the press: `w0` by `h0`; the edges as in neditor.rs): what to set. A corner makes the letters grow, as with a picture; a text's or the
+    // song name's side sets its width; the top or bottom only a box that is seen.
+    pub fn pull(d: &J, edge: u8, w0: f32, h0: f32, dx: f32, dy: f32) -> Option<(&'static str, f32)> {
+        if !is_words(d) { return None; }
+        let (w, h) = (w0 + if edge & 4 != 0 { dx } else if edge & 8 != 0 { -dx } else { 0.0 }, h0 + if edge & 2 != 0 { dy } else if edge & 1 != 0 { -dy } else { 0.0 });
+        let (side, tall) = (edge & 12 != 0, edge & 3 != 0);
+        if !live_words(d) && side && !tall { return Some(("w", w.max(size_of(d)))); }
+        if !live_words(d) && !side && boxed(d) { return Some(("h", h.max(10.0))); }
+        let k = if side && tall { (w * w0 + h * h0) / (w0 * w0 + h0 * h0) } else if side { w / w0 } else { h / h0 };
+        Some(("size", (size_of(d) * k).round().clamp(8.0, 400.0)))
+    }
     // `icon`: an app or game's picture by its id (Home has them), and whether it is a game (round corners)
     pub fn draw(&mut self, rt: &ID2D1RenderTarget, s: &J, page: &str, under: bool, spots: &RefCell<Vec<Spot>>, icon: &dyn Fn(&str) -> Option<(ID2D1Bitmap, bool)>, live: &mut Live) -> Vec<Action> {
         let mut acts = vec![];
@@ -153,25 +218,27 @@ impl Decor {
         let editing = crate::neditor::EDITING.load(std::sync::atomic::Ordering::Relaxed);
         for d in &items {
             let n = |k: &str| d.get(k).num() as f32;
-            let r = rect(n("x"), n("y"), n("w").max(4.0), n("h").max(4.0));
+            let word = if is_words(d) { laid(d, self.words(d)) } else { None };
+            let (px, py) = (n("x") + n("w").max(4.0) / 2.0, n("y") + n("h").max(4.0) / 2.0); // (what it turns round: the middle of its saved box, so a clock that gets wider does not move)
+            let r = word.as_ref().map_or(rect(n("x"), n("y"), n("w").max(4.0), n("h").max(4.0)), |l| rect(n("x"), n("y"), l.1, l.2));
             match d.get("t").str() { "app" => self.clicks.push((r, format!("app:{}", d.get("app").str()))), "btn" => self.clicks.push((r, d.get("act").str().to_string())), _ => {} } // (turned or not, the click is its box; in Edit look too: Home leaves them out itself, and another monitor is not drawn again when it closes)
-            spots.borrow_mut().push(Spot { r, group: "decor", el: d.get("id").str().into(), name: if editing { name_of(d) } else { String::new() }, k: 1.0, from: [r, r] }); // (the name is only shown in Edit look)
+            let (rot, mx, my) = (n("rot"), (r.left + r.right) / 2.0 - px, (r.top + r.bottom) / 2.0 - py);
+            let (c, sn) = (rot.to_radians().cos(), rot.to_radians().sin());
+            let seen = if rot == 0.0 { r } else { let (dx, dy) = (c * mx - sn * my - mx, sn * mx + c * my - my); D2D_RECT_F { left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy } }; // (turned words: the frame round where their middle went)
+            spots.borrow_mut().push(Spot { r: seen, group: "decor", el: d.get("id").str().into(), name: if editing { name_of(d) } else { String::new() }, k: 1.0, from: [r, r] }); // (the name is only shown in Edit look)
             // turned round its middle, and as solid as it says, all of it together
             let mut old = Matrix3x2::default();
             unsafe { rt.GetTransform(&mut old); }
-            let rot = n("rot");
-            if rot != 0.0 {
-                let (c, sn, cx, cy) = (rot.to_radians().cos(), rot.to_radians().sin(), (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-                unsafe { rt.SetTransform(&(Matrix3x2 { M11: c, M12: sn, M21: -sn, M22: c, M31: cx - c * cx + sn * cy, M32: cy - sn * cx - c * cy } * old)); }
-            }
+            if rot != 0.0 { unsafe { rt.SetTransform(&(Matrix3x2 { M11: c, M12: sn, M21: -sn, M22: c, M31: px - c * px + sn * py, M32: py - sn * px - c * py } * old)); } }
             let o = if d.get("opacity") == &J::Null { 1.0 } else { n("opacity") / 100.0 };
-            if o < 1.0 { gfx::layer(rt, rect(-1e5, -1e5, 2e5, 2e5), o, || self.one(rt, d, r, &mut acts, icon, live)); } else { self.one(rt, d, r, &mut acts, icon, live); }
+            if o < 1.0 { gfx::layer(rt, rect(-1e5, -1e5, 2e5, 2e5), o, || self.one(rt, d, r, word.as_ref(), &mut acts, icon, live)); } else { self.one(rt, d, r, word.as_ref(), &mut acts, icon, live); }
             if rot != 0.0 { unsafe { rt.SetTransform(&old); } }
         }
         *(if under { &mut self.cards_under } else { &mut self.cards }) = first..live.wg.spots.len();
         acts
     }
-    fn one(&mut self, rt: &ID2D1RenderTarget, d: &J, r: D2D_RECT_F, acts: &mut Vec<Action>, icon: &dyn Fn(&str) -> Option<(ID2D1Bitmap, bool)>, live: &mut Live) {
+    #[allow(clippy::too_many_arguments)]
+    fn one(&mut self, rt: &ID2D1RenderTarget, d: &J, r: D2D_RECT_F, word: Option<&(gfx::Line, f32, f32)>, acts: &mut Vec<Action>, icon: &dyn Fn(&str) -> Option<(ID2D1Bitmap, bool)>, live: &mut Live) {
         let col = |key: &str| -> Option<D2D1_COLOR_F> { let s = d.get(key).str(); (!s.is_empty()).then(|| hex(s, 1.0)) };
         let (w, h, cx, cy) = (r.right - r.left, r.bottom - r.top, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let bw = d.get("borderW").num() as f32;
@@ -194,15 +261,7 @@ impl Decor {
                     if on { for up in [-1.0f32, 1.0] { rt.DrawLine(gfx::v2(x, cy), gfx::v2(x + dir * a, cy + up * a * 0.6), &b, t, None); } }
                 }
             },
-            t @ ("text" | "clock" | "date" | "song") => {
-                back(); edge();
-                let words = match t { "clock" => &self.live[0], "date" => &self.live[1], "song" => &self.live[2], _ => d.get("text").str() };
-                let size = if d.get("size") == &J::Null { 28.0 } else { d.get("size").num() as f32 };
-                let fam = d.get("font").str();
-                let Some(f) = crate::neditor::made(if fam.is_empty() { "Segoe UI Variable Display" } else { fam }, if d.get("bold").truthy() { 700 } else { 400 }, size) else { return };
-                let lh = (size * 1.25).round();
-                if let Some((l, _)) = gfx::lines(&f, words, w, lh, 0.0, ((h / lh).floor() as u32).max(1)) { gfx::text(rt, &l, r.left, r.top, col("color").unwrap_or(gfx::c_text())); }
-            }
+            "text" | "clock" | "date" | "song" => { back(); edge(); if let Some((l, ..)) = word { gfx::text(rt, l, r.left, r.top, col("color").unwrap_or(gfx::c_text())); } }
             "icon" => {
                 back(); edge();
                 let size = (w.min(h) * 0.8).max(6.0);
@@ -231,15 +290,16 @@ impl Decor {
             "pic" => {
                 let file = d.get("file").str();
                 match self.pics.get_mut(file) {
-                    Some(frames) => {
+                    Some((frames, bmp)) => {
                         // a GIF: the frame for now, by its own times, looping; and when the next is due
                         let total: u64 = frames.iter().map(|f| f.1 as u64).sum();
                         let mut i = 0;
                         if total > 0 && frames.len() > 1 { let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64; let mut t = now % total; while t >= frames[i].1 as u64 { t -= frames[i].1 as u64; i += 1; }
                             let at = std::time::Instant::now() + std::time::Duration::from_millis(frames[i].1 as u64 - t); self.next = Some(self.next.map_or(at, |n| n.min(at))); }
-                        let still = frames.len() == 1; let (px, _, bmp) = &mut frames[i];
-                        if bmp.is_none() { *bmp = gfx::bitmap(rt, px, 1.0); if still && bmp.is_some() { px.px = vec![]; } } // (a photo's pixels are up to 20 MB: not kept beside the drawn copy)
-                        if let Some(b) = bmp { gfx::draw_rounded(rt, b, r, rad); } }
+                        let still = frames.len() == 1; let px = &mut frames[i].0;
+                        if let Some((b, n)) = bmp.as_mut().filter(|b| b.1 != i) { if unsafe { b.CopyFromMemory(None, px.px.as_ptr() as _, px.w * 4) }.is_ok() { *n = i; } else { *bmp = None; } } // (the next frame into the same bitmap: a GIF's are all one size)
+                        if bmp.is_none() { *bmp = gfx::bitmap(rt, px, 1.0).map(|b| (b, i)); if still && bmp.is_some() { px.px = vec![]; } } // (a photo's pixels are up to 20 MB: not kept beside the drawn copy)
+                        if let Some((b, _)) = bmp { gfx::draw_rounded(rt, b, r, rad); } }
                     None => { gfx::fill(rt, r, rad, hex("#ffffff10", 1.0)); if self.failed.get(file).map_or(true, |t| t.elapsed().as_secs() >= 10) && self.asked.insert(format!("pic:{file}")) { self.failed.remove(file); acts.push(Action::Ask(format!("ed:pic:{file}"), format!("/decor/{file}"), false)); } }
                 }
                 edge();
@@ -284,9 +344,54 @@ mod tests {
     #[test]
     fn a_drawn_picture_is_asked_again() {
         let mut d = Decor::default(); let px = |n: usize| gfx::Px { w: 1, h: 1, px: vec![0; n] };
-        for (f, p) in [("drawn", vec![(px(0), 0, None)]), ("waiting", vec![(px(4), 0, None)]), ("gif", vec![(px(4), 50, None), (px(4), 50, None)])] { d.pics.insert(f.into(), p); d.asked.insert(format!("pic:{f}")); }
+        for (f, p) in [("drawn", vec![(px(0), 0)]), ("waiting", vec![(px(4), 0)]), ("gif", vec![(px(4), 50), (px(4), 50)])] { d.pics.insert(f.into(), (p, None)); d.asked.insert(format!("pic:{f}")); }
         d.forget();
         assert!(!d.pics.contains_key("drawn") && !d.asked.contains("pic:drawn") && d.pics.len() == 2 && d.asked.len() == 2);
+    }
+    #[test]
+    fn a_gif_shows_every_frame_from_one_bitmap() { unsafe {
+        let cols = [[10u8, 20, 200, 255], [200, 10, 20, 255], [20, 200, 10, 255]]; let px = |c: [u8; 4]| gfx::Px { w: 8, h: 8, px: c.repeat(64) };
+        let mut d = Decor::default(); d.pics.insert("a.gif".into(), (cols.iter().map(|c| (px(*c), 20)).collect(), None));
+        let s = J::Obj(vec![("decor".into(), J::Arr(vec![new_item("pic", "p", "home", 0.0, 0.0, "").set("file", J::s("a.gif")).set("x", J::Num(0.0)).set("y", J::Num(0.0)).set("w", J::Num(40.0)).set("h", J::Num(40.0))]))]);
+        let (mut wg, song, spots) = (crate::nwidgets::Widgets::new(), J::Null, RefCell::new(vec![])); let (keep, rt) = gfx::offscreen(64, 64, 1.0).unwrap(); let mut seen = HashSet::new(); let mut one = None;
+        for _ in 0..200 { if seen.len() == 3 { break; }
+            rt.BeginDraw(); rt.Clear(None); d.draw(&rt, &s, "home", false, &spots, &|_| None, &mut Live { wg: &mut wg, song: &song, acc: gfx::rgba(0, 0, 0, 1.0), caret: None }); rt.EndDraw(None, None).unwrap();
+            let mut all = vec![0u8; 64 * 64 * 4]; keep.CopyPixels(std::ptr::null(), 64 * 4, &mut all).unwrap(); let c: [u8; 4] = all[(20 * 64 + 20) * 4..][..4].try_into().unwrap();
+            let (b, n) = d.pics["a.gif"].1.as_ref().unwrap(); assert_eq!(c, cols[*n]); let at = windows::core::Interface::as_raw(b) as usize; assert_eq!(*one.get_or_insert(at), at); seen.insert(*n); std::thread::sleep(std::time::Duration::from_millis(3)); }
+        assert_eq!(seen.len(), 3);
+    } }
+    // words and their box: a new one fits them, one added before keeps its place and size until it is edited
+    #[test]
+    fn a_box_fits_its_words() {
+        let mut d = Decor { live: ["1:11".into(), "Monday".into(), "A song".into()], ..Default::default() };
+        let wh = |j: &J| (j.get("w").num() as f32, j.get("h").num() as f32);
+        let c = d.refit(new_item("clock", "c", "", 0.0, 0.0, ""), 96.0);
+        assert!(c.get("fit") == &J::Bool(true) && wh(&c).0 < 300.0 && wh(&c).1 == 120.0, "{}", c.js());
+        // the time gets wider: the box follows, the saved one (its place, what it turns round) does not
+        let narrow = d.shown(&c).0; d.live[0] = "10:58".into(); assert!(d.shown(&c).0 > narrow + 20.0);
+        // bigger letters, or a width typed: the box and the letters go together
+        let big = d.edited(&c, c.clone().set("size", J::Num(192.0)), "size"); assert!((wh(&big).0 / d.shown(&c).0 - 2.0).abs() < 0.05 && wh(&big).1 == 240.0);
+        let half = d.edited(&big, big.clone().set("w", J::Num(wh(&big).0 as f64 / 2.0)), "w"); assert!((size_of(&half) - 96.0).abs() <= 1.0);
+        // a clock from before: framed round its words, unless its own box is seen; edited, it fits
+        let old = J::parse(r##"{"id":"o","t":"clock","x":10,"y":10,"w":380,"h":120,"size":96}"##);
+        assert_eq!(d.shown(&old), d.shown(&c)); let seen = old.clone().set("bg", J::s("#112233")); assert_eq!(d.shown(&seen), (380.0, 120.0));
+        assert_eq!(d.edited(&seen, seen.clone().set("opacity", J::Num(50.0)), "opacity"), seen.clone().set("opacity", J::Num(50.0)));
+        assert_eq!(wh(&d.edited(&old, seen.clone(), "bg")), d.shown(&c));
+        d.live[0] = "10:42 AM".into(); assert!(d.shown(&old) == d.shown(&c) && d.shown(&seen).0 > 380.0); d.live[0] = "10:58".into(); // (never cut short)
+        // a text: one line grows with what is typed and wraps when long; one given a width keeps it and gets the lines it needs
+        let t = d.refit(new_item("text", "t", "", 0.0, 0.0, ""), 28.0); assert!(wh(&t).0 < 200.0 && wh(&t).1 == 35.0);
+        let long = "one two three four five six seven eight nine ten ".repeat(3);
+        let l = d.edited(&t, t.clone().set("text", J::Str(long.clone())), "text"); assert!(wh(&l).0 <= 616.0 && wh(&l).0 > 400.0 && wh(&l).1 >= 70.0);
+        let n = d.edited(&l, l.clone().set("w", J::Num(300.0)), "w"); assert!(n.get("fit") == &J::Bool(false) && wh(&n).0 == 300.0 && wh(&n).1 > wh(&l).1);
+        let b = d.edited(&n, n.clone().set("size", J::Num(56.0)), "size"); assert!(wh(&b).0 == 600.0 && wh(&b).1 >= wh(&n).1 * 1.8);
+        // the song name keeps its width whatever plays
+        let s = d.refit(new_item("song", "s", "", 0.0, 0.0, ""), 24.0); assert_eq!(wh(&s), (480.0, 30.0)); d.live[2] = "Another, longer song name".into(); assert_eq!(d.shown(&s), (480.0, 30.0));
+        // ...one from before too: framed as wide as it is, or its left corner pulled made it jump; and a text that wrapped keeps its width when typed again
+        let s = J::parse(r##"{"id":"s","t":"song","x":10,"y":10,"w":480,"h":40,"size":24}"##); assert_eq!(d.shown(&s), (480.0, 30.0)); assert_eq!(wh(&d.edited(&s, s.clone().set("size", J::Num(48.0)), "size")), (960.0, 60.0));
+        let o = J::parse(r##"{"id":"w","t":"text","x":10,"y":10,"w":300,"h":400,"size":28}"##).set("text", J::Str(long)); assert_eq!(d.shown(&o).0, 300.0); assert_eq!(wh(&d.edited(&o, o.clone().set("text", J::s("A")), "text")), (300.0, 35.0));
+        // the edges: a corner is the letters' size, a text's side its width
+        assert_eq!(Decor::pull(&c, 6, 200.0, 100.0, 200.0, 100.0), Some(("size", 192.0))); assert_eq!(Decor::pull(&t, 8, 200.0, 35.0, 50.0, 0.0), Some(("w", 150.0)));
+        assert_eq!(Decor::pull(&new_item("rect", "r", "", 0.0, 0.0, ""), 6, 1.0, 1.0, 1.0, 1.0), None);
     }
     #[test]
     fn new_things() {

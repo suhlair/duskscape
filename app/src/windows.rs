@@ -2,6 +2,12 @@
 // Pulled into main.rs with include!(), so everything in main.rs is in scope here and the other way round.
 
 const DISPLAY_STATE: windows::core::GUID = windows::core::GUID::from_u128(0x2b84c20e_ad23_4ddf_93db_05ffbd7efca5); // GUID_SESSION_DISPLAY_STATUS: are the screens duskscape. is seen on lit? (this session's: over Remote Desktop the PC's own may be off)
+// "layered": may be see-through, spot by spot (the taskbar that hides: gfx.rs `hand_over`). UNLAYER: the window that may stop being so just now (window_rules keeps it otherwise)
+static UNLAYER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub fn layered(hwnd: isize, on: bool) { unsafe {
+    let ex = GetWindowLongPtrW(hwnd, -20); if (ex & 0x0008_0000 != 0) == on { return; }
+    UNLAYER.store(if on { 0 } else { hwnd }, Relaxed); SetWindowLongPtrW(hwnd, -20, ex ^ 0x0008_0000); UNLAYER.store(0, Relaxed);
+} }
 // Runs for window-layout messages. data: 0 = main window (kept at the back while PINNED), 1 = backdrop (always at
 // the back), 2 = taskbar (left on top). All three get "the drawing area is the whole window".
 unsafe extern "system" fn window_rules(hwnd: isize, msg: u32, w: usize, l: isize, _id: usize, data: usize) -> isize {
@@ -25,7 +31,7 @@ unsafe extern "system" fn window_rules(hwnd: isize, msg: u32, w: usize, l: isize
         // tao also rewrites the extended style, dropping "never takes focus | not in Alt+Tab | on top" from the taskbar and
         // preview strip: then a click makes the bar the active window and Windows paints a title bar on it
         let s = &mut *(l as *mut [u32; 2]);
-        s[1] |= 0x0800_0000 | 0x80 | 0x8 | (s[0] & 0x0008_0000); // (and the preview strip stays "layered", for its fade)
+        s[1] |= 0x0800_0000 | 0x80 | 0x8 | if UNLAYER.load(Relaxed) == hwnd { 0 } else { s[0] & 0x0008_0000 }; // (and the preview strip stays "layered", for its fade, and the taskbar that hides, `layered`)
     }
     if msg == 0x0021 && data >= 2 { return 3; } // WM_MOUSEACTIVATE > MA_NOACTIVATE: with Home in front, "never takes focus" alone still let a press put a menu in front, and it shut (npop.rs tick) before the click counted
     if msg == 0x0218 && w == 0x8013 && l != 0 { // WM_POWERBROADCAST, a power setting changed: its GUID, a length, then the value (0 = screens off, 1 on, 2 dimmed)

@@ -33,7 +33,7 @@ pub const PARTS: [(&str, &str, char); 50] = [("top", "Top strip", 'c'), ("dots",
 
 // ---- what applies to one drawn thing: its group's values, then its own ("el:" + path) over them ----
 #[derive(Clone, Default)]
-pub struct Sty { f: Vec<(String, J)> }
+pub struct Sty { f: Vec<(String, J)>, el: String } // (el: the thing it is for, only noted while Edit look is open)
 static NULL: J = J::Null;
 // Edit look is open (nhome.rs says so before it paints): a hidden thing is then drawn faintly, so it can be picked and shown again
 pub static EDITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -50,7 +50,7 @@ impl Sty {
         let mut add = |j: &J| if let J::Obj(v) = j { for (k, x) in v { match f.iter_mut().find(|e| &e.0 == k) { Some(e) => e.1 = x.clone(), None => f.push((k.clone(), x.clone())) } } };
         add(styles.get(group));
         if !el.is_empty() { add(styles.get(&format!("el:{el}"))); }
-        Sty { f }
+        Sty { f, el: String::new() }
     }
     fn get(&self, k: &str) -> &J { self.f.iter().find(|e| e.0 == k).map_or(&NULL, |e| &e.1) }
     pub fn n(&self, k: &str) -> Option<f32> { match self.get(k) { J::Num(v) => Some(*v as f32), _ => None } }
@@ -104,14 +104,29 @@ impl Sty {
 }
 // Drawing one thing with its Edit look: moved and zoomed (round its middle), and as solid as "Solidness %" says, all of
 // it together (CSS opacity). begin() before its drawing, end() after.
-pub struct Scope { old: Option<Matrix3x2>, layer: bool }
+pub struct Scope { old: Option<Matrix3x2>, layer: bool, none: bool, open: usize }
+// While Edit look is open: the things being drawn right now (begin() to end()), and what each thing was drawn inside of. A thing moves with what it is
+// inside, so of several picked at once only the outer one is moved. The boxes can't tell: Output and Mic can stand in the clock card's box without being part of it.
+#[derive(Default)]
+struct Nest { open: Vec<String>, up: HashMap<String, String> }
+thread_local! { static NEST: RefCell<Nest> = Default::default(); }
+fn note(st: &mut Sty, el: &str) {
+    if !EDITING.load(std::sync::atomic::Ordering::Relaxed) { return; }
+    st.el = el.into();
+    NEST.with(|n| { let n = &mut *n.borrow_mut(); match n.open.last() { Some(o) => { n.up.insert(el.into(), o.clone()); } None => { n.up.remove(el); } } });
+}
+// is `el` drawn inside a thing `hit` says yes to (at any depth)?
+fn held(el: &str, hit: impl Fn(&str) -> bool) -> bool {
+    NEST.with(|n| { let n = n.borrow(); let mut at = el; for _ in 0..8 { match n.up.get(at) { Some(o) if hit(o) => return true, Some(o) => at = o, None => return false } } false })
+}
 pub fn begin(rt: &ID2D1RenderTarget, st: &Sty, r: D2D_RECT_F) -> Scope {
     let (z, dx, dy) = (st.zoom(), st.n("x").unwrap_or(0.0), st.n("y").unwrap_or(0.0));
     let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
     scope(rt, st, (z != 1.0 || dx != 0.0 || dy != 0.0).then(|| Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: cx * (1.0 - z) + dx, M32: cy * (1.0 - z) + dy }))
 }
 fn scope(rt: &ID2D1RenderTarget, st: &Sty, m: Option<Matrix3x2>) -> Scope {
-    let mut sc = Scope { old: None, layer: false };
+    let mut sc = Scope { old: None, layer: false, none: false, open: 0 };
+    if !st.el.is_empty() { NEST.with(|n| { let o = &mut n.borrow_mut().open; sc.open = o.len() + 1; o.push(st.el.clone()); }); }
     if let Some(m) = m {
         let mut old = Matrix3x2::default();
         unsafe { rt.GetTransform(&mut old); rt.SetTransform(&(m * old)); }
@@ -119,7 +134,8 @@ fn scope(rt: &ID2D1RenderTarget, st: &Sty, m: Option<Matrix3x2>) -> Scope {
     }
     let o = st.n("opacity").map_or(1.0, |o| o / 100.0);
     let o = if st.hidden() { if EDITING.load(std::sync::atomic::Ordering::Relaxed) && !st.gone() { 0.22 } else { 0.0 } } else { o };
-    if o < 1.0 { unsafe {
+    if o <= 0.0 { unsafe { rt.PushAxisAlignedClip(&rect(0.0, 0.0, 0.0, 0.0), D2D1_ANTIALIAS_MODE_ALIASED); } sc.none = true; } // (hidden: clipped to nothing. A layer would hold a picture as big as the window, for nothing)
+    else if o < 1.0 { unsafe {
         if let Ok(l) = rt.CreateLayer(None) {
             let p = D2D1_LAYER_PARAMETERS { contentBounds: rect(-1e6, -1e6, 2e6, 2e6), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(), opacity: o, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS_NONE };
@@ -130,9 +146,10 @@ fn scope(rt: &ID2D1RenderTarget, st: &Sty, m: Option<Matrix3x2>) -> Scope {
 }
 pub fn end(rt: &ID2D1RenderTarget, sc: Scope) {
     unsafe {
-        if sc.layer { rt.PopLayer(); }
+        if sc.layer { rt.PopLayer(); } if sc.none { rt.PopAxisAlignedClip(); }
         if let Some(o) = sc.old { rt.SetTransform(&o); }
     }
+    if sc.open > 0 { NEST.with(|n| n.borrow_mut().open.truncate(sc.open - 1)); }
 }
 // where a thing was drawn, for the editor to pick: its group, its own path ("" = only the group), its name; k: how
 // much what it is drawn inside is zoomed (a drag across the screen moves it that much less)
@@ -155,7 +172,7 @@ pub fn seen(rt: &ID2D1RenderTarget, r: D2D_RECT_F) -> (D2D_RECT_F, f32) {
 // One thing about to be drawn at `r`: its Edit look, its box (with a dragged size), and its Spot noted. The caller
 // draws it between begin() and end(), with the look's colours, in the box.
 pub fn spot(rt: &ID2D1RenderTarget, styles: &J, spots: &RefCell<Vec<Spot>>, group: &'static str, el: &str, name: &str, r: D2D_RECT_F) -> (Sty, D2D_RECT_F) {
-    let st = Sty::of(styles, group, el);
+    let mut st = Sty::of(styles, group, el); note(&mut st, el);
     let b = st.boxed(r);
     let (sr, k) = seen(rt, st.vis(b));
     spots.borrow_mut().push(Spot { r: sr, group, el: el.into(), name: name.into(), k, from: [st.vis(r), st.vis(b)] });
@@ -167,7 +184,7 @@ pub fn spot(rt: &ID2D1RenderTarget, styles: &J, spots: &RefCell<Vec<Spot>>, grou
 pub struct Part { pub st: Sty, pub vis: D2D_RECT_F, r: D2D_RECT_F, rad: f32, sc: Scope }
 #[allow(clippy::too_many_arguments)]
 pub fn part(rt: &ID2D1RenderTarget, styles: &J, spots: &RefCell<Vec<Spot>>, group: &'static str, el: &str, name: &str, r: D2D_RECT_F, rad: f32) -> Part {
-    let st = Sty::of(styles, group, el);
+    let mut st = Sty::of(styles, group, el); note(&mut st, el);
     let vis = st.vis(st.boxed(r));
     let (sr, k) = seen(rt, vis);
     spots.borrow_mut().push(Spot { r: sr, group, el: el.into(), name: name.into(), k, from: [r, vis] });
@@ -242,7 +259,7 @@ const ADD: [(&str, &str); 17] = [("text", "Text"), ("rect", "Rectangle"), ("roun
 const BTNS: [(&str, &str); 3] = [("toggle", "Play / pause"), ("prev", "Previous"), ("next", "Next")];
 const LIVE: [(&str, &str); 4] = [("weather", "Weather"), ("cal", "Calendar"), ("todo", "To-do"), ("viz", "Music visualizer")];
 // layout Empty's parts, added back whole (settings.blankParts; hub\settings.rs BLANK_PARTS)
-const WHOLE: [(&str, &str); 8] = [("clock", "Clock and date"), ("apps", "Apps"), ("music", "Music player"), ("sound", "Sound (Output and Mic)"), ("games", "Games"), ("widgets", "Widgets"), ("folders", "Folders"), ("top", "Top strip (pages, menu, power)")];
+const WHOLE: [(&str, &str); 9] = [("clock", "Clock and date"), ("apps", "Apps"), ("music", "Music player"), ("sound", "Sound (Output and Mic)"), ("games", "Games"), ("widgets", "Widgets"), ("folders", "Folders"), ("files", "Files"), ("top", "Top strip (pages, menu, power)")];
 // the Add list's lines: every one, but "Whole part" only on Home in layout Empty
 fn adds(s: &J, page: &str) -> Vec<usize> { (0..ADD.len()).filter(|&i| ADD[i].0 != "whole" || page == "home" && s.get("layout").str() == "blank").collect() }
 #[derive(Clone, Copy, PartialEq)]
@@ -251,7 +268,7 @@ enum B { Head, Prev, Next, Done, Undo, Redo, Add, AddItem(usize), One, All, Part
 struct Drag { edge: u8, mx: f32, my: f32, x0: f32, y0: f32, vis: D2D_RECT_F, z: f32, k: f32, moved: bool, old: String, still: Vec<Spot> }   // edge: 1 n, 2 s, 4 e, 8 w (0: move); the look before it; what was drawn at the press
 struct IconPick { q: TextField, scroll: f32, max: f32, r: D2D_RECT_F }
 fn icon_pick() -> IconPick { IconPick { q: TextField::new("Search icons"), scroll: 0.0, max: 0.0, r: rect(0.0, 0.0, 0.0, 0.0) } }
-const HELP: &str = "Click a thing to pick it; click the same spot again for what it is inside. Drag it to move, its edges to resize. Arrow keys nudge (Shift: 10), Esc lets go, Del removes a thing you added. Ctrl+click picks several of those, to move them together or save them as a widget.";
+const HELP: &str = "Click a thing to pick it; click the same spot again for what it is inside. Drag it to move, its edges to resize. Arrow keys nudge (Shift: 10), Esc lets go, Del removes a thing you added. Drag a box from an empty spot to pick all it touches (or Ctrl+click): they move together, and things you added can be saved as a widget.";
 pub struct Editor {
     pub on: bool,
     pub spots: Vec<Spot>,   // what the last frame drew (nhome.rs)
@@ -261,7 +278,8 @@ pub struct Editor {
     pub apps: Vec<(String, String)>, // Home's apps, then its games: id and name (+ Add > App)
     key: String,            // what is being restyled: a PARTS id, "el:" + one thing's path, "dc:" + an added thing's id, or "" (nothing)
     pick: Option<Spot>,     // the thing clicked (framed)
-    more: Vec<String>, pub ctrl: bool, // the ids of other added things picked with it (Ctrl+click), and is Ctrl held
+    more: Vec<String>, pub ctrl: bool, // the others picked with it (a box dragged round them, Ctrl+click), as `pick_id` writes them; and is Ctrl held
+    band: Option<(f32, f32)>, // where the mouse went down on an empty spot: a box is dragged from there
     clicked: Option<(f32, f32)>, // where the last click picked (the same place again: one step out)
     mouse: Option<(f32, f32)>, alt: bool,
     btns: Vec<(D2D_RECT_F, B)>, panel: D2D_RECT_F, down: Option<B>,
@@ -287,12 +305,23 @@ fn without(j: J, key: &str) -> J { match j { J::Obj(mut v) => { v.retain(|e| e.0
 fn part_of(id: &str) -> Option<&'static (&'static str, &'static str, char)> { PARTS.iter().find(|p| p.0 == id) }
 fn part_name(id: &str) -> &'static str { part_of(id).map_or("", |p| p.1) }
 fn overlap(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool { a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom }
+// a drawn thing's name in what is picked: an added thing's id, or "el:" + the path of a part of duskscape. itself (as its key in the styles)
+fn pick_id(sp: &Spot) -> String { if sp.group == "decor" { sp.el.clone() } else { format!("el:{}", sp.el) } }
+fn span(a: (f32, f32), b: (f32, f32)) -> D2D_RECT_F { D2D_RECT_F { left: a.0.min(b.0), top: a.1.min(b.1), right: a.0.max(b.0), bottom: a.1.max(b.1) } }
+// What a box dragged from `from` picks: all it touches. Not what the whole box is within, nor the card it was begun on (those are its background),
+// nor a thing inside another caught one (it goes along with that).
+fn caught(spots: &[Spot], b: &D2D_RECT_F, from: (f32, f32)) -> Vec<usize> {
+    let ground = |s: &Spot| holds(&s.r, b) || s.group != "decor" && part_of(s.group).is_some_and(|p| p.2 == 'c') && inside(&s.r, from.0, from.1);
+    let v: Vec<usize> = (0..spots.len()).filter(|&i| area(&spots[i].r) > 1.0 && overlap(&spots[i].r, b) && !ground(&spots[i])).collect();
+    let own: std::collections::HashSet<&str> = v.iter().map(|&i| &spots[i]).filter(|s| s.group != "decor").map(|s| s.el.as_str()).collect();
+    v.into_iter().filter(|&i| spots[i].group == "decor" || !held(&spots[i].el, |o| own.contains(o))).collect()
+}
 fn num(v: f32) -> J { J::Num(v.round() as f64) }
 impl Editor {
     // the drawing surface was made again: the panel's shadow and the added pictures belonged to the old one
     pub fn forget(&mut self) { self.shadow = None; self.decor.forget(); }
     pub fn new() -> Editor {
-        Editor { on: false, other: false, spots: vec![], step: 0, decor: Decor::default(), apps: vec![], key: String::new(), pick: None, more: vec![], ctrl: false, clicked: None, mouse: None, alt: false, btns: vec![], panel: rect(0.0, 0.0, 0.0, 0.0), down: None,
+        Editor { on: false, other: false, spots: vec![], step: 0, decor: Decor::default(), apps: vec![], key: String::new(), pick: None, more: vec![], ctrl: false, band: None, clicked: None, mouse: None, alt: false, btns: vec![], panel: rect(0.0, 0.0, 0.0, 0.0), down: None,
             at: None, pan: None, left: false, scroll: 0.0, scroll_max: 0.0, sliders: HashMap::new(), slide: None, typing: None, drag: None, guides: (None, None), past: vec![], next: vec![], cancelled: false, nudge: None,
             add_open: false, icons: None, sure: None, sure_font: None, font_for: "font", font_to: None, fonts: None, shadow: None, sw: 0.0, sh: 0.0, demo_el: None, demo_all: None }
     }
@@ -309,6 +338,7 @@ impl Editor {
             {{"id":"d5","t":"ellipse","page":"","x":120,"y":400,"w":110,"h":110,"border":"#34d399","borderW":5}}]"##));
         match what.split_once(':') {
             Some(("el", p)) => self.demo_el = Some(p.to_string()),
+            Some(("box" | "boxing", _)) => self.demo_el = Some(what.to_string()), // ("box:10,20,300,400": picked with a box from there to there; "boxing:...": still being dragged)
             Some(("font", f)) => { self.decor.demo = Some(sample(&font(f).unwrap_or_default())); self.key = "dc:d2".into(); }
             Some(("fontall", f)) => self.demo_all = font(f),
             Some(("decor", n)) => { self.decor.demo = Some(sample("")); self.key = format!("dc:d{n}"); }
@@ -336,12 +366,16 @@ impl Editor {
         let groups: Vec<&str> = list.iter().filter(|d| picked(d)).map(|d| d.get("g").str()).filter(|g| !g.is_empty()).collect();
         list.iter().filter(|d| picked(d) || groups.contains(&d.get("g").str())).map(|d| d.get("id").str().to_string()).collect()
     }
+    // the parts of duskscape. itself picked along with it, that are on screen
+    fn own(&self) -> Vec<Spot> { self.more.iter().filter_map(|m| m.strip_prefix("el:")).filter_map(|el| self.spots.iter().find(|p| p.el == el && p.group != "decor").cloned()).collect() }
+    // everything a move takes along, as `pick_id` writes it
+    fn all(&self, s: &J) -> Vec<String> { let mut v = self.set(s); if self.key.starts_with("el:") { v.push(self.key.clone()); } v.extend(self.own().iter().map(pick_id)); v }
     fn things(&self, s: &J) -> Vec<J> { self.decor.list(s).to_vec() }
     // the values of what is being edited as saved (a part's own, or the added thing)
     fn mine(&self, s: &J) -> J { match self.dc() { Some(id) => self.decor.list(s).iter().find(|d| d.get("id").str() == id).cloned().unwrap_or(J::Null), None => styles(s).get(&self.key).clone() } }
     // ...and as drawn: its group's under its own
     fn sty(&self, s: &J) -> Sty {
-        if self.dc().is_some() { return Sty { f: match self.mine(s) { J::Obj(v) => v, _ => vec![] } }; }
+        if self.dc().is_some() { return Sty { f: match self.mine(s) { J::Obj(v) => v, _ => vec![] }, ..Default::default() }; }
         match (self.key.strip_prefix("el:"), &self.pick) { (Some(el), Some(p)) => Sty::of(&styles(s), p.group, el), _ => Sty::of(&styles(s), &self.key, "") }
     }
     fn kind(&self, s: &J) -> char {
@@ -351,12 +385,29 @@ impl Editor {
     }
     // everything Edit look saves, as text: the undo steps, and what is sent to the hub
     fn state(s: &J) -> String { format!("{{\"styles\":{},\"decor\":{},\"fontAll\":{}}}", styles(s).js(), J::Arr(s.get("decor").arr().to_vec()).js(), crate::json_text(s.get("fontAll").str())) }
-    fn restore(s: &mut J, old: &str) { let o = J::parse(old); *s = s.clone().set("styles", o.get("styles").clone()).set("decor", o.get("decor").clone()).set("fontAll", J::s(o.get("fontAll").str())); }
+    // ...and with the parts hidden from Home: only "Reset everything" changes those, so only its own undo step has them (they can be hidden and shown outside Edit look too)
+    fn whole(s: &J) -> String { J::parse(&Self::state(s)).set("hiddenSections", J::Arr(s.get("hiddenSections").arr().to_vec())).js() }
+    fn restore(s: &mut J, old: &str) { let o = J::parse(old); if o.has("hiddenSections") { *s = s.clone().set("hiddenSections", o.get("hiddenSections").clone()); } *s = s.clone().set("styles", o.get("styles").clone()).set("decor", o.get("decor").clone()).set("fontAll", J::s(o.get("fontAll").str())); }
     // something on screen that is not saved yet: words being typed, a drag, a slider held, the last arrow key
     pub fn unsaved(&self) -> bool { self.on && (self.typing.is_some() || self.drag.is_some() || self.slide.is_some() || self.nudge.is_some_and(|n| n.2)) }
     fn save(s: &J) -> Action { Action::Send("settings".into(), "/settings".into(), Self::state(s)) }
     // a value of what is being edited set (None: back to normal), drawn at once
+    // (a move takes the parts of duskscape. picked along with it as far across the screen; a resize is only for the one picked)
     fn put(&self, s: &mut J, field: &str, v: Option<J>) {
+        let own = if matches!(field, "x" | "y") && v.is_some() && !self.drag.as_ref().is_some_and(|d| d.edge != 0) { self.own() } else { vec![] };
+        if own.is_empty() { return self.put_one(s, field, v); }
+        let at = |s: &J| self.sty(s).n(field).unwrap_or(0.0);
+        let was = at(s); self.put_one(s, field, v);
+        let by = (at(s) - was) * self.framed().map_or(1.0, |f| f.k);
+        let mut all = styles(s).clone();
+        for p in own { // (not rounded here: a drag comes in small steps, and the hub rounds what it saves)
+            let to = Sty::of(&all, p.group, &p.el).n(field).unwrap_or(0.0) + by / p.k.max(0.01); let key = pick_id(&p);
+            let o = match all.get(&key) { o @ J::Obj(_) => o.clone(), _ => J::Obj(vec![]) };
+            all = all.set(&key, o.set(field, J::Num(limit(field, to as f64, false))));
+        }
+        *s = s.clone().set("styles", all);
+    }
+    fn put_one(&self, s: &mut J, field: &str, v: Option<J>) {
         let v = match v { Some(J::Num(n)) => Some(J::Num(limit(field, n, self.dc().is_some()))), v => v };
         if let Some(id) = self.dc() {
             let (sw, sh) = (self.sw as f64, self.sh as f64);
@@ -364,7 +415,7 @@ impl Editor {
             let fit = |mut d: J| { if sw > 0.0 { for (k, sz, scr) in [("x", "w", sw), ("y", "h", sh)] { if d.get(k).is_num() && d.get(sz).is_num() { let lo = 40.0 - d.get(sz).num(); let nv = d.get(k).num().clamp(lo, (scr - 40.0).max(lo)); d = d.set(k, J::Num(nv)); } } } d };
             let mates = if matches!(field, "x" | "y") && !self.drag.as_ref().is_some_and(|d| d.edge != 0) { self.set(s) } else { vec![] }; // (a move takes the whole widget along; a resize is only for the one picked)
             let was = self.mine(s).get(field).num();
-            let mut list: Vec<J> = self.things(s).into_iter().map(|d| if d.get("id").str() != id { d } else { let d = match &v { Some(v) => d.set(field, v.clone()), None => without(d, field) }; if matches!(field, "x" | "y" | "w" | "h") { fit(d) } else { d } }).collect(); // only a move or resize is kept on screen
+            let mut list: Vec<J> = self.things(s).into_iter().map(|d| if d.get("id").str() != id { d } else { let old = d.clone(); let d = match &v { Some(v) => d.set(field, v.clone()), None => without(d, field) }; let d = self.decor.edited(&old, d, field); if matches!(field, "x" | "y" | "w" | "h") { fit(d) } else { d } }).collect(); // only a move or resize is kept on screen
             if mates.len() > 1 { let by = list.iter().find(|d| d.get("id").str() == id).map_or(0.0, |d| d.get(field).num()) - was; for d in &mut list { let i = d.get("id").str(); if i != id && mates.iter().any(|m| m == i) { let to = d.get(field).num() + by; *d = d.clone().set(field, J::Num(to)); } } }
             *s = s.clone().set("decor", J::Arr(list));
             return;
@@ -379,10 +430,19 @@ impl Editor {
     // a part of duskscape. hidden, or shown again (Delete, or the button): it stays in Edit look, faint, to be brought back
     fn hide_toggle(&mut self, s: &mut J) -> Vec<Action> {
         if self.dc().is_some() || self.key.is_empty() { return vec![]; }
-        if !self.sty(s).hidden() { return self.change(s, "hide", Some(num(1.0))); }
-        self.before(s); self.put(s, "hide", None);
-        if let Some(g) = self.pick.as_ref().filter(|_| self.key.starts_with("el:")).map(|p| p.group) { let own = std::mem::replace(&mut self.key, g.into()); self.put(s, "hide", None); self.key = own; } // (hidden with its whole group: the group is shown again)
+        let hide = !self.sty(s).hidden();
+        self.before(s); self.hide(s, hide); self.hide_own(s, hide);
         vec![Self::save(s), Action::Redraw]
+    }
+    // ...and the parts picked along with it
+    fn hide_own(&mut self, s: &mut J, hide: bool) {
+        let was = (self.key.clone(), self.pick.clone());
+        for p in self.own() { self.key = pick_id(&p); self.pick = Some(p); self.hide(s, hide); }
+        (self.key, self.pick) = was;
+    }
+    fn hide(&mut self, s: &mut J, hide: bool) {
+        self.put(s, "hide", hide.then(|| num(1.0))); if hide { return; }
+        if let Some(g) = self.pick.as_ref().filter(|_| self.key.starts_with("el:")).map(|p| p.group) { let own = std::mem::replace(&mut self.key, g.into()); self.put(s, "hide", None); self.key = own; } // (hidden with its whole group: the group is shown again)
     }
     // one undo step saved (the look before it): the newest 60 stay, and what was undone can't be redone any more
     fn keep(&mut self, old: String) { self.past.push(old); if self.past.len() > 60 { self.past.remove(0); } self.next.clear(); }
@@ -391,9 +451,10 @@ impl Editor {
     fn undo(&mut self, s: &mut J, redo: bool) -> Vec<Action> {
         let (from, to) = if redo { (&mut self.next, &mut self.past) } else { (&mut self.past, &mut self.next) };
         let Some(old) = from.pop() else { return vec![Action::Toast(if redo { "Nothing to redo" } else { "Nothing to undo" }.into())] };
-        to.push(Self::state(s)); if to.len() > 60 { to.remove(0); } self.nudge = None;
+        let now = if J::parse(&old).has("hiddenSections") { Self::whole } else { Self::state };
+        to.push(now(s)); if to.len() > 60 { to.remove(0); } self.nudge = None;
         Self::restore(s, &old);
-        vec![Self::save(s), Action::Toast(if redo { "Redone" } else { "Undone" }.into()), Action::Redraw]
+        vec![Action::Send("settings".into(), "/settings".into(), now(s)), Action::Toast(if redo { "Redone" } else { "Undone" }.into()), Action::Redraw]
     }
     fn select(&mut self, sp: Spot) {
         self.key = if sp.group == "decor" { format!("dc:{}", sp.el) } else if sp.el.is_empty() { sp.group.to_string() } else { format!("el:{}", sp.el) };
@@ -416,12 +477,25 @@ impl Editor {
         pick_at(&self.spots, x, y, f.map(|f| (f.group, f.el.as_str())), again)
     }
     fn click_pick(&mut self, x: f32, y: f32) {
-        if self.ctrl && self.dc().is_some() { // Ctrl: one more added thing with the picked ones, or one less
-            let Some(el) = under(&self.spots, x, y).into_iter().map(|i| &self.spots[i]).find(|s| s.group == "decor").map(|s| s.el.clone()) else { return };
-            if self.dc() != Some(el.as_str()) { match self.more.iter().position(|m| *m == el) { Some(i) => { self.more.remove(i); } None => self.more.push(el) } }
+        if self.ctrl && self.key.contains(':') { // Ctrl: one more thing with the picked ones, or one less (an added thing there first, else the smallest part of duskscape.)
+            let v = under(&self.spots, x, y);
+            let Some(sp) = v.iter().find(|&&i| self.spots[i].group == "decor").or(v.first()).map(|&i| self.spots[i].clone()) else { return };
+            let (t, me) = (pick_id(&sp), self.dc().map_or(self.key.clone(), str::to_string));
+            if t == me { let v: Vec<usize> = (0..self.spots.len()).filter(|&i| self.more.contains(&pick_id(&self.spots[i]))).collect(); self.pick_all(&v); return; } // (the leading one taken out: another leads)
+            if let Some(i) = self.more.iter().position(|m| *m == t || sp.group != "decor" && held(&sp.el, |o| m.strip_prefix("el:") == Some(o))) { self.more.remove(i); return; } // (or clicked on something inside a picked card: that card)
+            let mine: Vec<&str> = self.more.iter().chain([&me]).filter_map(|m| m.strip_prefix("el:")).collect();
+            if sp.group != "decor" && (held(&sp.el, |o| mine.contains(&o)) || mine.iter().any(|m| held(m, |o| o == sp.el))) { return; } // (inside a picked one, or round it: it would move twice)
+            if sp.group == "decor" && self.dc().is_none() { let mut more = std::mem::take(&mut self.more); more.push(me); self.select(sp); self.more = more; } else { self.more.push(t); } // (an added thing leads: the panel then has what is only for those)
             return;
         }
         match self.would_pick(x, y) { Some(i) => { let sp = self.spots[i].clone(); self.select(sp); self.clicked = Some((x, y)); } None => self.let_go() }
+    }
+    // several at once, from a box: an added thing leads, if there is one
+    fn pick_all(&mut self, v: &[usize]) {
+        let Some(&lead) = v.iter().find(|&&i| self.spots[i].group == "decor").or(v.first()) else { return };
+        let mut more: Vec<String> = vec![];
+        for t in v.iter().map(|&i| pick_id(&self.spots[i])) { if t != pick_id(&self.spots[lead]) && !more.contains(&t) { more.push(t); } }
+        let sp = self.spots[lead].clone(); self.select(sp); self.more = more; self.clicked = None;
     }
     // which edge of the frame is under the mouse (0: its middle; None: not on it)
     fn frame_edge(&self, x: f32, y: f32) -> Option<u8> {
@@ -439,6 +513,7 @@ impl Editor {
     pub fn cursor(&self) -> CursorIcon {
         let Some((x, y)) = self.mouse else { return CursorIcon::Default };
         if self.pan.is_some() { return CursorIcon::Move; }
+        if self.band.is_some() { return CursorIcon::Crosshair; }
         if self.over_ui(x, y) { return match self.btns.iter().rev().find(|b| inside(&b.0, x, y)).map(|b| b.1) { Some(B::Head) => CursorIcon::Move, Some(B::Quiet) | None => CursorIcon::Default, Some(B::Num(_) | B::IconBox) => CursorIcon::Text, Some(_) => CursorIcon::Hand }; }
         match self.drag.as_ref().map(|d| d.edge).or_else(|| self.frame_edge(x, y)) {
             Some(0) => CursorIcon::Move, Some(1 | 2) => CursorIcon::NsResize, Some(4 | 8) => CursorIcon::EwResize,
@@ -450,7 +525,7 @@ impl Editor {
         self.mouse = Some((x, y)); self.alt = alt;
         if let Some((ox, oy)) = self.pan { self.at = Some((x - ox, y - oy)); return; }
         if let Some((_, t, _)) = &mut self.typing { if t.dragging() { t.on_mouse(Mouse::Drag, x, y, false); return; } }
-        if let Some((f, lo, hi, _)) = &self.slide { let (f, lo, hi) = (*f, *lo, *hi); let sl = self.sliders.entry(f).or_insert_with(|| Slider::new(0.0)); sl.on_mouse(Mouse::Drag, x); let v = lo + (hi - lo) * sl.value; self.put(s, f, Some(num(v))); return; }
+        if let Some((f, lo, hi, _)) = &self.slide { let (f, lo, hi) = (*f, *lo, *hi); let sl = self.sliders.entry(f).or_insert_with(|| Slider::new(0.0)); sl.on_mouse(Mouse::Drag, x); let v = lo + (hi - lo) * sl.value; if f == "size" && self.dc().is_some() { if let Some(l) = &self.slide { Self::restore(s, &l.3); } } self.put(s, f, Some(num(v))); return; } // (a size: counted from how it was at the press, so the words' box does not drift)
         let Some(d) = &mut self.drag else { return };
         let (dx, dy) = (x - d.mx, y - d.my);
         if !d.moved && dx.abs() + dy.abs() < 3.0 { return; } // a click, not a drag
@@ -458,9 +533,17 @@ impl Editor {
         let (edge, z, k, vis, x0, y0) = (d.edge, d.z, d.k, d.vis, d.x0, d.y0);
         let (w0, h0) = ((vis.right - vis.left) / (z * k), (vis.bottom - vis.top) / (z * k));
         let (mut nx, mut ny) = (x0, y0);
+        if edge != 0 && self.key.starts_with("dc:") { Self::restore(s, &d.old); } // (counted from how it was at the press, so nothing adds up over a long drag)
         self.guides = (None, None);
-        if edge == 0 { let (sx, sy) = if alt { (dx, dy) } else { let mates = self.set(s); self.snap(vis, dx, dy, &mates) }; nx += sx / k; ny += sy / k; } // the middle: move (Alt: no lining up)
+        if edge == 0 { let (sx, sy) = if alt { (dx, dy) } else { let mates = self.all(s); self.snap(vis, dx, dy, &mates) }; nx += sx / k; ny += sy / k; } // the middle: move (Alt: no lining up)
         let (dx, dy) = (dx / k, dy / k);
+        if let Some((f, v)) = if edge != 0 { ndecor::Decor::pull(&self.mine(s), edge, w0, h0, dx, dy) } else { None } { // words: the letters or the width, then the far edge back where it was
+            self.put(s, f, Some(num(v)));
+            let (w, h) = self.decor.shown(&self.mine(s));
+            if edge & 8 != 0 { self.put(s, "x", Some(num(x0 + w0 - w))); }
+            if edge & 1 != 0 { self.put(s, "y", Some(num(y0 + h0 - h))); }
+            return;
+        }
         let mut w = None; let mut h = None;
         // an edge: that edge follows the mouse, the far one stays put (zoomed round the middle, so both move the box too)
         if edge & 4 != 0 { let v = (w0 + dx / z).max(10.0); nx -= (v - w0) * (1.0 - z) / 2.0; w = Some(v); }
@@ -473,7 +556,7 @@ impl Editor {
     }
     // line-up guides: the moved box's edges and middle snap to the other things' (and the screen's middle) within 6px
     fn snap(&mut self, b: D2D_RECT_F, dx: f32, dy: f32, mates: &[String]) -> (f32, f32) {
-        let others: Vec<D2D_RECT_F> = self.drag.as_ref().map_or(&self.spots, |d| &d.still).iter().filter(|s| s.group != "decor" || !mates.contains(&s.el)).map(|s| s.r).filter(|r| !holds(r, &b) && !holds(&b, r)).collect();
+        let others: Vec<D2D_RECT_F> = self.drag.as_ref().map_or(&self.spots, |d| &d.still).iter().filter(|s| !mates.contains(&pick_id(s)) && (s.group == "decor" || !held(&s.el, |o| mates.iter().any(|m| m.strip_prefix("el:") == Some(o))))).map(|s| s.r).filter(|r| !holds(r, &b) && !holds(&b, r)).collect();
         let fit = |mine: [f32; 3], lines: Vec<f32>| { let mut best: Option<(f32, f32)> = None; for m in mine { for l in &lines { if (l - m).abs() < 6.0 && best.map_or(true, |b| (l - m).abs() < b.0.abs()) { best = Some((l - m, *l)); } } } best };
         let mut xs = vec![self.sw / 2.0]; let mut ys = vec![self.sh / 2.0];
         for r in &others { xs.extend([r.left, (r.left + r.right) / 2.0, r.right]); ys.extend([r.top, (r.top + r.bottom) / 2.0, r.bottom]); }
@@ -505,17 +588,22 @@ impl Editor {
         }
         out.extend(self.typed(s));
         self.add_open = false;
-        let mates = self.set(s); // (any thing of the picked widget drags it, not only the framed one)
-        let e = self.frame_edge(x, y).or_else(|| (mates.len() > 1 && self.spots.iter().any(|p| p.group == "decor" && inside(&p.r, x, y) && mates.contains(&p.el))).then_some(0));
+        let mates = self.all(s); // (any of the picked things drags them all, not only the framed one)
+        let e = self.frame_edge(x, y).or_else(|| (mates.len() > 1 && self.spots.iter().any(|p| inside(&p.r, x, y) && mates.contains(&pick_id(p)))).then_some(0));
         if let (Some(e), Some(f)) = (e, self.framed().cloned()) {
             let st = self.sty(s);
             self.drag = Some(Drag { edge: e, mx: x, my: y, x0: st.n("x").unwrap_or(0.0), y0: st.n("y").unwrap_or(0.0), vis: f.r, z: if self.dc().is_some() { 1.0 } else { st.zoom() }, k: f.k.max(0.01), moved: false, old: Self::state(s), still: self.spots.clone() });
-        }
+        } else { self.band = Some((x, y)); } // (not on what is picked: a box from here, or a click)
         out
     }
     fn release_in(&mut self, s: &mut J) -> Vec<Action> {
         if std::mem::take(&mut self.cancelled) { return vec![Action::Redraw]; } // (before the mouse check, or a release outside the window leaves it set and eats the next click)
         let Some((x, y)) = self.mouse else { return vec![] };
+        if let Some(from) = self.band.take() {
+            let v = if (x - from.0).abs() + (y - from.1).abs() < 3.0 { vec![] } else { caught(&self.spots, &span(from, (x, y)), from) };
+            if !v.is_empty() { self.pick_all(&v); } else if !self.over_ui(x, y) { self.click_pick(x, y); } // (it caught nothing, as a click with a shaky hand on one tile: a click)
+            return vec![Action::Redraw];
+        }
         if let Some((_, t, _)) = &mut self.typing { t.on_mouse(Mouse::Up, x, y, false); } // (a drag-select in the number box ends)
         if self.pan.take().is_some() { self.down = None; return vec![Action::Redraw]; }
         if let Some((f, _, _, old)) = self.slide.take() { // a slider let go: saved (one undo step), unless it never moved
@@ -564,6 +652,7 @@ impl Editor {
         self.before(s);
         let mut d = ndecor::new_item(what, &ndecor::new_id(&list), &self.decor.page.clone(), self.sw / 2.0, self.sh / 2.0, s.get("accent").str());
         for (k, v) in more { d = d.set(k, v); }
+        let size = ndecor::size_of(&d); d = self.decor.refit(d, size); // (words: the box as big as they are)
         let (w, h) = (d.get("w").num() as f32, d.get("h").num() as f32);
         d = d.set("x", num((self.sw - w) / 2.0)).set("y", num((self.sh - h) / 2.0));
         self.add_thing(s, d)
@@ -616,6 +705,7 @@ impl Editor {
         let ids = self.set(s);
         self.before(s);
         *s = s.clone().set("decor", J::Arr(self.things(s).into_iter().filter(|d| !ids.iter().any(|i| i == d.get("id").str())).collect()));
+        self.hide_own(s, true); // (parts of duskscape. itself can't be removed: hidden)
         self.let_go();
         vec![Self::save(s), Action::Redraw]
     }
@@ -666,7 +756,7 @@ impl Editor {
             B::Icon(g) => { self.icons = None; self.new_thing("icon", s, vec![("glyph", J::Num(g as f64))]) }
             B::IconClose => { self.icons = None; vec![Action::Redraw] }
             B::One => { if let Some(p) = self.pick.clone().filter(|p| !p.el.is_empty()) { self.key = format!("el:{}", p.el); } vec![Action::Redraw] }
-            B::All => { if let Some(p) = &self.pick { self.key = p.group.to_string(); } vec![Action::Redraw] }
+            B::All => { if let Some(p) = &self.pick { self.key = p.group.to_string(); self.more.clear(); } vec![Action::Redraw] }
             B::Part => { let dd = self.part_dd(); vec![Action::Menu("ed:part".into(), dd.labels())] }
             B::Crumb(i) => { if let Some(sp) = self.spots.get(i).cloned() { self.select(sp); } vec![Action::Redraw] }
             B::Num(f) => { // the number (or the words) typed: the box takes the keys until Enter or a click elsewhere
@@ -692,9 +782,9 @@ impl Editor {
             B::ResetPart => { self.before(s); *s = s.clone().set("styles", without(styles(s).clone(), &self.key)); vec![Self::save(s), Action::Redraw] }
             B::ResetAll => { // (asks twice: the second click within 4 seconds does it)
                 match crate::gfx::confirm(&mut self.sure, (), 4.0) { 0 => return vec![], 1 => return vec![Action::Redraw], _ => {} } // (0: a double-click is one click)
-                self.before(s); self.let_go();
-                *s = s.clone().set("styles", J::Obj(vec![])).set("decor", J::Arr(vec![])).set("fontAll", J::s(""));
-                vec![Self::save(s), Action::Toast("Everything is back to normal (Undo brings it back)".into()), Action::Redraw]
+                self.keep(Self::whole(s)); self.let_go();
+                *s = s.clone().set("styles", J::Obj(vec![])).set("decor", J::Arr(vec![])).set("fontAll", J::s("")).set("hiddenSections", J::Arr(vec![]));
+                vec![Action::Send("settings".into(), "/settings".into(), Self::whole(s)), Action::Toast("Everything is back to normal, hidden parts too (Undo reverses it all)".into()), Action::Redraw]
             }
             B::Fwd | B::Back => {
                 let Some(id) = self.dc().map(str::to_string) else { return vec![] };
@@ -720,7 +810,8 @@ impl Editor {
     // the number a row or box shows for `f` (None: on its normal look)
     fn shown(&self, f: &str, s: &J) -> Option<f32> {
         let st = self.sty(s);
-        if let Some(v) = st.n(f) { return Some(v); }
+        let words = matches!(f, "w" | "h") && matches!(self.kind(s), 'T' | 'W'); // (words: the box as it shows, not as saved)
+        if let Some(v) = st.n(f).filter(|_| !words) { return Some(v); }
         let fr = self.framed()?;
         match f { "x" | "y" => Some(0.0), "w" => Some((fr.r.right - fr.r.left) / (fr.k * st.zoom())), "h" => Some((fr.r.bottom - fr.r.top) / (fr.k * st.zoom())), _ => None }
     }
@@ -771,7 +862,7 @@ impl Editor {
         self.guides = (None, None); self.cancelled = true; self.down = None;
         (old != Self::state(s)).then(|| { self.keep(old); Self::save(s) })
     }
-    pub fn holding(&self) -> bool { self.drag.is_some() || self.slide.is_some() || self.pan.is_some() } // the mouse has hold of a thing, a slider or the panel
+    pub fn holding(&self) -> bool { self.band.is_some() || self.drag.is_some() || self.slide.is_some() || self.pan.is_some() } // the mouse has hold of a thing, a slider, the panel or a box
     pub fn release(&mut self, s: &mut J) -> Vec<Action> {
         let flush = self.flush_nudge(s);
         let mut a = self.release_in(s); if let Some(f) = flush { a.insert(0, f); } a
@@ -806,6 +897,7 @@ impl Editor {
             if f == "text" { let v = t.value.clone(); self.put(s, "text", Some(J::Str(v))); } // (the words show as they are typed)
             return Some(vec![Action::Redraw]);
         }
+        if key == "Escape" && self.band.take().is_some() { self.cancelled = true; return Some(vec![Action::Redraw]); }
         if key == "Escape" && (self.slide.is_some() || self.drag.is_some()) { // Esc during a drag: put it back as it was, save nothing
             let old = if let Some((f, _, _, old)) = self.slide.take() { if let (Some(sl), Some((x, _))) = (self.sliders.get_mut(f), self.mouse) { sl.on_mouse(Mouse::Up, x); } old }
                 else { self.guides = (None, None); self.drag.take().map(|d| d.old).unwrap_or_default() };
@@ -924,7 +1016,7 @@ impl Editor {
                 *s = s.clone().set("blankParts", J::Arr(l.clone()));
                 vec![Action::Send("settings".into(), "/settings".into(), format!("{{\"blankParts\":{}}}", J::Arr(l).js())), Action::Redraw]
             }
-            "part" => { if let Some(p) = text.parse::<usize>().ok().and_then(|n| PARTS.get(n.wrapping_sub(1))) { self.key = p.0.to_string(); self.pick = None; self.scroll = 0.0; } vec![Action::Redraw] }
+            "part" => { if let Some(p) = text.parse::<usize>().ok().and_then(|n| PARTS.get(n.wrapping_sub(1))) { self.key = p.0.to_string(); self.pick = None; self.more.clear(); self.scroll = 0.0; } vec![Action::Redraw] }
             _ => vec![],
         }
     }
@@ -937,6 +1029,10 @@ impl Editor {
             match made { Some(a) => self.fonts = Some(a), None => return } // (no fonts: skip this frame, don't crash)
         }
         self.sw = w; self.sh = h;
+        if let Some((w, b)) = self.demo_el.as_deref().and_then(|d| d.split_once(':')).filter(|d| d.0.starts_with("box") && !self.spots.is_empty()) {
+            let n: Vec<f32> = b.split(',').filter_map(|v| v.parse().ok()).collect(); let hold = w == "boxing"; self.demo_el = None;
+            if let [x, y, x2, y2] = n[..] { if hold { self.band = Some((x, y)); self.mouse = Some((x2, y2)); } else { let v = caught(&self.spots, &span((x, y), (x2, y2)), (x, y)); self.pick_all(&v); } }
+        }
         if let Some(el) = self.demo_el.take() { match self.spots.iter().find(|sp| sp.el == el).cloned() { Some(sp) => self.select(sp), None => self.demo_el = Some(el) } }
         let k = gfx::scale_of(rt);
         let [body, head, small, tag, bold, glyphs] = self.fonts.as_ref().unwrap();
@@ -947,7 +1043,7 @@ impl Editor {
         if is_group { for sp in self.spots.iter().filter(|s| s.group == self.key) { gfx::dashed(rt, rect(sp.r.left - 2.5, sp.r.top - 2.5, sp.r.right - sp.r.left + 5.0, sp.r.bottom - sp.r.top + 5.0), 0.0, 1.0, D2D1_COLOR_F { a: 0.6, ..acc }); } }
         let fi = self.framed_at();
         let framed = fi.map(|i| self.spots[i].clone());
-        let busy = self.drag.is_some() || self.slide.is_some() || self.pan.is_some();
+        let busy = self.band.is_some() || self.drag.is_some() || self.slide.is_some() || self.pan.is_some();
         // what a click would pick: a thin white outline (dark round it, so it shows on anything) and its name
         if !busy && !self.over_ui(x, y) && self.frame_edge(x, y).map_or(true, |e| e == 0) {
             if let Some(sp) = self.would_pick(x, y).filter(|i| Some(*i) != fi).map(|i| &self.spots[i]) {
@@ -960,7 +1056,8 @@ impl Editor {
         }
         // the others picked with it, or of the same widget: a thin outline each
         let mates = self.set(s);
-        if mates.len() > 1 { for sp in self.spots.iter().filter(|p| p.group == "decor" && self.dc() != Some(p.el.as_str()) && mates.contains(&p.el)) { gfx::ring_box(rt, sp.r, 4.0, 1.5, acc); } }
+        let all = self.all(s); let several = all.len() > 1;
+        if several { for sp in self.spots.iter().enumerate().filter(|(i, p)| Some(*i) != fi && all.contains(&pick_id(p))).map(|p| p.1) { gfx::ring_box(rt, sp.r, 4.0, 1.5, acc); } }
         // the frame round what is picked: 2px in the accent, white squares at its corners
         if let Some(f) = &framed {
             let r = f.r;
@@ -970,6 +1067,12 @@ impl Editor {
                 let c = rect(cx - 6.0, cy - 6.0, 12.0, 12.0);
                 gfx::fill(rt, c, 3.0, rgba(255, 255, 255, 1.0)); gfx::ring_box(rt, c, 3.0, 2.0, acc);
             }
+        }
+        // the box being dragged, and what it would pick
+        if let Some(from) = self.band.filter(|f| (x - f.0).abs() + (y - f.1).abs() >= 3.0) {
+            let b = span(from, (x, y));
+            for i in caught(&self.spots, &b, from) { gfx::ring_box(rt, self.spots[i].r, 4.0, 1.5, acc); }
+            gfx::fill(rt, b, 0.0, D2D1_COLOR_F { a: 0.12, ..acc }); gfx::ring_box(rt, b, 0.0, 1.0, acc);
         }
         if let Some(gx) = self.guides.0 { gfx::fill(rt, rect(gx, 0.0, 1.0, h), 0.0, acc); }
         if let Some(gy) = self.guides.1 { gfx::fill(rt, rect(0.0, gy, w, 1.0), 0.0, acc); }
@@ -999,18 +1102,18 @@ impl Editor {
             blks.extend([Blk::Sec("WIDGET"), Blk::Pair(if mates.len() > 1 { "Save these as a widget" } else { "Save as widget" }, B::SaveW, "Export\u{2026}", B::ExportW)]);
             if self.typing.as_ref().is_some_and(|t| t.0 == "wname") { blks.push(Blk::WName); }
             if !mine.get("g").str().is_empty() { blks.push(Blk::Pair("Take this widget apart", B::Apart, "", B::Quiet)); }
-            blks.push(Blk::Sec(if mates.len() > 1 { "ALL OF THESE" } else { "THIS THING" }));
+            blks.push(Blk::Sec(if several { "ALL OF THESE" } else { "THIS THING" }));
             if !self.other { blks.push(Blk::Check("On every page", B::EveryPage, mine.get("page").str().is_empty())); }
             let (order, all) = (Blk::Pair("Bring forward", B::Fwd, "Send back", B::Back), Blk::Pair("Duplicate", B::Dup, "Delete", B::Del));
-            if mates.len() > 1 { blks.extend([all, Blk::Sec("THIS THING"), order]); } else { blks.extend([order, all]); } // (forward and back move only the one picked)
+            if several { blks.extend([all, Blk::Sec("THIS THING"), order]); } else { blks.extend([order, all]); } // (forward and back move only the one picked)
         }
         blks.extend([Blk::Sec("THE WHOLE OF DUSKSCAPE."), Blk::FontAll]);
         blks.extend((0..s.get("fonts").arr().len()).map(Blk::MyFont));
-        if !dc && !self.key.is_empty() { blks.extend([Blk::Sec("THIS THING"), Blk::Pair(if self.sty(s).hidden() { "Show this again" } else { "Hide this (Delete)" }, B::Hide, "", B::Quiet)]); }
+        if !dc && !self.key.is_empty() { blks.extend([Blk::Sec(if several { "ALL OF THESE" } else { "THIS THING" }), Blk::Pair(match (self.sty(s).hidden(), several) { (true, false) => "Show this again", (true, true) => "Show these again", (_, false) => "Hide this (Delete)", _ => "Hide these (Delete)" }, B::Hide, "", B::Quiet)]); }
         blks.push(Blk::Sec("RESET"));
         if !dc && !self.key.is_empty() { blks.push(Blk::Pair("Reset position and size", B::ResetBox, "Reset this part", B::ResetPart)); }
         let sure = self.sure.is_some_and(|(_, t)| t.elapsed().as_secs() < 4);
-        blks.extend([Blk::Pair(if sure { "Sure? Click again: everything goes" } else { "Reset everything" }, B::ResetAll, "", B::Quiet), Blk::Help]);
+        blks.extend([Blk::Pair(if sure { "Sure? Your edits go, hidden parts return" } else { "Reset everything" }, B::ResetAll, "", B::Quiet), Blk::Help]);
         let help_h = help.as_ref().map_or(15.6, |l| l.1 as f32 * 15.6) + 8.0;
         let height = |b: &Blk| match b { Blk::Crumbs => lh + 10.0, Blk::OneAll | Blk::Pair(..) => bh + 8.0, Blk::PartDD => 42.0, Blk::Sec(_) => 30.0, Blk::Xywh => 64.0, Blk::Check(..) => 32.0, Blk::FontAll | Blk::WName => 40.0, Blk::MyFont(_) => 28.0, Blk::Help => help_h,
             Blk::Row(r) => if matches!(r.kind, Kind::Font | Kind::Words) { 40.0 } else { 34.0 } };
@@ -1027,8 +1130,7 @@ impl Editor {
         self.panel = p;
         let key = (((pw - 40.0) * k) as u32, ((ph - 40.0) * k).max(1.0) as u32);
         if self.shadow.as_ref().map_or(true, |s| s.0 != key) { // 0 20px 60px .7
-            let (px, pad) = gfx::box_shadow(key.0, key.1, 16.0 * k, 60.0 * k, rgba(0, 0, 0, 0.7));
-            self.shadow = Some((key, gfx::bitmap(rt, &px, k).map(|b| (b, pad as f32 / k))));
+            self.shadow = Some((key, gfx::soft_shadow(rt, key.0, key.1, 16.0 * k, 60.0 * k, rgba(0, 0, 0, 0.7), k)));
         }
         if let Some((_, Some((b, pad)))) = &self.shadow { gfx::draw(rt, b, rect(p.left + 20.0 - pad, p.top + 40.0 - pad, 300.0 + 2.0 * pad, ph - 40.0 + 2.0 * pad), 1.0); }
         gfx::fill(rt, p, 16.0, hex("#101013", 1.0)); gfx::border(rt, p, 16.0, acc);
@@ -1268,6 +1370,20 @@ impl Editor {
 mod tests {
     use super::*;
     fn sp(group: &'static str, el: &str, x: f32, y: f32, w: f32, h: f32) -> Spot { Spot { r: rect(x, y, w, h), group, el: el.into(), name: el.into(), k: 1.0, from: [rect(0.0, 0.0, 0.0, 0.0); 2] } }
+    // a clock added, then its corner dragged: letters and box together, the far corner staying where it was
+    #[test]
+    fn a_clock_grows_by_its_corner() {
+        let mut e = Editor::new(); e.on = true; e.sw = 1366.0; e.sh = 768.0;
+        let mut s = J::parse(r##"{"styles":{},"decor":[],"fontAll":"","accent":"#112233"}"##);
+        e.new_thing("clock", &mut s, vec![]);
+        let get = |s: &J| { let d = s.get("decor").at(0).clone(); let n = |k: &str| d.get(k).num() as f32; (n("x"), n("y"), n("w"), n("h"), n("size")) };
+        let (x, y, w, h, size) = get(&s); assert_eq!((h, size), (120.0, 96.0));
+        let id = s.get("decor").at(0).get("id").str().to_string();
+        e.spots = vec![sp("decor", &id, x, y, w, h)]; e.mouse = Some((x, y)); e.press(&mut s);
+        for i in 1..=10 { let i = i as f32 / 10.0; e.mouse_move(x - w * i, y - h * i, true, &mut s); }
+        let b = get(&s); assert_eq!((b.3, b.4), (240.0, 192.0)); assert!((b.0 + b.2 - x - w).abs() <= 1.0 && (b.1 + b.3 - y - h).abs() <= 1.0, "{b:?}");
+        e.release(&mut s); e.undo(&mut s, false); assert_eq!(get(&s), (x, y, w, h, size));
+    }
     fn page() -> Vec<Spot> { vec![sp("hero", "#hero", 0.0, 0.0, 500.0, 600.0), sp("music", "#np", 100.0, 200.0, 300.0, 300.0), sp("cover", "#np .cover", 150.0, 220.0, 200.0, 200.0), sp("songtitle", "#np .title", 100.0, 430.0, 300.0, 30.0)] }
     #[test]
     fn the_smallest_thing_under_the_mouse_is_picked() {
@@ -1332,6 +1448,37 @@ mod tests {
         e.button(B::EveryPage, &mut s); assert_eq!(pages(&s), ["", "", ""]); assert_eq!(e.past.len(), steps + 1);
         e.button(B::EveryPage, &mut s); assert_eq!(pages(&s), ["home", "home", "home"]);
     }
+    // a box dragged from an empty spot: all it touches is picked, moves, and goes as one step each
+    #[test]
+    fn a_box_picks_all_it_touches() {
+        let mut e = Editor::new(); e.on = true; e.sw = 1920.0; e.sh = 1080.0;
+        let mut s = J::parse(r#"{"styles":{},"decor":[{"id":"d1","t":"rect","page":"","x":600,"y":100,"w":50,"h":50}],"fontAll":"","myWidgets":[]}"#);
+        let first = Editor::state(&s);
+        let mut half = sp("music", "#np", 100.0, 200.0, 300.0, 300.0); half.k = 0.5; // (drawn at half size: it has to move twice as many of its own pixels)
+        e.spots = vec![sp("hero", "#hero", 0.0, 0.0, 500.0, 600.0), half, sp("cover", "#np .cover", 150.0, 220.0, 200.0, 200.0), sp("decor", "d1", 600.0, 100.0, 50.0, 50.0), sp("apptile", "#t1", 700.0, 100.0, 60.0, 60.0)];
+        NEST.with(|n| { n.borrow_mut().up.insert("#np .cover".into(), "#np".into()); });
+        let drag = |e: &mut Editor, s: &mut J, a: (f32, f32), b: (f32, f32)| { e.mouse = Some(a); e.press(s); e.mouse_move(b.0, b.1, true, s); e.release(s); };
+        drag(&mut e, &mut s, (20.0, 20.0), (720.0, 300.0)); // (begun on the clock card: that is the background; the cover goes with its player)
+        assert_eq!((e.key.as_str(), e.more.join(" "), e.past.len()), ("dc:d1", "el:#np el:#t1".into(), 0));
+        // any of them takes them all along
+        drag(&mut e, &mut s, (730.0, 130.0), (740.0, 120.0));
+        let at = |s: &J, k: &str| (styles(s).get(k).get("x").num(), styles(s).get(k).get("y").num());
+        assert_eq!((at(&s, "el:#np"), at(&s, "el:#t1"), s.get("decor").at(0).get("x").num(), styles(&s).get("el:#np .cover"), e.past.len()), ((20.0, -20.0), (10.0, -10.0), 610.0, &J::Null, 1));
+        e.key("ArrowLeft", false, true, &mut s); assert_eq!((at(&s, "el:#np").0, at(&s, "el:#t1").0, s.get("decor").at(0).get("x").num(), e.past.len()), (0.0, 0.0, 600.0, 2));
+        // Ctrl+click takes one out and puts it back; then Delete removes the added one and hides the others
+        e.ctrl = true; e.click_pick(730.0, 130.0); assert_eq!(e.more, ["el:#np"]); e.click_pick(200.0, 300.0); assert!(e.more.is_empty()); e.click_pick(110.0, 490.0); assert_eq!(e.more, ["el:#np"]); e.click_pick(730.0, 130.0); assert_eq!(e.more, ["el:#np", "el:#t1"]);
+        e.click_pick(610.0, 110.0); assert_eq!((e.key.as_str(), e.more.join(" ")), ("el:#np", "el:#t1".into())); e.click_pick(610.0, 110.0); assert_eq!((e.key.as_str(), e.more.len()), ("dc:d1", 2)); e.ctrl = false; // (the leading one out and in)
+        e.key("Delete", false, false, &mut s);
+        assert!(s.get("decor").arr().is_empty() && ["#np", "#t1"].iter().all(|el| Sty::of(styles(&s), "", el).hidden())); assert_eq!((e.past.len(), e.key.as_str()), (3, ""));
+        while !e.past.is_empty() { e.undo(&mut s, false); } assert_eq!(Editor::state(&s), first);
+        // under 3px is a click; a box that catches nothing is one too; Esc stops a box
+        drag(&mut e, &mut s, (720.0, 120.0), (721.0, 121.0)); assert_eq!((e.key.as_str(), e.more.len()), ("el:#t1", 0));
+        drag(&mut e, &mut s, (900.0, 700.0), (1000.0, 800.0)); assert_eq!(e.key, "");
+        e.mouse = Some((690.0, 90.0)); e.press(&mut s); assert!(e.holding()); e.mouse_move(800.0, 200.0, false, &mut s); e.key("Escape", false, false, &mut s); e.release(&mut s); assert!(e.key.is_empty() && e.band.is_none());
+        // only parts of duskscape. itself: hidden and shown again together
+        drag(&mut e, &mut s, (560.0, 190.0), (20.0, 610.0)); assert_eq!((e.key.as_str(), e.more.len()), ("el:#hero", 1));
+        e.spots.retain(|p| p.group != "decor"); drag(&mut e, &mut s, (690.0, 90.0), (90.0, 410.0)); let n = e.past.len(); e.button(B::Hide, &mut s); assert_eq!(e.past.len(), n + 1); e.button(B::Hide, &mut s); assert_eq!(Editor::state(&s), first);
+    }
     #[test]
     fn edits_are_kept_and_undone() {
         let mut e = Editor::new(); e.on = true; e.sw = 1920.0; e.sh = 1080.0;
@@ -1379,6 +1526,12 @@ mod tests {
         // "Reset everything" takes the font too, and Undo brings it all back
         let was = Editor::state(&s); e.sure = Instant::now().checked_sub(std::time::Duration::from_secs(1)).map(|t| ((), t));
         e.button(B::ResetAll, &mut s); assert_eq!(Editor::state(&s), r#"{"styles":{},"decor":[],"fontAll":""}"#); e.undo(&mut s, false); assert_eq!(Editor::state(&s), was);
+        // ...and the parts hidden from Home come back with it, are hidden again by its Undo, and no other step touches them
+        s = s.set("hiddenSections", J::parse(r#"["clock"]"#)).set("hidden", J::parse(r#"["a"]"#)); let hid = |s: &J| s.get("hiddenSections").js(); e.sure = Instant::now().checked_sub(std::time::Duration::from_secs(1)).map(|t| ((), t));
+        let sent = e.button(B::ResetAll, &mut s); assert!(matches!(&sent[0], Action::Send(_, _, b) if b.contains(r#""hiddenSections":[]"#))); assert_eq!((hid(&s).as_str(), s.get("hidden").js().as_str()), ("[]", r#"["a"]"#));
+        let sent = e.undo(&mut s, false); assert!(matches!(&sent[0], Action::Send(_, _, b) if b.contains(r#""hiddenSections":["clock"]"#))); assert_eq!((hid(&s), Editor::state(&s)), (r#"["clock"]"#.into(), was));
+        e.undo(&mut s, true); assert_eq!(hid(&s), "[]"); e.undo(&mut s, false); assert_eq!(hid(&s), r#"["clock"]"#);
+        s = s.set("hiddenSections", J::Arr(vec![])); let sent = e.undo(&mut s, false); assert_eq!(hid(&s), "[]"); assert!(matches!(&sent[0], Action::Send(_, _, b) if !b.contains("hiddenSections"))); // (an older step: shown outside Edit look since, it stays shown)
     }
     #[test]
     fn a_part_is_seen_where_edit_look_put_it() {

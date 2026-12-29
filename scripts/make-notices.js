@@ -18,6 +18,7 @@ const doc = path.join(home, '.rustup', 'toolchains', 'stable-x86_64-pc-windows-g
 const part = (t, b) => `${line}\n${t}\n${line}\n\n${b.trim()}\n\n`;
 const out = 'What duskscape. is made with. Each part keeps its own licence, below.\n\n'
   + part('Oxanium (the font of the Neon style)', 'Copyright 2019 The Oxanium Project Authors. SIL Open Font License 1.1: see assets\\fonts\\Oxanium-OFL.txt.')
+  + part('Six of the live wallpapers (app\\src\\glow.hlsl)', 'Halo, Strand, Ribbon, Molten, Petal and Nacre are from Afterglow by sharknado55, used with permission. https://github.com/sharknado55/afterglow')
   + part('Wooting RGB SDK (bin\\wooting-rgb-sdk64.dll, unchanged)', 'Copyright 2018 Wooting Technologies B.V. Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/). Its source: https://github.com/WootingKb/wooting-rgb-sdk. See vendor\\wooting\\README.txt.')
   + part('Lucide (the "gear" icon)', fs.readFileSync(path.join(root, 'assets', 'lucide-licence.txt'), 'utf8'))
   + part("Rust's standard library", 'Copyright (c) The Rust Project contributors. Used under the MIT licence. Its own parts: https://github.com/rust-lang/rust/blob/master/COPYRIGHT\n\n' + fs.readFileSync(path.join(doc, 'cargo', 'LICENSE-MIT'), 'utf8'))

@@ -60,6 +60,7 @@ unsafe extern "system" fn key_hook(code: i32, w: usize, l: isize) -> isize {
         let key = &*(l as *const KeyInfo);
         let injected = key.flags & 0x10 != 0;
         let down = w == 0x0100 || w == 0x0104;
+        HOOK_SEEN.store(GetTickCount64(), Relaxed); HOOK_LATE.fetch_max(((GetTickCount64() as u32).wrapping_sub(key.time) as i32).max(0) as u32, Relaxed);
         if !injected {
             let mut st = WinSt { held: WIN_HELD.load(Relaxed), sent: WIN_SENT.load(Relaxed), vk: WIN_VK.load(Relaxed), ctrl: WIN_CTRL.load(Relaxed), alt: WIN_ALT.load(Relaxed), time: WIN_TIME.load(Relaxed) };
             let (acts, swallow) = win_step(&mut st, key.vk, key.scan, key.flags & 0x01 != 0, down, GetTickCount64(), &|vk| GetAsyncKeyState(vk) < 0);
@@ -128,7 +129,7 @@ mod key_tests {
 // The Windows-key listener runs on a thread that does nothing else. Windows skips (and after a few misses silently
 // removes) a listener that takes too long to answer, and the window thread is sometimes busy for a moment (listing
 // windows, drawing pages); each miss let the key through to the Start menu. Here it always answers at once. It is
-// also re-installed every 30 seconds, in case Windows dropped it anyway.
+// also re-installed every 5 seconds (it was 30: four presses in a row went to Windows' search meanwhile), in case Windows dropped it anyway.
 fn key_thread() {
     std::thread::spawn(|| unsafe {
         // a game keeping the processor busy left this thread waiting its turn past Windows' deadline, and the key went to
@@ -139,7 +140,7 @@ fn key_thread() {
         let mut msg = [0usize; 6];
         loop {
             let want = HOOK_WANTED.load(Relaxed);
-            if want && (hook == 0 || since.elapsed() > Duration::from_secs(30)) {
+            if want && (hook == 0 || HOOK_RENEW.swap(false, Relaxed) || since.elapsed() > Duration::from_secs(5)) {
                 let new = SetWindowsHookExW(13, key_hook, GetModuleHandleW(std::ptr::null()), 0); // 13 = low-level keyboard
                 if new != 0 { if hook != 0 { UnhookWindowsHookEx(hook); } hook = new; } // (the new one first, then the old: no moment without a listener; a failed install keeps the old)
                 since = Instant::now();

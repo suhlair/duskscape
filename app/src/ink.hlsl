@@ -20,10 +20,14 @@ float2 swirl(float2 p, float t) {
 }
 static const float GAP = 5; // seconds between two drops
 // drop number n, at the place this ink had when the drop fell: streaks inside it, which the water has pulled into marbling since
-float4 fallen(float2 q, float n, float age, float wide) {
+float4 fallen(float2 q, float n, float age, float wide, float side) {
   float2 h = h2(float2(n, 3.1)), d = q - float2((frac(n * .618 + .13) * 2 - 1) * wide * .88, (h.y * 2 - 1) * .72);
   float rad = .20 + .15 * h.x; d += .05 * float2(sin(d.y * 17 + n), sin(d.x * 15 + n * 2));
-  float r = length(d) / rad, w = fwidth(r) + 1e-4, b = r * 2.3 + 1.5 * noise(d * 6 + n * 7) + .6 * d.x / rad, bw = fwidth(b);
+  float2 dx = ddx(d), dy = ddy(d), o = -ddx(side > 0 ? d : 0); float r = length(d) / rad, rx = ddx(r), ry = ddy(r), w = abs(rx) + abs(ry) + 1e-4;
+  [branch] if (r - 1 >= w) return 0; // (not in this drop, as most of the screen: none of the rest is worked out)
+  float m = noise(d * 6 + n * 7), b = r * 2.3 + 1.5 * m + .6 * d.x / rad;
+  float m0 = noise(o * 6 + n * 7);
+  float bw = abs(rx * 2.3 + .6 * dx.x / rad + 1.5 * (noise((o + dx) * 6 + n * 7) - m0)) + abs(ry * 2.3 + .6 * dy.x / rad + 1.5 * (noise((o + dy) * 6 + n * 7) - m0)); // (fwidth(b), which can't be asked for in here: from the pixels beside this one, as the card does it)
   float in_ = smoothstep(w, -w, r - 1), streak = abs(frac(b) - .5) * 2;
   streak = lerp(smoothstep(.66 - bw * 2, .76 + bw * 2, streak), .28, saturate(bw * 1.3 - .15)); // (thinner than a pixel: their average, or they would sparkle)
   float edge = smoothstep(w * 3 + .05, w * .5, abs(r - 1 + w)); bool gold = frac(n * .382 + .2) > .62;
@@ -32,12 +36,12 @@ float4 fallen(float2 q, float n, float age, float wide) {
   return float4(lerp(lo * (.75 + .6 * noise(d * 5 + n)), hi, max(streak * .85, edge * .7)), in_ * life * saturate(1.35 - w * .55));
 }
 // each point is followed back through the water to where it was when each of the last seven drops fell
-float3 water(float2 p, float wide) {
+float3 water(float2 p, float wide, float side) {
   float n = floor(time / GAP), part = time - n * GAP, t = time, age = 0; float2 q = p; float4 sum = 0;
   [unroll] for (int i = 0; i < 7; i++) {
     float span = i == 0 ? part : GAP, dt = span / 4;
     [unroll] for (int j = 0; j < 4; j++) { float2 k = swirl(q, t); q -= dt * swirl(q - .5 * dt * k, t - .5 * dt); t -= dt; }
-    age += span; float4 s = fallen(q, n - i, age, wide);
+    age += span; float4 s = fallen(q, n - i, age, wide, side);
     sum.rgb += (1 - sum.a) * s.a * s.rgb; sum.a += (1 - sum.a) * s.a;
   }
   sum *= fade; return (.046 + .012 * cloud(p * 1.3 + time * .02)) * (1 - sum.a) + sum.rgb;
@@ -60,19 +64,22 @@ float pool(float2 p, float k) {
 // the nearest bubble's edge (x: how far off, less than 0 inside), its own chance number (y) and size (z)
 float3 bubble(float2 p, float many, float few, float seed) {
   float2 x = p * many + seed + float2(time * .012, -time * .008); x += .16 * float2(sin(x.y * 2.3 + time * .09), sin(x.x * 2.1 - time * .08));
-  float2 n = floor(x), f = frac(x); float3 o = float3(9, 0, 0);
+  float2 n = floor(x), f = frac(x); float3 o = float3(.3, 0, 0); // (one further off than this shows nothing: exp(-.3 * 46))
   [unroll] for (int j = -1; j <= 1; j++) [unroll] for (int i = -1; i <= 1; i++) {
-    float2 g = float2(i, j), id = n + g, h = h2(id + seed), d = g + .3 + .4 * h - f; float c, s; sincos(h.x * 6.28, s, c);
-    float r = (.15 + .17 * h.y) * smoothstep(.05, .5, .5 + .5 * sin(time * .10 + h.x * 40)); // (they swell and shrink away)
+    float2 g = float2(i, j), id = n + g, h = h2(id + seed), d = g + .3 + .4 * h - f;
+    [branch] if (length(d) < o.x * many + .38 && h1(id * 1.7 + seed) >= few) { // (.38: the most a bubble's edge is from its middle)
+    float c, s; sincos(h.x * 6.28, s, c); float r = (.15 + .17 * h.y) * smoothstep(.05, .5, .5 + .5 * sin(time * .10 + h.x * 40)); // (they swell and shrink away)
     d = float2(c * d.x - s * d.y, s * d.x + c * d.y); d.x *= 1 + .65 * h.x; float a = atan2(d.y, d.x);
     float e = (length(d) - r * (1 + .11 * sin(a * 2 + h.y * 9) + .06 * sin(a * 3 + h.x * 20 + time * .1))) / many;
-    if (h1(id * 1.7 + seed) >= few && e < o.x) o = float3(e, h1(id + seed * 2 + 5), r / many);
+    if (e < o.x) o = float3(e, h1(id + seed * 2 + 5), r / many); }
   }
   return o;
 }
-float3 pour(float3 c, float2 p, float k, float level, float3 tint) {
-  float f = pool(p, k), g = max(length(float2(ddx(f), ddy(f))) * size.y * .5, .22), d = (f - level) / g, px = 2 / size.y;
+float depth(float2 p, float k, float level) { float f = pool(p, k); return (f - level) / max(length(float2(ddx(f), ddy(f))) * size.y * .5, .22); } // how far inside a pool's edge
+float3 pour(float3 c, float2 p, float k, float d, float3 tint) {
+  float px = 2 / size.y;
   if (dot(c, .33) > .06) c *= 1 - .55 * exp(-max(-d, 0) * 22); // (its shadow on the pool under it)
+  [branch] if (d <= -px) return c; // (beside the pool: only its shadow)
   float grain = noise(p * 1.3 + k * 5 + time * .01) * .7 + noise(p * 3.1 + k * 2) * .3;
   float3 s = tint * (.33 + .26 * grain); s = lerp(s, s * float3(.80, .79, .68), smoothstep(.35, .65, noise(p * 1.6 + k * 3)));
   s *= 1 - .34 * smoothstep(.02, .10, d) * smoothstep(.30, .10, d); s += tint * .42 * exp(-max(d, 0) * 30) * (.55 + .75 * noise(p * 3 + k));
@@ -112,8 +119,10 @@ float3 round_cover(float2 p) {
 float4 ps(float4 on_card : SV_Position, float4 scene : SCENE_POSITION) : SV_Target {
   float2 at = floor(scene.xy) + .5, p = float2(at.x * 2 - size.x, size.y - at.y * 2) / size.y; float3 c = .046;
   [branch] if (kind > 4.5) { c = rim(p, size.x / size.y) + .008; if (lit > 0) c += round_cover(p); c = c * fade + .008 * (1 - fade); }
-  else [branch] if (kind < 3.5) c = water(p, max(size.x / size.y, .62));
-  else { float3 dark = c; if (size.x < size.y) p *= 1.25; c = pour(pour(c, p, 1, .525, main_.rgb * float3(.90, .86, .82)), p + .3, 2, .560, main_.rgb * float3(.94, .92, .82)); c = lerp(dark, c, fade); }
+  else [branch] if (kind < 3.5) c = water(p, max(size.x / size.y, .62), 2 - 4 * frac(on_card.x * .5));
+  else { float3 dark = c; if (size.x < size.y) p *= 1.25; float d1 = depth(p, 1, .525), d2 = depth(p + .3, 2, .560);
+    [branch] if (d2 < 2 / size.y) c = pour(c, p, 1, d1, main_.rgb * float3(.90, .86, .82)); // (under the upper pool's ink it is not seen)
+    c = pour(c, p + .3, 2, d2, main_.rgb * float3(.94, .92, .82)); c = lerp(dark, c, fade); }
   c += (frac(sin(dot(at, float2(12.9898, 78.233))) * 43758.5453) - .5) / 170; // hides colour bands
   return float4(saturate(c), 1);
 }

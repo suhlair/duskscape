@@ -56,17 +56,21 @@ float4 ps(float4 on_card : SV_Position, float4 scene : SCENE_POSITION) : SV_Targ
   float2 at = floor(scene.xy) + .5;
   float2 uv = float2(at.x * 2 - size.x, size.y - at.y * 2) / min(size.x, size.y);
   if (chrome > 1.5) return circle(uv);
-  float e = .006, h = height(uv);
-  float3 c = paint(uv, h, float2(h - height(uv + float2(e, 0)), h - height(uv + float2(0, e))), e);
+  float e = .006, on = 1, away = 0;
+  float3 c = deep.rgb;
   if (lines > .5) {
     float r = ring(uv), px = min(size.x, size.y) / 2;
     float slope = length(float2(ring(uv + float2(.002, 0)) - r, ring(uv + float2(0, .002)) - r)) / .002; // rings per unit here
-    float away = abs(frac(r) - .5) / max(slope, .001) * px;       // pixels to the middle of the nearest line
+    away = abs(frac(r) - .5) / max(slope, .001) * px;       // pixels to the middle of the nearest line
     float wide = px / 540 * (1.5 + 7 * beat);    // half its width: thicker on a hit
-    float on = 1 - smoothstep(wide - .7, wide + .7, away);
-    float3 thread = lerp(mid.rgb, c * 1.25 + mid.rgb * .35, .8);
-    c = lerp(deep.rgb, thread, on) + mid.rgb * .10 * exp(-away / (px * .02)); // a faint glow round each line
+    on = 1 - smoothstep(wide - .7, wide + .7, away);
   }
+  [branch] if (on > 0) { // (Lines: the cloth is worked out only where a line is, about a tenth of the picture)
+    float h = height(uv);
+    c = paint(uv, h, float2(h - height(uv + float2(e, 0)), h - height(uv + float2(0, e))), e);
+    if (lines > .5) c = lerp(deep.rgb, lerp(mid.rgb, c * 1.25 + mid.rgb * .35, .8), on);
+  }
+  if (lines > .5) c += mid.rgb * .10 * exp(-away / (min(size.x, size.y) / 2 * .02)); // a faint glow round each line
   c *= 1 + .6 * beat * glow; // (look switch "ringglow")
   c += (frac(sin(dot(at, float2(12.9898, 78.233))) * 43758.5453) - .5) / 100; // hides colour bands
   return float4(saturate(c), 1);

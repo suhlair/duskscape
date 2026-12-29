@@ -29,6 +29,19 @@ impl Flow {
         self.beat = if edge { self.beat + (self.bars.jump - self.beat) * (1.0 - (-dt * if self.bars.jump > self.beat { 6.0 } else { 1.8 }).exp()) } else { (self.beat * (-dt * 6.0).exp()).max(self.bars.jump) }; self.rate
     }
 }
+// the time a window draws now, and the beat and the light's place if they moved on (the live wallpapers too, nglow.rs). was: the time it drew last; dt 0: it stands still; playing: it runs with the song
+pub fn flow(was: Option<f64>, dt: f32, playing: bool, edge: bool) -> (f64, Option<(f32, f32)>) {
+    let frozen = crate::nhome::FROZEN.load(std::sync::atomic::Ordering::Relaxed);
+    // (it starts where the clock is, so every monitor shows the same ink)
+    let start = || std::env::var("DUSKSCAPE_INK_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(if frozen { 91.0 } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) });
+    // (standing still on battery: the shared time is set too, so it goes on from this picture when the charger is back)
+    if frozen { return (was.unwrap_or_else(start), None); } if dt <= 0.0 { return (was.unwrap_or_else(|| FLOW.with(|f| *f.borrow_mut().time.get_or_insert_with(start))), None); }
+    FLOW.with(|f| { let mut f = f.borrow_mut();
+        let gone = f.at.map_or(dt, |a| a.elapsed().as_secs_f32().min(0.2)); f.at = Some(std::time::Instant::now()); // (every monitor's frames move it on by the time since the last one's)
+        let sound = playing.then(|| { crate::nwall::listen(); crate::media::levels(64, false) });
+        let rate = f.step(sound.as_deref(), gone, edge);
+        let t = f.time.unwrap_or_else(start) + (gone * rate) as f64; f.time = Some(t); (t, Some((f.beat, f.head as f32))) })
+}
 #[derive(Default)]
 pub struct Ink { time: Option<f64>, cols: Option<[[f32; 4]; 2]>, gpu: Option<Gpu>, bad: bool, beat: f32, head: f32, lit: f32, seat: Option<[f32; 4]>, pub at: Option<[f32; 4]>, pub low: Option<std::rc::Rc<crate::nwall::Cut>> }
 // at: where the album cover is (Home and the Music page say so each time they draw; None: no cover shows), as parts of the screen: its middle across and down, its side and its corners' radius as parts of the height
@@ -45,24 +58,17 @@ impl Ink {
     pub fn frame(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), dt: f32, playing: bool, cut: bool) -> Option<ID2D1Bitmap> {
         if self.bad { return None; }
         let frozen = crate::nhome::FROZEN.load(std::sync::atomic::Ordering::Relaxed);
-        // (it starts where the clock is, so every monitor shows the same ink)
-        let start = || std::env::var("DUSKSCAPE_INK_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(if frozen { 91.0 } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) });
-        // (standing still on battery: the shared time is set too, so it goes on from this picture when the charger is back)
-        let t = if frozen { self.time.unwrap_or_else(start) } else if dt <= 0.0 { self.time.unwrap_or_else(|| FLOW.with(|f| *f.borrow_mut().time.get_or_insert_with(start))) } else { FLOW.with(|f| { let mut f = f.borrow_mut();
-            let gone = f.at.map_or(dt, |a| a.elapsed().as_secs_f32().min(0.2)); f.at = Some(std::time::Instant::now()); // (every monitor's frames move it on by the time since the last one's)
-            let sound = playing.then(|| { crate::nwall::listen(); crate::media::levels(64, false) });
-            let rate = f.step(sound.as_deref(), gone, edge(s)); self.beat = f.beat; self.head = f.head as f32;
-            let t = f.time.unwrap_or_else(start) + (gone * rate) as f64; f.time = Some(t); t }) } % ROUND;
+        let (t, now) = flow(self.time, dt, playing, edge(s)); let t = t % ROUND; if let Some((beat, head)) = now { self.beat = beat; self.head = head; }
         self.time = Some(t); self.sit(if frozen { 0.0 } else { dt }); if frozen { self.head = (t * 0.35 % 8.0) as f32; self.beat = std::env::var("DUSKSCAPE_BARS_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0); } // (the edge light flares with it)
         let to = goal(s, t); let c = self.cols.get_or_insert(to);
         for (a, b) in c.iter_mut().flatten().zip(to.iter().flatten()) { *a += (b - *a) * if dt > 0.0 { (dt * 2.0).min(1.0) } else { 1.0 }; } // (a new song's colour, or another choice: over about a second; at once with no time passing, a paused battery)
         let sc = ((px.1 as f32 / 1.5).clamp(720.0, 1440.0) / px.1.max(1) as f32).min(1.0); // (as the rings: two thirds of the screen's lines, then stretched)
         let size = (((px.0 as f32 * sc) as u32).max(1), ((px.1 as f32 * sc) as u32).max(1));
-        if self.gpu.as_ref().map_or(true, |g| g.size != size) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), false, true) }; self.bad = self.gpu.is_none(); }
+        if self.gpu.as_ref().map_or(true, |g| g.size != size) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), false, 1) }; self.bad = self.gpu.is_none(); }
         let c = Consts { size: [size.0 as f32, size.1 as f32], time: t as f32, flow: (t / 4.0).min((ROUND - t) / 4.0).clamp(0.0, 1.0) as f32, chrome: match s.get("wallInk").str() { "bubble" => 4.0, "edge" => 5.0, _ => 3.0 }, beat: self.beat, cols: [c[0], c[1], [0.0; 4]], ..Default::default() };
         let c = match self.seat { Some([x, y, side, r]) if edge(s) => { let (w, h) = (size.0 as f32, size.1 as f32); Consts { mid: [(2.0 * x - 1.0) * w / h, 1.0 - 2.0 * y], round: side, long: 2.0 * r, lines: self.head, glow: self.lit, ..c } } _ => c }; // (ink.hlsl: seat, half_, corner, head, lit)
         let t0 = std::time::Instant::now(); let b = unsafe { self.gpu.as_ref()?.draw(&c) }; crate::prof("background: moving ink", t0);
-        self.low = (cut && b.is_some()).then(|| std::rc::Rc::new(crate::nwall::Cut::rings(c, size.0, size.1, 0.8)));
+        self.low = (cut && b.is_some()).then(|| crate::nwall::Cut::rings(self.low.take(), c, size.0, size.1, crate::nwall::from_bar(s, px, crate::gfx::scale_of(rt))));
         if b.is_none() { self.gpu = None; } // (the graphics card was reset: made again next frame)
         b
     }
@@ -92,7 +98,7 @@ mod tests {
     fn the_ready_ink_is_of_this_text() { assert!(READY.starts_with(mark().as_bytes()) && READY[10..].starts_with(b"DXBC"), "ink.hlsl changed: cargo test --release make_the_ink_ready -- --ignored"); }
     #[test] #[ignore]
     fn make_the_ink_ready() { let mut out = mark().into_bytes(); out.extend(crate::nrings::compile(include_str!("ink.hlsl"), "ps", "ps_4_0").unwrap()); std::fs::write("src/ink.cso", out).unwrap(); }
-    // the graphics card's own time for a frame, beside the silk rings' (each frame waited for: --nocapture)
+    // the graphics card's own time for a frame, beside the silk rings' and the live wallpapers' (each frame waited for: --nocapture)
     #[test] #[ignore]
     fn how_long() {
         use windows::core::Interface; use windows::Win32::Graphics::Direct2D::Common::*;
@@ -100,11 +106,11 @@ mod tests {
         #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
         let hwnd = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 2560, 1440, 0, 0, 0, std::ptr::null()) }; // (a popup never shown)
         let shown = crate::gfx::surface(hwnd, 2560, 1440, 1.0).unwrap(); let win = shown.rt(); let dc: ID2D1DeviceContext = win.cast().unwrap();
-        let (mut ink, mut rings) = (Ink::default(), crate::nrings::Rings::default());
-        for set in [r#"{"wallRings":"silk"}"#, r#"{"wallInk":"water"}"#, r#"{"wallInk":"bubble"}"#, r#"{"wallInk":"edge"}"#] {
+        let (mut ink, mut rings, mut glow) = (Ink::default(), crate::nrings::Rings::default(), crate::nglow::Glow::default());
+        for set in [r#"{"wallRings":"silk"}"#, r#"{"wallInk":"water"}"#, r#"{"wallInk":"bubble"}"#, r#"{"wallInk":"edge"}"#, r#"{"wallLive":"tide"}"#, r#"{"wallLive":"veil"}"#, r#"{"wallLive":"lantern"}"#, r#"{"wallLive":"dune"}"#, r#"{"wallLive":"mist"}"#, r#"{"wallLive":"orbit"}"#, r#"{"wallLive":"halo"}"#, r#"{"wallLive":"strand"}"#, r#"{"wallLive":"ribbon"}"#, r#"{"wallLive":"molten"}"#, r#"{"wallLive":"petal"}"#, r#"{"wallLive":"nacre"}"#] {
             let s = J::parse(set); let mut all = vec![]; let mut read: Option<ID2D1Bitmap1> = None;
             for i in 0..220 { let t = std::time::Instant::now();
-                let b = if on(&s, false) { ink.frame(&win, &s, (2560, 1440), 1.0, false, false) } else { rings.frame(&win, &s, (2560, 1440), 0.1, true, false) }.unwrap();
+                let b = if on(&s, false) { ink.frame(&win, &s, (2560, 1440), 1.0, false, false) } else if crate::nglow::on(&s, false) { glow.frame(&win, &s, (2560, 1440), 1.0, false, false) } else { rings.frame(&win, &s, (2560, 1440), 0.1, true, false) }.unwrap();
                 unsafe { let size = b.GetPixelSize(); let f = b.GetPixelFormat();
                     let r = read.get_or_insert_with(|| dc.CreateBitmap(D2D_SIZE_U { width: 1, height: 1 }, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: f, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, colorContext: std::mem::ManuallyDrop::new(None) }).unwrap());
                     let _ = size; r.CopyFromBitmap(None, &b, Some(&D2D_RECT_U { left: 5, top: 5, right: 6, bottom: 6 })).unwrap(); let _ = r.Map(D2D1_MAP_OPTIONS_READ).unwrap(); r.Unmap().unwrap(); }

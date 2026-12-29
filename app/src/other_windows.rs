@@ -84,8 +84,17 @@ fn bar_hides(covered: bool, held: bool, gone: bool, desktop: bool, nothing: bool
     if nothing && under.is_some() { return None; }
     Some(covered || held || gone || !desktop && under.is_some_and(|t| t < Duration::from_secs(1)))
 }
+// Does this turn of the loop look at the other windows? Always when something asks for it; else only once the last look is `every` old (main.rs)
+fn look_now(asked: bool, since: Duration, every: Duration) -> bool { asked || since >= every }
 #[cfg(test)]
 mod click_tests {
+    #[test] fn a_maximised_program_is_no_fullscreen_game() { // Chrome, Malwarebytes (a title bar of its own); a borderless game
+        assert!(super::framed(0x15C7_0000) && super::framed(0x170F_0000) && !super::framed(0x9400_0000) && !super::framed(0x9600_0000));
+    }
+    #[test] fn a_drawn_frame_alone_does_not_look_at_the_windows() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!super::look_now(false, ms(8), ms(450)) && super::look_now(true, ms(0), ms(450)) && super::look_now(false, ms(450), ms(450)));
+    }
     #[test] fn a_bar_never_shows_over_a_game() {
         let (now, later) = (Some(std::time::Duration::ZERO), Some(std::time::Duration::from_secs(1)));
         let hides = super::bar_hides;
@@ -133,9 +142,11 @@ unsafe fn covered_by(hwnd: isize, screens: &[Screen]) -> Option<isize> {
 // See-through ones (0x80000, layered) don't count: then something of Home may still show. duskscape.'s own small ones (a preview, a menu) do, or a hover on the bar was "coming back" to Home.
 // shortcut: a gap between windows that misses all 25 places counts as covered (Home stands still in it); add places if anyone sees that
 fn all_covered(r: &Rect, home: isize) -> bool {
+    let mut last = 0; // (nearly always one window under all the dots: looked into once)
     (0..25).all(|i| unsafe {
         let t = GetAncestor(WindowFromPoint(Point { x: r.l + 8 + (r.r - r.l - 17) * (i % 5) / 4, y: r.t + 8 + (r.b - r.t - 17) * (i / 5) / 4 }), 2);
-        let mut pid = 0; GetWindowThreadProcessId(t, &mut pid); let c = text_of(t, true);
+        if t != 0 && t == last { return true; } // (it covered the dot before)
+        last = t; let mut pid = 0; GetWindowThreadProcessId(t, &mut pid); let c = text_of(t, true);
         if pid == GetCurrentProcessId() { t != home } else { t != 0 && c != "Progman" && c != "WorkerW" && GetWindowLongPtrW(t, -20) & 0x80000 == 0 }
     })
 }
@@ -153,6 +164,8 @@ unsafe fn dots_at(w: &Rect) -> Vec<u32> {
 }
 // Does this program answer within 0.3s? (IsHungAppWindow says no only after 5s of silence.) Asked before anything that waits for it: that froze duskscape. too
 fn answers(h: isize) -> bool { let mut r = 0isize; unsafe { SendMessageTimeoutW(h, 0, 0, 0, 2, 300, &mut r) != 0 } } // 0: a message that does nothing; 2: gives up at once on one known to hang
+// a window of a program run as administrator (or gone): Windows keeps the rest of duskscape.'s questions, and its keys, from it
+fn above_us(h: isize) -> bool { unsafe { let mut pid = 0; GetWindowThreadProcessId(h, &mut pid); let p = OpenProcess(0x0400, 0, pid); if p != 0 { CloseHandle(p); } p == 0 } } // 0x0400: PROCESS_QUERY_INFORMATION, refused for those
 // a minimised window opened again; one that does not answer is asked, not waited for
 fn restore(h: isize) { unsafe { if answers(h) { ShowWindow(h, 9); } else { ShowWindowAsync(h, 9); } } }
 // Windows only lets the program you last used put a window in front; borrowing that program's input does it,

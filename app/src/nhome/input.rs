@@ -8,7 +8,7 @@ impl Home {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
                 let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
-                self.mouse = Some(m); self.sheet.mouse = Some(m); self.window.request_redraw();
+                self.mouse = Some(m); self.near_top(); self.sheet.mouse = Some(m); self.window.request_redraw();
                 self.window.set_cursor_icon(if self.sheet.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
                 true
             }
@@ -29,13 +29,29 @@ impl Home {
         }
     }
     // the mouse while the setup or the scan results are open: all of it is the card's (the setup over the scans)
+    // the quick tour has the mouse and the keys while it is up
+    fn tour_event(&mut self, e: &WindowEvent) -> bool {
+        match e {
+            WindowEvent::CursorMoved { position, .. } => {
+                let k = self.window.scale_factor(); let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
+                self.mouse = Some(m); self.hover = None; self.tour.mouse = Some(m); self.window.set_cursor_icon(if self.tour.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
+            }
+            WindowEvent::CursorLeft { .. } => self.tour.mouse = None,
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => if *state == ElementState::Pressed { self.tour.press() } else { self.tour.release() },
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => self.tour.key(&crate::ncontrols::key_name(&event.logical_key, event.physical_key, self.mods)),
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { .. } | WindowEvent::ReceivedImeText(_) => {}
+            _ => return false,
+        }
+        if !self.tour.open() { self.window.set_cursor_icon(CursorIcon::Default); self.peeks(); self.fade.ask(0.25); }
+        self.window.request_redraw(); true
+    }
     pub(super) fn card_event(&mut self, e: &WindowEvent) -> bool {
         let setup = self.setup.open;
         match e {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
                 let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
-                self.mouse = Some(m); self.window.request_redraw();
+                self.mouse = Some(m); self.near_top(); self.window.request_redraw();
                 let hand = if setup { self.setup.mouse = Some(m); self.setup.hand_cursor() } else { self.scan.mouse = Some(m); self.scan.hand_cursor() };
                 self.window.set_cursor_icon(if hand { CursorIcon::Hand } else { CursorIcon::Default });
                 true
@@ -72,11 +88,11 @@ impl Home {
                 let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
                 self.pages.mouse = Some(m);
                 if self.pages.mouse_move() {
-                    if let Some((k, v)) = self.pages.dragged() { if *self.s.get(k) != v { self.s = self.s.clone().set(k, v); self.glow = None; self.media_shadow = None; } } // (Settings > Background's sliders: the picture follows the mouse, as the volume does)
+                    if let Some((k, v)) = self.pages.dragged() { if *self.s.get(k) != v { self.s = self.s.clone().set(k, v); self.glow = None; } } // (Settings > Background's sliders: the picture follows the mouse, as the volume does)
                     self.window.request_redraw();
                 }
                 if !self.pages.over() || self.vol_drag.is_some() || self.seek_drag { return false; } // (the music bar's slider is held: it keeps the mouse)
-                self.mouse = Some(m);
+                self.mouse = Some(m); self.near_top();
                 if self.hover.take().is_some() { self.window.request_redraw(); }
                 self.window.set_cursor_icon(if self.pages.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
                 true
@@ -99,7 +115,7 @@ impl Home {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
                 let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
-                self.mouse = Some(m); self.hover = None; self.editor.ctrl = self.mods.control_key();
+                self.mouse = Some(m); self.near_top(); self.hover = None; self.editor.ctrl = self.mods.control_key();
                 self.editor.mouse_move(m.0, m.1, self.mods.alt_key(), &mut self.s);
                 self.window.set_cursor_icon(self.editor.cursor());
                 vec![crate::nsearch::Action::Redraw]
@@ -137,7 +153,7 @@ impl Home {
             WindowEvent::CursorMoved { position, .. } => {
                 let k = self.window.scale_factor();
                 let m = ((position.x / k) as f32 - self.pads[0], (position.y / k) as f32 - self.pads[1]);
-                self.mouse = Some(m); self.search.mouse = Some(m);
+                self.mouse = Some(m); self.near_top(); self.search.mouse = Some(m);
                 let a = self.search.mouse_move(); self.run_search(a);
                 self.window.set_cursor_icon(if self.search.hand_cursor() { CursorIcon::Hand } else { CursorIcon::Default });
                 true
@@ -157,8 +173,15 @@ impl Home {
         }
     }
     pub(super) fn hit_at(&self) -> Option<Hit> { let (x, y) = self.mouse?; self.hits.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|h| h.1) }
+    // the hidden page switcher shows while the mouse is in the top strip, on every page and behind every panel; `peeks` first: it says if the top panel is still out
+    fn near_top(&mut self) {
+        let peeked = self.peeks(); // (Edge and Picture: coming straight onto the screenshot button or the new-version notice leaves the dots away: they come in beside the power button and push those two aside, so the click landed on a dot)
+        let on_btn = |x: f32| self.edgy() && !self.nav_near && self.hits.iter().any(|(r, h)| matches!(h, Hit::Shot | Hit::News | Hit::NewsX) && x >= r.left && x < r.right);
+        let near = self.has("nonav") && !self.has("nonavever") && (self.peek.0 || self.mouse.is_some_and(|m| m.1 < 68.0 && !on_btn(m.0)));
+        if peeked | (std::mem::replace(&mut self.nav_near, near) != near) { self.window.request_redraw(); }
+    }
     pub(super) fn update_hover(&mut self) {
-        if self.peeks() { self.window.request_redraw(); }
+        self.near_top();
         let now = self.hit_at();
         if now == self.hover { return; }
         self.hover = now;
@@ -173,6 +196,7 @@ impl Home {
         if matches!(e, WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. }) && (self.search.open || self.setup.open || self.scan.open || self.sheet.open.is_some()) { self.seek_drag = false; self.vol_drag = None; self.pages.let_go(); self.find.on_mouse(crate::ncontrols::Mouse::Up, 0.0, 0.0, false); if self.editor.on && self.editor.holding() { let a = self.editor.release(&mut self.s); self.run_search(a); } }
         if self.search.open && self.search_event(e) { return; }
         if (self.setup.open || self.scan.open) && !self.search.open && self.card_event(e) { return; }
+        if self.tour.open() && !self.search.open && self.tour_event(e) { return; }
         if self.sheet.open.is_some() && !self.search.open && self.sheet_event(e) { return; }
         if self.editor.on && !self.search.open && self.sheet.open.is_none() && self.edit_event(e) { return; }
         if matches!(self.page.as_str(), "custom" | "tweaks") && !self.search.open && self.page_event(e) { return; }
@@ -257,7 +281,7 @@ impl Home {
                     }
                     (ElementState::Released, MouseButton::Right) => match at {
                         Some(Hit::Vol) | Some(Hit::Mute) => { let _ = self.proxy.send_event(Msg::Mixer); } // each program's volume (npop.rs, as on the taskbar)
-                        Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next) => self.open_menu(Menu::Song), // the song playing: Add to Liked Songs
+                        Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next | Hit::Seek | Hit::Queue) => self.open_menu(Menu::Song), // the song playing: Add to Liked Songs
                         Some(Hit::LibGame(i)) => { // the game's menu, as games.js gameMenu: cover picture, usual picture, folder (Steam), remove (added ones)
                             if let Some(g) = self.lib_games().get(i) {
                                 let mut l = vec![("Choose cover picture\u{2026}".to_string(), format!("cover:{}", g.id))];
@@ -267,7 +291,8 @@ impl Home {
                                 self.show_menu(Menu::Game, l);
                             }
                         }
-                        None => self.open_menu(Menu::Desk), // (on layout Empty it is also the way back to Settings)
+                        _ if self.page == "home" && self.tile_menu(at, x, y) => {} // (a tile, or a part of Home: hide it...)
+                        None | Some(Hit::SysList) => self.open_menu(Menu::Desk), // (on layout Empty it is also the way back to Settings)
                         _ => {}
                     },
                     _ => {}
@@ -277,7 +302,7 @@ impl Home {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if event.logical_key == Key::Escape && crate::npop::HOME_UP.load(std::sync::atomic::Ordering::Relaxed) { return; } // (Esc shuts the open menu, npop.rs, and only that)
                 let key = crate::ncontrols::key_name(&event.logical_key, event.physical_key, self.mods);
-                if matches!(event.logical_key, Key::Shift | Key::Control | Key::Alt | Key::Super) { return; }
+                if matches!(event.logical_key, Key::Shift | Key::Control | Key::Alt | Key::AltGraph | Key::Super) { return; }
                 let (ctrl, shift) = (self.mods.control_key(), self.mods.shift_key());
                 if self.search.open { // letters as the window typed them (the layout's own, dead keys, AltGr); the rest as keys
                     if event.repeat && key == "Enter" { return; } // (a held Enter must not be the second "click again")
@@ -299,6 +324,9 @@ impl Home {
                     if !matches!(d, Did::No) { self.window.request_redraw(); }
                     return;
                 }
+                if self.page == "custom" && self.pages.catching() { // Settings > Search & keys > Page keys: the next key pressed is the one for that page
+                    let a = self.pages.catch_key(crate::ncontrols::combo(&key, ctrl, shift, self.mods.alt_key()), &key, &self.s); return self.run_search(a);
+                }
                 if matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.typing() { // Settings' or Tweaks' search box has the keys
                     let text = event.text.filter(|t| !(ctrl && !self.mods.alt_key()) && !t.is_empty() && !t.chars().any(char::is_control));
                     if self.pages.find_key(text.as_deref(), &key, ctrl, shift) { self.window.request_redraw(); }
@@ -314,15 +342,20 @@ impl Home {
                     return;
                 }
                 if event.logical_key == Key::Escape && (self.page == "custom" && self.pages.page_back() || self.page == "tweaks" && self.pages.tweaks_back()) { self.window.request_redraw(); return; } // (one page back in Settings or Tweaks)
-                if !ctrl && key.chars().count() == 1 && key != " " && !(self.has("numkeys") && key.chars().all(|c| c.is_ascii_digit())) {
+                if event.logical_key == Key::Escape && matches!(self.page.as_str(), "custom" | "tweaks") { return self.to_page("home"); }
+                if let Some(to) = crate::ncontrols::combo(&key, ctrl, shift, self.mods.alt_key()).and_then(|c| crate::ncontrols::page_key(&self.s, &c)) { // (before the search: a letter you chose for a page is not typed into it)
+                    let pages = self.home.get("pages").arr(); let here = pages.iter().position(|p| p.at(0).str() == self.page).unwrap_or(0);
+                    let i = match to { "prev" => here.checked_sub(1), "next" => Some(here + 1), id => pages.iter().position(|p| p.at(0).str() == id) };
+                    if let Some(i) = i.filter(|i| *i < pages.len()) { self.click(Hit::Page(i), -1.0, -1.0); }
+                    return;
+                }
+                if !ctrl && key.chars().count() == 1 && key != " " && !(self.numkeys() && key.chars().all(|c| c.is_ascii_digit())) {
                     let a = self.search.show(&key); self.run_search(a); return;
                 }
-                // 1-9 and the left / right arrows switch page, Esc has nothing to shut; the rest mean nothing on these pages.
+                // 1-9 and the left / right arrows switch page (or the keys you chose: above), Esc has nothing to shut; the rest mean nothing on these pages.
                 let n = self.home.get("pages").arr().len();
-                let here = self.home.get("pages").arr().iter().position(|p| p.at(0).str() == self.page).unwrap_or(0);
                 let to = match key.as_str() {
-                    k if self.has("numkeys") && !ctrl && k.len() == 1 && ('1'..='9').contains(&k.chars().next().unwrap()) => Some(k.parse::<usize>().unwrap() - 1),
-                    "ArrowLeft" => here.checked_sub(1), "ArrowRight" => Some(here + 1),
+                    k if self.numkeys() && !ctrl && k.len() == 1 && ('1'..='9').contains(&k.chars().next().unwrap()) => Some(k.parse::<usize>().unwrap() - 1),
                     _ => None,
                 };
                 if let Some(i) = to.filter(|i| *i < n) { self.click(Hit::Page(i), -1.0, -1.0); }
@@ -376,7 +409,7 @@ impl Home {
             return;
         }
         let item = |list: &str, i: usize| { let a = self.home.get(list).at(i); (a.get("id").str().to_string(), a.get("name").str().to_string()) };
-        let open = match hit { Hit::App(i) => Some(item("apps", i)), Hit::Game(i) => Some(item("games", i)), Hit::Folder => Some(item("folders", 0)), _ => None };
+        let open = match hit { Hit::App(i) => Some(item("apps", i)), Hit::Game(i) => Some(item("games", i)), Hit::Folder => Some(item("folders", 0)), Hit::File(i) => Some(item("files", i)), _ => None };
         if let Some((id, name)) = open { // go() in core.js
             if id.is_empty() { return; } // (the tile went between drawing and the click)
             net::ask(&self.proxy, ID, &format!("opened:{name}"), format!("/go/{}", net::enc(&id)), true, 0);
@@ -429,10 +462,16 @@ impl Home {
                     let body = format!("{{\"gamesView\":\"{v}\"}}"); std::thread::spawn(move || { net::send("/settings", true, &body); });
                 }
             }
+            Hit::MoreFiles => { self.all_files = !self.all_files; self.hover = None; self.fade.ask(0.25); self.window.request_redraw(); }
+            Hit::DrivePick(i) => { self.drive = i; self.window.request_redraw(); }
+            Hit::Drive(i) => { let d = self.drives.at(i).clone(); self.sheet.mouse = self.mouse; let a = self.sheet.show_disk(d.get("d").str(), Some((d.get("free").num(), d.get("total").num())), false); self.run_search(a); }
             Hit::Tab => { let a = self.search.show(""); self.run_search(a); }
             Hit::Power => self.open_menu(Menu::Power),
+            Hit::News if self.s.get("updateHow").str() == "busy" => {}
+            Hit::News if self.s.get("updateHow").str() == "can" => self.show_menu(Menu::News, vec![("Update now".into(), "get".into()), ("See what's new".into(), "page".into())]),
             Hit::News => { self.post("/update/open".into()); self.toast = Some(("Opening the download page\u{2026}".into(), Instant::now())); self.window.request_redraw(); }
-            Hit::NewsX => self.show_menu(Menu::News, vec![("Hide until the next version".into(), "skip".into()), ("Don't tell me about new versions".into(), "off".into())]),
+            Hit::Unhide => if let Some((_, key, was)) = self.undo.take() { self.put_back(key, was); }
+            Hit::NewsX => self.show_menu(Menu::News, vec![("Hide until the next version".into(), "skip".into()), ("Only show it in Settings".into(), "never".into()), ("Don't tell me about new versions".into(), "off".into())]),
             Hit::Shot => crate::nclip::screenshot(), // (Windows' snipping overlay; was POST /screenshot)
             Hit::Out => self.open_menu(Menu::Out),
             Hit::Mic => self.open_menu(Menu::Mic),
@@ -443,7 +482,7 @@ impl Home {
             // the System page's buttons: the closer looks (nsheet.rs), "Delete for good? Click again"
             // (the card gets the mouse's place now: held still, it had none, or the one from the last time it was open)
             Hit::SysBtn(0) => { self.sheet.mouse = self.mouse; let a = self.sheet.show(crate::nsheet::Kind::Mem, false); self.run_search(a); }
-            Hit::SysBtn(1) => { self.sheet.mouse = self.mouse; let a = self.sheet.show(crate::nsheet::Kind::Disk, false); self.run_search(a); }
+            Hit::SysBtn(1) => { self.sheet.mouse = self.mouse; let a = self.sheet.show_disk("C:", None, false); self.run_search(a); }
             Hit::SysBtn(n) => { // Empty it (the Recycle Bin), Clear them (old temp files): "Delete for good? Click again"
                 if !self.sys_sure.as_ref().is_some_and(|s| s.0 == Hit::SysBtn(n)) { self.sys_sure = Some((Hit::SysBtn(n), 0.0, Instant::now())); self.window.request_redraw(); return; }
                 if self.sys_sure.as_ref().is_some_and(|s| s.2.elapsed().as_millis() < 500) { return; } // (the second half of a double-click is not a "yes")

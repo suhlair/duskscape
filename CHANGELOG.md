@@ -2,6 +2,65 @@
 
 What changed in duskscape., newest first. One plain line per change.
 
+## 1.1.0 (2026-12-29)
+
+### New
+
+- **An Update button, from this version on:** click "Version ... is out" at the top, then "Update now" (or "Update" in Settings > General). duskscape. gets the new version, checks that it is really ours, then closes and opens again. Your setup stays, and nothing downloads until you click. Don't want it at the top? Its x can hide it until the next version or for good; Settings > General still has the button. To get 1.1.0 itself, download the setup file once more.
+- **Keep what was on your desktop:** the first setup now asks whether to bring over your old desktop or pick from a list. Apps, games, folders and loose files all show up on Home, as links: nothing on your real desktop is moved or copied. Do it any time later with Settings > Home > Bring over my old desktop, which asks for a second click and only adds what is missing. Undo beside it takes off only what it added, never what you had, and never a real file.
+- **Live wallpapers** (Settings > Background > Live wallpapers, off until you pick one): twelve slow moving pictures drawn on your graphics card. Tide, Veil, Lantern, Dune, Mist and Orbit are made for duskscape.; Halo, Strand, Ribbon, Molten, Petal and Nacre are from Afterglow by sharknado55, used with permission. They keep their own colours or turn towards the album cover's, and a switch lets them speed up with the music.
+- **A quick tour:** after the first setup a short card shows what everyone should know, and "Show me around" points at the real things one by one, with their keys and right-clicks. You can skip it at any step, and see it again from Settings > General.
+- **Right-click any app, game, folder or file on Home:** open it, open the folder it is in, or hide it. The clock, album cover, music player and sound buttons can be hidden with a right-click too. To bring something back, go to Settings > Home: whole parts are under Show on Home; single apps, games and files, and the widgets, are in their own lists there.
+- **Hid something by accident?** The message stays for 6 seconds and a click on it undoes the hiding. Later, right-click the empty background of Home: the top line brings back hidden parts, such as the clock or the music player. A single app, game or file comes back in Settings > Home. "Reset everything" in Edit look brings hidden parts back too, and one Undo there reverses all of it.
+- **Drag open apps on the taskbar** into any order, also ones that are not pinned. The icon stays right under your mouse and changes places half way over the next one, and an app opening or closing meanwhile no longer drops it. Pinned and open apps can be mixed; the order of the pinned ones is kept, the others keep their place until they close.
+- **Four mouse cursors** (Settings > General > Mouse cursor, off until you pick one): Cyberpunk (a slim neon blade), Minimal dark, Pixel art and Glass, for all of Windows. Only the busy ones move. "Your own" uses any cursor pack from a folder, and Off brings back the cursor you had. Removing duskscape. does that too.
+- **A short Glass taskbar:** in Settings > Taskbar, set Taskbar look to Glass, then switch on "Only as wide as its apps" under it (off until you do). The bar is only as long as what is on it, in the middle, like a dock, and your background shows beside it.
+- **Your own keys for changing pages** (Settings > Search & keys > Page keys): pick a key for the next page, the previous page, or one page. A letter you pick no longer starts a search.
+- **Easier ways back to Home:** a Home button at the top left of Settings and Tweaks, Esc on their first page, and right-click the background of any page > Back to Home.
+- **The System page shows every drive,** not only C:, each with its free space. Click one to see what fills it. To see one drive at a time instead, switch on "One drive at a time" in Settings > Tools.
+- **Hide the page switcher** (Settings > Layout & size): no dots or page names at the top. Keys 1 to 9 and the left and right arrows change page, and it comes back while your mouse is at the top of the screen, so you are never stuck. In the Edge and Picture layouts the panel at the top right closes in round the power button meanwhile. "Never show it" under it keeps it away for good; right-clicking the background still gets you to Home and Settings.
+- **Select several things in Edit look:** drag a box over them, then move or delete them together (duskscape.'s own parts are only hidden).
+- **Animation speed:** a slider under Animations (Settings > Layout & size), from four times slower to four times faster. The middle is as before.
+- **Add your own files and folders to Home:** Settings > Home > Files, then "Add a file" or "Add a folder". Taking one off Home never deletes the real file.
+- **Scroll on the taskbar to change the volume** (Settings > Taskbar > More > Scroll to change the volume, off until you switch it on): turn the mouse wheel over the taskbar, 4% a notch. Windows' own volume bar shows as you do.
+- **Everything in the Picture layout can be hidden:** right-click the clock, the date or the song at the bottom left to hide that part everywhere, or only that corner.
+
+### Better
+
+- **"Hide it until needed" works on every screen.** It only hid the taskbar on your main screen before. Now each screen's taskbar hides by itself, comes up when you touch that screen's edge, and big windows there get its room too.
+- **A taskbar that hides is see-through now:** with "Hide it until needed" on, most taskbar looks show only their buttons, and Glass its panel. It used to bring a strip of your wallpaper with it, over Home and over other windows. Blurred and Frosted are a plain see-through tint while the taskbar hides. Solid, the look duskscape. starts with, stays a solid bar, and Normal keeps a plain colour with the Solid style or over a video or slideshow. Right-click anywhere along that edge, also beside the buttons, for the taskbar's menu (Minimise all windows).
+- **Moving backgrounds use much less processor time:** duskscape. sleeps until the next frame is due, where it used to check the clock over and over, and each screen gets frames at its own speed, so a slower second screen no longer gets ones it cannot show. The Glass taskbar keeps the pictures its blur is made from, too. Everything looks the same.
+- **Video backgrounds are lighter:** each frame stays on the graphics card, about half the work per frame and less memory. They look the same.
+- **4K video backgrounds use about half the graphics memory** on a smaller screen, and far less of the graphics card: duskscape. makes one copy of the video at your screen's size (about 15 seconds, once, never during a game; at most 1 GB for all copies, in `data\smaller`). Your own file is never touched.
+- **The Music page is much lighter:** while the album cover hides your background, the background rests and goes on where it stopped when you leave. The music rings do less too, most of all while the music is paused.
+- **Much clearer ASCII letters:** faces, hands and clothes can be made out now, even in a dark picture. Outlines are thicker and run through the letters, letters have bolder strokes, small things like eyes keep their own colour, and dark skin and clothes are brighter and no longer turn blue. Black stays black. It takes no more memory or graphics card work than before.
+- **Sharper, calmer ASCII letters over a video:** they read every pixel of it now, so eyes and mouths are clearer and moving parts flicker less.
+- **Windows' own search flashes less when you press the Windows key:** now and then Windows passes duskscape. by and opens its own search first. duskscape. now closes it at the first look instead of the fourth, and sets its key listener up again at once, so the presses after it are caught.
+- **Safer updates:** before an update replaces anything, setup saves a copy of your settings and apps list in data\before-update.
+- **Animations are on in full from the start,** also where Windows' own "Animation effects" is switched off. A choice you made yourself stays.
+- **An added clock, date or text has a box that fits its words.** Drag a corner to make the words bigger or smaller. A wide time is no longer cut off.
+- **Less RAM the longer it runs:** duskscape. kept up to 2000 laid-out lines of text, each with its own copy of the "…" sign. Now it keeps the few hundred it can use, and they share one. A moving GIF also needs about a third less RAM at full screen size, and a song's cover is let go once its glow is made.
+- **Less RAM and CPU:** duskscape. no longer uses the graphics card driver's own helper threads (about 45 fewer). With the music rings moving that took about a fifth off its CPU use, and about 4 MB off its RAM. Everything looks the same.
+- **Much less graphics memory** with the Empty layout, with parts hidden in Edit look, and while searching Settings: about 80 MB less.
+- **Less graphics memory while nothing moves:** 10 seconds after the last change, a screen hands its own frame back (about 8 MB each at 1920x1080). Windows keeps showing the picture, and the next frame is made again at once.
+- **Less graphics memory under other windows:** a covered screen also hands back the music rings' picture, and in a full-screen game its icons and covers too. They are made again when you come back to it.
+- **Covered screens really rest:** with a moving background, a screen hidden under other windows still asked to be drawn about 20 times a second, for nothing. Now it stops until you can see it again.
+- **The System page's lists of running programs are much lighter:** with "Close frozen apps" switched on, or "What's using memory" open, duskscape. started a Windows helper every 5 seconds, about half a second of CPU time and 85 MB of RAM each time. Now it reads the list itself in about a hundredth of a second, with no extra program.
+- **Moving ink and rain are lighter:** the ink takes about a quarter less graphics card work, its bubbles about a third less and the rain about a fifth less, with the same picture.
+- **Backgrounds never draw more frames than your screen can show,** whatever "Frames per second" says: the extra ones were work for nothing.
+- **A little less CPU while something moves:** duskscape. checked what the other windows were doing on every drawn frame. Now it checks when Windows says something changed, and about twice a second otherwise.
+- **Less work while Valorant is open:** duskscape. checked every window about 7 times a second for as long as the game was open, even in the background. Now it does so about twice a second.
+- **A hiding taskbar does less at rest:** with "Hide it until needed" on, duskscape. looked at the mouse 25 times a second all day. Now it does only while the mouse moves, and about 7 times a second when it lies still.
+- **Your Start menu's app list is no longer read every 10 minutes:** each time, that started a Windows helper. Now Windows says when an app was added or removed, and the list is read then (and every 6 hours to be safe), so new apps show up in search sooner.
+- **Fewer needless redraws:** dragging a slider draws Home about half as often, and moving over one monitor's taskbar no longer redraws the others. A taskbar or screen that is hidden, as under a game, waits until it is back.
+
+### Fixed
+
+- With a hiding taskbar, a maximised program that draws its own title bar (Malwarebytes) counted as a full-screen game, so the taskbar did not come up over it.
+- Switching Shuffle favourites on changed the layout at once, and with it how bright the background of Settings was. Now the first new look comes when you next come back to duskscape. or go to Home (with "Every 25 min", once 25 minutes have passed), and shuffling never changes that brightness.
+- Using a preset saved before the vibrancy sliders existed set your vibrancy back to normal. Now it leaves it alone.
+- While you dragged a slider, Home faded from the album cover's colour to your plain colour and back at every step.
+
 ## 1.0.3 (2026-12-27)
 
 - **New taskbar look "Glass"** (Settings > Taskbar > Taskbar look): a floating glass bar with round ends and your background blurred behind it. The app icons are white, or keep their own colours with the switch right under Taskbar look, there is a start button on the left that opens search and your app list, and the song sits next to it with a round cover (point at it for the play buttons). It works on all four sides and in every size.

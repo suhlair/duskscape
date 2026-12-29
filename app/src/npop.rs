@@ -137,7 +137,7 @@ pub struct Popup {
     mouse: Option<(f32, f32)>, hover: Option<Hit>, down: Option<Hit>,
     outs: Vec<(String, String, bool)>, // the sound outputs (the hub's /audio): id, name, in use
     tray_keys: Vec<crate::tray::Key>,   // the identity of each row of the "^" panel's copy, so a click finds the same program even if the live list moved
-    apps: Vec<(String, f32, bool)>, drag: Option<usize>, wheel_left: f32, sent: Instant, touched: Instant, next_read: Instant,
+    apps: Vec<(String, f32, bool)>, drag: Option<usize>, unsaved: bool, wheel_left: f32, sent: Instant, touched: Instant, next_read: Instant,
     clock: crate::nnotify::Panel, // the clock's panel: calendar and notifications
     scroll: f32, // a menu taller than its card (a long queue): how far the wheel moved it
     covers: std::collections::HashMap<String, Option<Pic>>, // queue covers by title+artist (None: asked for, or it has none)
@@ -158,10 +158,11 @@ impl Popup {
         let now = Instant::now();
         let p = Popup { window, hwnd, proxy, rt: None, gen: Default::default(), k: 1.0, size: (200.0, 100.0), anchor: (0, 0), stay: None, styled: false, shown: false, closing: false, place: (0, 0, false), moved: 0,
             mode: Mode::Mixer, accent: hex("#e8173f", 1.0), fonts: None, mouse: None, hover: None, down: None,
-            outs: vec![], tray_keys: vec![], apps: vec![], drag: None, wheel_left: 0.0, sent: now, touched: now - Duration::from_secs(10), next_read: now, clock: crate::nnotify::Panel::new(), scroll: 0.0, covers: Default::default(), win_pics: vec![], swapped: None, opened: 0, fg: 0, shut: None };
+            outs: vec![], tray_keys: vec![], apps: vec![], drag: None, unsaved: false, wheel_left: 0.0, sent: now, touched: now - Duration::from_secs(10), next_read: now, clock: crate::nnotify::Panel::new(), scroll: 0.0, covers: Default::default(), win_pics: vec![], swapped: None, opened: 0, fg: 0, shut: None };
         p.load_look();
         p
     }
+    pub fn dragging(&self) -> bool { self.drag.is_some() }
     pub fn load_look(&self) { net::ask(&self.proxy, ID, "settings", "/settings".into(), false, 0); }
     fn ask(&self, what: &str, path: String, post: bool, wait: u64) { net::ask(&self.proxy, ID, what, path, post, wait); }
     pub fn on_net(&mut self, what: &str, body: Vec<u8>) {
@@ -175,8 +176,8 @@ impl Popup {
         match what {
             "settings" if j != J::Null => {
                 let a = j.get("liveAccent").str();
-                self.accent = hex(if a.is_empty() { j.get("accent").str() } else { a }, 1.0);
-                self.window.request_redraw();
+                let was = std::mem::replace(&mut self.accent, hex(if a.is_empty() { j.get("accent").str() } else { a }, 1.0));
+                if self.accent != was || self.drag.is_none() { self.window.request_redraw(); } // (a slider held: only its own saved step coming back)
             }
             "appvol" => {
                 if !matches!(self.mode, Mode::Mixer) { return; }
@@ -422,7 +423,7 @@ impl Popup {
     fn set_vol(&mut self, i: usize, x: f32, last: bool) {
         let (l, r, _) = self.track(i);
         let v = ((x - l) / (r - l)).clamp(0.0, 1.0);
-        if let Mode::Menu(_, items) = &mut self.mode { let p = percent(v); let Some(l) = items.get_mut(i) else { return }; let vivid = l.0.starts_with("@vivid"); l.0 = format!("{} {p}", if vivid { "@vivid" } else { "@bright" }); self.window.request_redraw(); return self.tell_light(vivid, p, last); }
+        if let Mode::Menu(_, items) = &mut self.mode { let p = percent(v); let Some(l) = items.get_mut(i) else { return }; let vivid = l.0.starts_with("@vivid"); if bright_of(&l.0) == Some(p) && !last && !self.unsaved { return; } /* (the mouse moved, the percent did not) */ l.0 = format!("{} {p}", if vivid { "@vivid" } else { "@bright" }); self.window.request_redraw(); return self.tell_light(vivid, p, last); }
         let Some(app) = self.apps.get_mut(i) else { return };
         app.1 = v; self.touched = Instant::now(); self.window.request_redraw();
         if last || self.sent.elapsed() >= Duration::from_millis(50) { // at most 20 a second while dragging, and the last one always
@@ -433,7 +434,7 @@ impl Popup {
     }
     // Home's brightness, or the letters' vibrancy, to the main screen: it shows every step, and saves at most 20 a second and the last one always
     fn tell_light(&mut self, vivid: bool, pct: f32, last: bool) {
-        let how = if last { ":done" } else if self.sent.elapsed() >= Duration::from_millis(50) { self.sent = Instant::now(); ":save" } else { "" };
+        let how = if last { ":done" } else if self.sent.elapsed() >= Duration::from_millis(50) { self.sent = Instant::now(); ":save" } else { "" }; self.unsaved = how.is_empty();
         let _ = self.proxy.send_event(Msg::Net(crate::nhome::ID, format!("{}:{pct}{how}", if vivid { "vivid" } else { "light" }), vec![]));
     }
     pub fn on_window_event(&mut self, e: &WindowEvent) {
@@ -450,7 +451,7 @@ impl Popup {
                 let up = match delta { MouseScrollDelta::LineDelta(_, d) => *d, MouseScrollDelta::PixelDelta(p) => p.y as f32, _ => 0.0 };
                 if up == 0.0 { return; } // (a sideways swipe is not "down")
                 if let (Mode::Menu(_, items), Some(Hit::Slider(i))) = (&self.mode, self.hover) { // (over a slider: 5% a notch; a touchpad sends many small parts of one)
-                    let n = crate::nhome::wheel_rows(&mut self.wheel_left, up * 100.0 / 3.0); if n == 0.0 { return; } // (one notch is 3 lines)
+                    let n = crate::nhome::wheel_rows(&mut self.wheel_left, crate::nhome::notches(delta)); if n == 0.0 { return; }
                     let (l, r, _) = self.track(i); let p = items.get(i).and_then(|l| bright_of(&l.0)).unwrap_or(100.0) + 5.0 * n;
                     self.set_vol(i, l + (r - l) * knob(p), true); return;
                 }
@@ -461,7 +462,7 @@ impl Popup {
                 }
                 let Some((x, y)) = self.mouse else { return };
                 if let Some(Hit::Slider(i) | Hit::Mute(i)) = self.hit(x, y) {
-                    let n = crate::nhome::wheel_rows(&mut self.wheel_left, up * 100.0 / 3.0); if n == 0.0 { return; }
+                    let n = crate::nhome::wheel_rows(&mut self.wheel_left, crate::nhome::notches(delta)); if n == 0.0 { return; }
                     let (l, r, _) = self.track(i);
                     let v = self.apps.get(i).map_or(0.0, |a| a.1) + 0.05 * n;
                     self.set_vol(i, l + (r - l) * v.clamp(0.0, 1.0), true);
@@ -552,6 +553,8 @@ impl Popup {
     }
 
     // ---- drawing ----
+    // no menu open: its frame's memory goes back (once a minute, main.rs)
+    pub fn rest(&self) { if let Some((s, ..)) = self.rt.as_ref().filter(|_| !self.shown && !self.closing) { s.rest(); } }
     pub fn paint(&mut self) {
         // how solid the whole card is: in over 0.18s (rising, or dropping, its last 8px into place), out a little faster
         crate::anim::begin(crate::anim::POP, 0, false);
@@ -566,6 +569,7 @@ impl Popup {
         if self.rt.as_ref().map_or(true, |r| r.1 != k) { self.gen.set(self.gen.get() + 1); self.rt = gfx::surface(self.hwnd, px.0, px.1, k).map(|t| (t, k, px)); }
         let Some((hrt, _, was)) = self.rt.clone() else { return };
         if was != px { hrt.resize(px.0, px.1); if let Some(r) = self.rt.as_mut() { r.2 = px; } }
+        hrt.wake();
         let rt = hrt.rt();
         if !self.draw_all(&rt) { self.gen.set(self.gen.get() + 1); self.rt = None; self.window.request_redraw(); }
     }

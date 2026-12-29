@@ -15,7 +15,22 @@ extern "system" {
     fn GetSystemTimes(idle: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
     fn GlobalMemoryStatusEx(m: *mut [u64; 8]) -> i32;
     fn GetDiskFreeSpaceExW(dir: *const u16, free_for_me: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    fn GetLogicalDrives() -> u32;
+    fn GetDriveTypeW(root: *const u16) -> u32;
 }
+// The drives inside this PC (fixed ones only), C: first, sizes in GB as stats() gives them. Only asked when the page opens: asking can wake a sleeping disk
+pub fn drives() -> J {
+    let mask = unsafe { GetLogicalDrives() };
+    let mut letters: Vec<char> = ('A'..='Z').enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|d| d.1).collect();
+    letters.sort_by_key(|&d| d != 'C');
+    J::Arr(letters.into_iter().filter_map(|d| {
+        let (dir, mut total, mut free) = (crate::wide(&format!("{d}:\\")), 0u64, 0u64);
+        if unsafe { GetDriveTypeW(dir.as_ptr()) } != 3 || unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), std::ptr::null_mut(), &mut total, &mut free) } == 0 || total < 1 << 30 { return None; } // (under 1 GB: a hidden system part, not a drive anyone uses)
+        Some(obj(vec![("d", J::Str(format!("{d}:"))), ("total", J::Num((total as f64 / 1073741824.0).round())), ("free", J::Num((free as f64 / 1073741824.0).round()))]))
+    }).take(8).collect())
+}
+// bytes free on the disk that folder is on (0: not known)
+pub fn disk_free(dir: &str) -> u64 { let (mut a, mut b, mut c) = (0, 0, 0); unsafe { GetDiskFreeSpaceExW(crate::wide(dir).as_ptr(), &mut a, &mut b, &mut c) }; a }
 // processor time since Windows started: (idle, all of it)
 pub fn cpu_times() -> (u64, u64) { let (mut i, mut k, mut u) = (0, 0, 0); unsafe { GetSystemTimes(&mut i, &mut k, &mut u) }; (i, k + u) } // (kernel time includes the idle time)
 pub fn stats() -> J {
@@ -118,23 +133,106 @@ pub fn run_tweaks(args: &[&str]) -> String {
     let out = ps(&all, &[], if _one.is_some() { 3600000 } else { 180000 }).1; // (a change may wait on the admin prompt or remove apps for minutes: cut off at 3, its admin copy ran on with no undo kept; net.rs waits an hour)
     if js_trim(&out).is_empty() { "{\"error\":true}".into() } else { js_trim(&out).to_string() }
 }
-// what PowerShell printed as JSON, read and written again the plain way; `or` when it is not JSON
-fn ps_json(command: &str, or: J) -> J { J::strict(ps(&["-Command", command], &[], 15000).1.trim_start_matches('\u{feff}')).unwrap_or(or) }
+// ---- The programs running, read inside duskscape. (was a PowerShell Get-Process each time). The answers keep Get-Process's own names, order and
+// choice of window: /kill, /memkill and Game mode's saved list match on them. ----
+#[link(name = "kernel32")]
+extern "system" { fn LCMapStringW(locale: u32, flags: u32, src: *const u16, len: i32, dst: *mut u8, size: i32) -> i32; }
+struct Proc { id: u32, parent: u32, exe: String, name: String, mem: f64 } // exe: the file name as Windows gives it, name: as shown
+fn running() -> Vec<Proc> {
+    let mut size = 2usize << 20; // (550 programs take 1.4 MB; one too small costs a second read)
+    for _ in 0..6 {
+        let mut b = vec![0u8; size]; let mut got = 0u32;
+        let r = unsafe { NtQuerySystemInformation(5, b.as_mut_ptr(), b.len() as u32, &mut got) };
+        if r >= 0 {
+            let mut l = read_procs(&b, b.as_ptr() as usize);
+            l.sort_by_cached_key(|p| { // by name as Windows sorts words (capitals the same), then by number
+                let (w, mut k): (Vec<u16>, _) = (p.name.encode_utf16().collect(), vec![0u8; 4096]);
+                let n = unsafe { LCMapStringW(0x400, 0x401, w.as_ptr(), w.len() as i32, k.as_mut_ptr(), 4096) }; k.truncate(n.max(0) as usize); (k, p.id)
+            });
+            return l;
+        }
+        if r as u32 != 0xC000_0004 { break; } // (that one: the list did not fit)
+        size = (got as usize + (1 << 16)).max(size * 2);
+    }
+    vec![]
+}
+// SYSTEM_PROCESS_INFORMATION rows: where the next one starts at 0, the name's length in bytes at 56 and its address (inside this same block, which is at `base`) at 64, its number at 80, its starter's at 88, its memory in use at 144
+fn read_procs(b: &[u8], base: usize) -> Vec<Proc> {
+    let (mut l, mut at) = (vec![], 0);
+    while at + 152 <= b.len() {
+        let id = rd32(b, at + 80);
+        let name = (rd64(b, at + 64) as usize).checked_sub(base).and_then(|o| b.get(o..)?.get(..(rd32(b, at + 56) & 0xFFFF) as usize)).unwrap_or(&[]);
+        let exe = String::from_utf16_lossy(&name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
+        l.push(Proc { id, parent: rd32(b, at + 88), name: shown_name(id, &exe), exe, mem: rd64(b, at + 144) as f64 });
+        match rd32(b, at) { 0 => break, n => at += n as usize }
+    }
+    l
+}
+// Get-Process's ProcessName: no folder, no ".exe" (only that ending goes), its own capitals; a nameless one is Idle, System or its number
+fn shown_name(id: u32, exe: &str) -> String {
+    let n = exe.rsplit('\\').next().unwrap_or("");
+    let n = match n.rfind('.') { Some(i) if n[i..].eq_ignore_ascii_case(".exe") => &n[..i], _ => n };
+    match (n, id) { ("", 0) => "Idle".into(), ("", 4) => "System".into(), ("", _) => id.to_string(), _ => n.into() }
+}
+// Get-Process's Description: what the program's file says it is; none when Windows won't tell which file it is, or the file has no such part
+fn description(id: u32) -> J {
+    static SEEN: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None); // by file. shortcut: an app updated in place keeps its old one until duskscape. starts again, look at the file's date if that ever shows
+    let Some(file) = crate::exe_of(id) else { return J::Null };
+    let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&file).cloned());
+    let d = seen.unwrap_or_else(|| { let d = file_description(&file); SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(file, d.clone()); d });
+    d.map_or(J::Null, |d| J::s(&d))
+}
+fn file_description(file: &str) -> Option<String> {
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW}};
+    let name = crate::wide(file);
+    let mut b = vec![0u8; unsafe { GetFileVersionInfoSizeW(PCWSTR(name.as_ptr()), None) } as usize];
+    if b.is_empty() { return None; }
+    unsafe { GetFileVersionInfoW(PCWSTR(name.as_ptr()), None, b.len() as u32, b.as_mut_ptr() as _) }.ok()?;
+    let ask = |what: &str| { let (mut p, mut n) = (std::ptr::null_mut(), 0u32); (unsafe { VerQueryValueW(b.as_ptr() as _, PCWSTR(crate::wide(what).as_ptr()), &mut p, &mut n) }.as_bool() && !p.is_null()).then_some((p as *const u16, n as usize)) };
+    let text = |lang: u32, key: &str| ask(&format!("\\StringFileInfo\\{lang:08X}\\{key}")).map_or(String::new(), |(p, n)| { let w = unsafe { std::slice::from_raw_parts(p, n) }; String::from_utf16_lossy(w.split(|c| *c == 0).next().unwrap_or(&[])) });
+    let own = ask("\\VarFileInfo\\Translation").filter(|t| t.1 >= 4).map_or(0x0409_04E4, |(p, _)| unsafe { (*p as u32) << 16 | *p.add(1) as u32 }); // (its length is in bytes)
+    let langs = [own, 0x0409_04B0, 0x0409_04E4, 0x0409_0000]; // the file's own language, then English as .NET tries it: the first that has a version
+    Some(text(langs.into_iter().find(|l| !text(*l, "FileVersion").is_empty()).unwrap_or(langs[3]), "FileDescription"))
+}
+// Each program's main window, by its number, as .NET picks it: the topmost one that shows and belongs to no other window
+fn main_windows() -> HashMap<u32, isize> {
+    unsafe extern "system" fn each(h: isize, to: isize) -> i32 { unsafe {
+        let mut pid = 0;
+        if crate::IsWindowVisible(h) != 0 && crate::GetWindow(h, 4) == 0 { crate::GetWindowThreadProcessId(h, &mut pid); (*(to as *mut HashMap<u32, isize>)).entry(pid).or_insert(h); }
+        1
+    } }
+    let mut m = HashMap::new(); unsafe { crate::EnumWindows(each, &mut m as *mut _ as isize) }; m
+}
+// Get-Process's Responding, asked the same way: a message that does nothing, at most 5s, given up at once on one Windows knows to hang
+fn responds(h: isize) -> bool { let mut r = 0isize; unsafe { crate::SendMessageTimeoutW(h, 0, 0, 0, 2, 5000, &mut r) != 0 } }
 // System page > Memory: the programs using the most, all their processes added up (the 18 biggest)
 pub fn memory_use() -> J {
-    let list = ps_json("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $g = Get-Process | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{ n = $_.Name; m = ($_.Group | Measure-Object WorkingSet64 -Sum).Sum; c = $_.Count; p = $_.Group[0] } } | Sort-Object m -Descending | Select-Object -First 18; ConvertTo-Json -Compress @($g | ForEach-Object { [pscustomobject]@{ n = $_.n; d = $_.p.Description; m = $_.m; c = $_.c } })", J::Arr(vec![]));
-    st().mem_list = list.arr().iter().map(|p| p.get("n").str().to_lowercase()).collect();
-    J::Arr(list.arr().iter().map(|p| match p { J::Obj(f) => { let mut f = f.clone(); f.push(("x".into(), J::Bool(can_end(p.get("n").str())))); J::Obj(f) } o => o.clone() }).collect()) // x: End task offered
+    let procs = running(); let list = most_memory(&procs);
+    st().mem_list = list.iter().map(|p| p.0.to_lowercase()).collect();
+    J::Arr(list.into_iter().map(|(n, first, m, c)| obj(vec![("n", J::s(n)), ("d", description(first)), ("m", J::Num(m)), ("c", J::Num(c)), ("x", J::Bool(can_end(n)))])).collect()) // x: End task offered
+}
+// (name, the number of its first process, memory, how many processes), capitals not counting
+fn most_memory(procs: &[Proc]) -> Vec<(&str, u32, f64, f64)> {
+    let mut at: HashMap<String, usize> = HashMap::new(); let mut l: Vec<(&str, u32, f64, f64)> = vec![];
+    for p in procs { let i = *at.entry(p.name.to_lowercase()).or_insert(l.len()); if i == l.len() { l.push((&p.name, p.id, 0.0, 0.0)); } l[i].2 += p.mem; l[i].3 += 1.0; }
+    l.sort_by(|a, b| b.2.total_cmp(&a.2)); l.truncate(18); l
 }
 // Programs End task never offers or ends: duskscape. itself and the parts of Windows the PC can't run without
 const KEEP: &[&str] = &["duskscape", "system", "idle", "registry", "secure system", "memory compression", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso", "svchost", "dwm", "fontdrvhost", "sihost", "ctfmon", "explorer", "spoolsv", "audiodg", "conhost", "taskhostw", "runtimebroker", "dllhost", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "msmpeng", "nissrv", "securityhealthservice", "smartscreen", "wudfhost", "vmmem", "vmmemwsl"];
 pub fn can_end(name: &str) -> bool { !name.is_empty() && !KEEP.contains(&name.to_lowercase().as_str()) }
+// Programs with a window that the list leaves out: duskscape. and parts of Windows
+const NOT_LISTED: &[&str] = &["duskscape", "explorer", "textinputhost", "applicationframehost", "systemsettings"];
 pub fn open_windows() -> J {
-    let list = ps_json("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a = @(Get-Process); ConvertTo-Json -Compress @{ m = @($a | ForEach-Object { \"$($_.Id) $($_.WorkingSet64)\" }); w = @($a | Where-Object { $_.MainWindowTitle -and $_.ProcessName -notin \"duskscape\",\"explorer\",\"TextInputHost\",\"ApplicationFrameHost\",\"SystemSettings\" } | Select-Object Id, ProcessName, MainWindowTitle, Responding, Description, WorkingSet64) }", J::Null);
-    let mem: HashMap<u32, f64> = list.get("m").arr().iter().filter_map(|m| { let (id, b) = m.str().split_once(' ')?; Some((id.parse().ok()?, b.parse().ok()?)) }).collect();
-    let rows: Vec<u32> = list.get("w").arr().iter().map(|p| p.get("Id").num() as u32).collect();
-    let sums = whole_apps(&rows, &crate::process_tree(), &mem);
-    let list = J::Arr(list.get("w").arr().iter().zip(sums).map(|(p, m)| if m > 0.0 { p.clone().set("WorkingSet64", J::Num(m)) } else { p.clone() }).collect());
+    let (procs, wins) = (running(), main_windows());
+    let shown: Vec<(&Proc, isize, String)> = procs.iter().filter(|p| p.id != std::process::id() && !NOT_LISTED.contains(&p.name.to_lowercase().as_str())).filter_map(|p| { // (never asks duskscape.'s own window its title: that waits for the drawing thread)
+        let h = *wins.get(&p.id)?; let mut t = [0u16; 2048];
+        let n = unsafe { crate::GetWindowTextW(h, t.as_mut_ptr(), 2048) }; (n > 0).then(|| (p, h, String::from_utf16_lossy(&t[..n as usize])))
+    }).collect();
+    let mem: HashMap<u32, f64> = procs.iter().map(|p| (p.id, p.mem)).collect();
+    let tree: Vec<(u32, u32, String)> = procs.iter().map(|p| (p.id, p.parent, p.exe.to_lowercase())).collect();
+    let sums = whole_apps(&shown.iter().map(|s| s.0.id).collect::<Vec<_>>(), &tree, &mem);
+    let list = J::Arr(shown.iter().zip(sums).map(|((p, h, title), m)| obj(vec![("Id", J::Num(p.id as f64)), ("ProcessName", J::s(&p.name)), ("MainWindowTitle", J::s(title)),
+        ("Responding", J::Bool(responds(*h))), ("Description", description(p.id)), ("WorkingSet64", J::Num(m))])).collect());
     st().proc_list = list.clone();
     list
 }
@@ -296,42 +394,49 @@ pub fn old_temp(clear: bool) -> J {
     obj(vec![("count", J::Num(left as f64)), ("bytes", J::Num(left_bytes as f64))])
 }
 
-// System page > Storage > View storage: what fills C:, as a tree of the big folders (jobs.rs storage). A walk of the whole
-// drive takes a while, so the answer is kept for 10 minutes and asks made during a walk wait for that walk.
-pub fn storage(fresh: bool) -> String {
-    static WALK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let kept = || { let h = st(); h.storage.1.clone().filter(|_| h.storage.0.is_some_and(|t| t.elapsed().as_secs() < 600)) };
-    if !fresh { if let Some(out) = kept() { return out; } }
+// System page > Storage > View storage: what fills a drive, as a tree of the big folders (jobs.rs storage). A walk of a whole
+// drive takes a while, so each drive's answer is kept for 10 minutes and asks made during a walk wait for that walk.
+static TREES: Mutex<std::collections::BTreeMap<char, (Instant, String)>> = Mutex::new(std::collections::BTreeMap::new());
+fn trees() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<char, (Instant, String)>> { TREES.lock().unwrap_or_else(|e| e.into_inner()) }
+pub fn storage(d: char, fresh: bool) -> String {
+    static WALK: Mutex<()> = Mutex::new(());
+    if !drives().arr().iter().any(|v| v.get("d").str().starts_with(d)) { return "{}".into(); } // (only a drive from our own list is walked; one just unplugged: the sheet says it could not look)
+    if !fresh { if let Some(k) = trees().get(&d).filter(|k| k.0.elapsed().as_secs() < 600) { return k.1.clone(); } }
     let asked = Instant::now();
     let _one = WALK.lock().unwrap_or_else(|e| e.into_inner());
-    { let h = st(); if h.storage.0.is_some_and(|t| t > asked) { if let Some(out) = h.storage.1.clone() { return out; } } }   // a walk finished while this one waited: that answer
-    let out = crate::jobs::storage();
-    st().storage = (Some(Instant::now()), Some(out.clone()));
+    if let Some(k) = trees().get(&d).filter(|k| k.0 > asked) { return k.1.clone(); }   // a walk of this drive finished while this one waited: that answer
+    let out = crate::jobs::storage(d);
+    trees().insert(d, (Instant::now(), out.clone()));
     out
 }
-// The folder (or file) at these names down the tree we last sent, as (full path, it is a file); None if it isn't in it
-// (only places from that list can be opened)
+// The folder (or file) at these names (the drive first: ["D:","Games"]) down that drive's tree we last sent, as (full path, it is
+// a file); None if it isn't in it (only places from that list can be opened)
 pub fn storage_path(names: &J) -> Option<(String, bool)> {
-    let mut node = J::strict(st().storage.1.as_deref()?)?;
-    if !names.is_arr() || names.arr().len() > 10 { return None; }
-    for n in names.arr() { node = node.get("c").arr().iter().find(|k| n.is_str() && k.get("n").str() == n.str())?.clone(); }
-    Some((format!("C:\\{}", names.arr().iter().map(|n| n.str()).collect::<Vec<_>>().join("\\")), node.get("f").truthy()))
+    if !names.is_arr() || names.arr().is_empty() || names.arr().len() > 11 { return None; }
+    let (drive, rest) = (names.arr()[0].str(), &names.arr()[1..]);
+    let d = drive.chars().next().filter(|c| c.is_ascii_uppercase() && drive.len() == 2 && drive.ends_with(':'))?;
+    let mut node = J::strict(&trees().get(&d)?.1)?;
+    for n in rest { node = node.get("c").arr().iter().find(|k| n.is_str() && k.get("n").str() == n.str())?.clone(); }
+    Some((format!("{drive}\\{}", rest.iter().map(|n| n.str()).collect::<Vec<_>>().join("\\")), node.get("f").truthy()))
 }
 
-// ---- the internet: only ever these three places, each asked through Windows' own curl.exe (hidden, with a time limit) ----
+// ---- the internet: only ever these four places, each asked through Windows' own curl.exe (hidden, with a time limit) ----
 //   Deezer's public search, for the Spotify queue's covers (extra 'qcovers', off by default: see queue_cover)
 //   LRCLIB, for the playing song's lyrics (extra 'lyrics', off by default: see lyrics.rs)
 //   Open-Meteo, for Home's weather widget (only the place's name and its map position are sent)
 //   GitHub, for the newest version's number (setting 'updateCheck', on by default, asked only once the first setup is done; nothing is sent but the question itself)
-fn fetch(url: &str, secs: u64) -> Option<Vec<u8>> {
+fn fetch(url: &str, secs: u64) -> Option<Vec<u8>> { curl(&["--max-time", &secs.to_string(), url]) }
+// a file of a release (GitHub sends you on to where it lies: only ever over https), not when it is over `most` bytes
+pub fn fetch_up_to(url: &str, secs: u64, most: usize) -> Option<Vec<u8>> { curl(&["-L", "--proto", "=https", "--proto-redir", "=https", "--max-filesize", &most.to_string(), "--speed-limit", "1000", "--speed-time", "30", "--max-time", &secs.to_string(), url]).filter(|b| b.len() <= most) }
+fn curl(args: &[&str]) -> Option<Vec<u8>> {
     use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new(join(&[&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()), "System32", "curl.exe"])).args(["-s", "-f", "--max-time", &secs.to_string(), url])
+    let out = std::process::Command::new(join(&[&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()), "System32", "curl.exe"])).args(["-s", "-f"]).args(args)
         .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
 pub fn fetch_json(url: &str, secs: u64) -> Option<J> { J::strict(&String::from_utf8_lossy(&fetch(url, secs)?)) }
 // ---- "Tell me when there's a new version" ----
-// Only tells: nothing is ever downloaded or installed. Of GitHub's answer only the version's number is used, and the page a
+// Only tells: nothing is downloaded or installed until "Update now" is clicked (update.rs). Of GitHub's answer only the version's number is used, and the page a
 // click opens is the one written here, never one from the answer.
 const LATEST_ASK: &str = "https://api.github.com/repos/suhlair/duskscape/releases/latest";
 pub const LATEST_PAGE: &str = "https://github.com/suhlair/duskscape/releases/latest";
@@ -543,7 +648,7 @@ pub fn detect() -> J {
     let mut h = st();
     let apps = J::Arr(h.start_apps.iter().enumerate().map(|(i, a)| obj(vec![("i", J::Num(i as f64)), ("name", J::s(&a.0)), ("on", J::Bool(POPULAR.iter().any(|p| a.0.to_lowercase().starts_with(p))))])).collect());
     let out = obj(vec![("apps", apps), ("games", J::Arr(found.iter().map(|g| J::s(&g.name)).collect())), ("folders", J::Arr(folders.iter().map(|f| J::s(&f.0)).collect()))]);
-    let shown = h.start_apps.clone();   // (as the setup shows them: the list is read again every 10 minutes, and the picks are positions in this one)
+    let shown = h.start_apps.clone();   // (as the setup shows them: the list is read again when an app comes or goes, and the picks are positions in this one)
     h.detected = Some(Detected { apps: shown, games: found, folders });
     out
 }
@@ -558,6 +663,33 @@ mod tests {
         // two windows of one app, a helper of each (2's through 4), one whose starter is gone, another app, a loop
         let tree = t(&[(1, 99, "a.exe"), (2, 1, "a.exe"), (3, 1, "a.exe"), (4, 2, "a.exe"), (5, 4, "a.exe"), (6, 77, "a.exe"), (7, 1, "b.exe"), (8, 9, "c.exe"), (9, 8, "c.exe")]);
         assert_eq!(whole_apps(&[1, 2, 7], &tree, &mem), vec![1001010.0, 110100.0, 1e7]);
+    }
+    #[test]
+    fn a_programs_name_is_as_get_process_says_it() {
+        for (id, exe, name) in [(9, "Spotify.exe", "Spotify"), (9, "GAME.EXE", "GAME"), (9, "a.b.exe", "a.b"), (9, "tool.com", "tool.com"), (9, "Memory Compression", "Memory Compression"), (9, "C:\\x\\Y.exe", "Y"), (9, "é.exe", "é"), (0, "", "Idle"), (4, "", "System"), (4, "System", "System"), (77, "", "77")] { assert_eq!(shown_name(id, exe), name); }
+    }
+    #[test]
+    fn windows_list_of_programs_is_read() {
+        let mut b = vec![0u8; 700]; let base = 0x7000_0000usize;
+        let mut row = |at: usize, next: u32, id: u32, parent: u32, mem: u64, name: &str| {
+            let w: Vec<u8> = name.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+            b[at..at + 4].copy_from_slice(&next.to_le_bytes()); b[at + 56..at + 58].copy_from_slice(&(w.len() as u16).to_le_bytes()); b[at + 58] = 0xFF; // (the room it has, beside the length)
+            b[at + 64..at + 72].copy_from_slice(&((base + at + 160) as u64).to_le_bytes()); b[at + 80..at + 84].copy_from_slice(&id.to_le_bytes()); b[at + 88..at + 92].copy_from_slice(&parent.to_le_bytes());
+            b[at + 144..at + 152].copy_from_slice(&mem.to_le_bytes()); b[at + 160..at + 160 + w.len()].copy_from_slice(&w);
+        };
+        row(0, 200, 0, 0, 8192, ""); row(200, 200, 12, 4, 50, "App.exe"); row(400, 0, 13, 12, 6_000_000_000, "app.EXE");
+        let l = read_procs(&b, base);
+        assert_eq!(l.iter().map(|p| (p.id, p.parent, p.name.as_str(), p.mem)).collect::<Vec<_>>(), [(0, 0, "Idle", 8192.0), (12, 4, "App", 50.0), (13, 12, "app", 6e9)]);
+        assert_eq!(most_memory(&l), [("App", 12, 6_000_000_050.0, 2.0), ("Idle", 0, 8192.0, 1.0)]);
+        assert_eq!(read_procs(&b[..300], base).len(), 1); // cut short: no reading past the end
+        b[0..4].copy_from_slice(&u32::MAX.to_le_bytes()); b[64..72].copy_from_slice(&[0xFF; 8]); b[56] = 9; assert_eq!(read_procs(&b, base).len(), 1); // nonsense in it: the same
+    }
+    #[test]
+    fn this_pcs_programs_are_read() {
+        let l = running(); let me = std::env::current_exe().unwrap();
+        assert!(l.iter().any(|p| p.id == std::process::id() && p.mem > 0.0 && me.ends_with(&p.exe)) && l.iter().any(|p| p.id == 4 && p.name == "System"));
+        assert!(l.iter().filter(|p| ["System", "Idle", "Registry", "Memory Compression"].contains(&p.name.as_str())).all(|p| !can_end(&p.name)));
+        assert_eq!(file_description("C:\\Windows\\explorer.exe").as_deref(), Some("Windows Explorer")); assert_eq!(file_description("C:\\no such.exe"), None);
     }
     #[test]
     fn a_pin_in_a_version_folder_follows_its_update() {

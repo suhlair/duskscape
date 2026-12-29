@@ -44,15 +44,18 @@ float4 ps(float4 on_card : SV_Position, float4 scene : SCENE_POSITION, float4 uv
   [unroll] for (int i = 0; i < 4; i++) {
     float4 K = kind[i]; float2 T = tilt[i], q = float2(dot(p, T), dot(p, float2(-T.y, T.x))), id = floor(q / K.x) + 90 * i + 40;
     float t = time + h3(id).y * K.w, g = floor(t / K.w), s = t - g * K.w; g = fmod(g, 14400 / K.w);
-    float3 h = h3(id + g * float2(3, 7)), o = h3(id.yx + g * float2(5, 2) + 300);
+    float3 h = h3(id + g * float2(3, 7));
         float2 c = (id - 90 * i - 40 + .5) * K.x + (h.xy * 2 - 1) * (K.x * .5 - K.z * 1.5); c = c.x * T + c.y * float2(-T.y, T.x);
+    float2 f = p - c; float r = lerp(K.y, K.z, h.z * h.z * h.z), big = r * 1.35;
+    [branch] if (dot(f, f) <= big * big * 1.8 + .5) {      // (too far from this square's drop even at its biggest, as most of the screen: none of the rest is worked out)
+    float3 o = h3(id.yx + g * float2(5, 2) + 300);
     float few = saturate(o.z * .8 + .22 + .3 * sin(c.x * .013 + 2 * sin(c.y * .007)) * sin(c.y * .017 + 1.7 * sin(c.x * .009))); // some patches of glass hold more water
-    float r = lerp(K.y, K.z, h.z * h.z * h.z) * smoothstep(few, few + .2, amount * 1.2);
+    r *= smoothstep(few, few + .2, amount * 1.2);
     r *= smoothstep(0, .09, s) * (1 + .35 * exp(-s * 8)) * smoothstep(0, K.w * .3, K.w - s);   // lands, settles, dries
-    float2 f = p - c; if (dot(f, f) > r * r * 1.8 + .5) continue;
+    [branch] if (dot(f, f) <= r * r * 1.8 + .5) {
     Run w = lane(c.x); float gone = since(w, c.y), on = smoothstep(w.h.z * .6, w.h.z * .6 + .25, amount);
     if (abs(c.x - path(w, c.x, c.y)) < 9 + r) r *= 1 - on * smoothstep(-.03, .08, gone) * (1 - smoothstep(9, 18, gone)); // wiped by a running drop, slowly comes back
-    put(b, f, c, r, o);
+    put(b, f, c, r, o); } }
   }
   // the running drop of this lane, the film right behind it and the beads the film breaks into
   Run l = lane(p.x); float x = p.x - path(l, p.x, p.y), R = lerp(9.5, 14, l.h.y) * smoothstep(l.h.z * .6, l.h.z * .6 + .25, amount);

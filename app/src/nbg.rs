@@ -232,13 +232,15 @@ impl Backdrop {
     fn level(&self) -> f32 { crate::anim::to(("bg.hv", self.id), if self.hover { 1.0 } else { 0.0 }, 0.15) }
     pub fn tick(&mut self) {
         if crate::SCREEN_OFF.load(std::sync::atomic::Ordering::Relaxed) { return; } // (the screens are off: main.rs has it drawn again when they come on)
+        if let Some((t, _)) = self.rt.as_ref().filter(|_| !self.behind && self.drawn.is_some_and(|d| d.elapsed().as_secs() >= 10)) { t.rest_seen(); } // (as Home's rest_still)
         if self.search.tick() || self.search.open && self.search.caret_on != self.search.blink() { self.window.request_redraw(); } // (its "Click again" runs out; its text cursor blinks)
-        if crate::anim::active(crate::anim::BACK) { self.window.request_redraw(); }
+        if self.fade.holds() && self.behind && !self.search.open { self.fade.reset(); } // (covered: nothing is drawn, so nothing would let it go)
+        if crate::anim::active(crate::anim::of(crate::anim::BACK, self.monitor)) || self.fade.holds() { self.window.request_redraw(); }
         if self.next_wake().is_some_and(|t| std::time::Instant::now() >= t) { self.decor.next = None; self.drawn = Some(std::time::Instant::now()); self.window.request_redraw(); }
         if self.decor.has(&self.s, "mon", "") && (self.seen != crate::npieces::share(|s| s.v) || self.minute != crate::nhome::local_time().minute) { self.seen = crate::npieces::share(|s| s.v); self.minute = crate::nhome::local_time().minute; self.window.request_redraw(); } // (a new reading, song, task or minute)
-        if self.wall.tick(&self.s, true, &self.proxy, self.id, self.hwnd) { self.window.request_redraw(); } } // (the background: a new slide, or its next frame while it moves) // (a hover or a crossfade on its way: its next frame)
+        if self.wall.tick(&self.s, true, &self.proxy, self.id, self.hwnd) && (!self.behind || self.search.open) { self.window.request_redraw(); } } // (covered: a moving background asked for a frame on every turn, none was drawn, and that was the next turn; main.rs has it drawn once uncovered) // (the background: a new slide, or its next frame while it moves) // (a hover or a crossfade on its way: its next frame)
 
-    pub fn rest(&self) { if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); } } // (covered: gfx.rs `rest`)
+    pub fn rest(&mut self) { self.search.rest(); if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(); } } // (covered: gfx.rs `rest`)
     pub fn paint(&mut self) {
         let (wpx, hpx) = self.size_px;
         let k = self.window.scale_factor() as f32;
@@ -259,7 +261,7 @@ impl Backdrop {
         let fh = crate::to_screen_end(self.hwnd, k, h);
         let Some((r, label, line)) = self.button() else { return true };
         unsafe { rt.BeginDraw(); }
-        crate::anim::begin(crate::anim::BACK, self.id, false);
+        crate::anim::begin(crate::anim::of(crate::anim::BACK, self.monitor), self.id, false);
         self.fade.glitch = gfx::neon_style(&self.s); // (Style "Neon": a glitch where the others crossfade)
         self.fade.begin(rt, ("bg.fade", self.id), false);
         // the background, as bg.html's body (its top layer listed first there, drawn last here)

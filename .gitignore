@@ -19,3 +19,6 @@ release/
 
 # an AI tool's own settings on this PC
 .claude/
+
+# the secret key that stamps updates belongs on a USB stick, never here
+*.key

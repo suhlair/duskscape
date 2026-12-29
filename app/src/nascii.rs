@@ -103,6 +103,7 @@ impl Ascii {
 
 // The program as a Direct2D effect with two inputs, the background and the letters (as the rain's, nrain.rs, which has one)
 const EFFECT: GUID = GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4107);
+#[cfg(test)] pub const GUIDS: [GUID; 2] = [EFFECT, SHADER];
 const SHADER: GUID = GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4108);
 #[windows::core::implement(ID2D1EffectImpl, ID2D1DrawTransform)]
 struct Effect { c: Cell<Consts>, info: RefCell<Option<ID2D1DrawInfo>> }

@@ -11,8 +11,8 @@ use crate::json::J;
 // slides away. gameClose: programs (by process name) closed while a game fills the screen. gameProfiles: per game, by its
 // .exe name in lower case (bar: 'duskscape' | 'windows' | 'none'; winkey: 'default' | 'off' | 'on'; close; closeGlobal).
 // widgets, weatherCity, weatherUnit: Home's widgets. decor, fonts, fontAll: Edit look's added things and your own fonts.
-const DEFAULTS: &str = r##"{"accent":"#7aa2c8","bg":"#1a2028","hidden":[],"order":[],"pinned":[],"folders":[],"hiddenSections":[],"blankParts":[],
-  "clock24":false,"animations":"","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"homeLight":100,"wallAscii":"","wallAsciiSize":9,"wallVivid":100,"wallAsciiVivid":100,"wallAsciiMusic":true,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barSide":"","barSize":"s","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallInk":"","wallInkCols":"silver","wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":["nobrand"],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
+const DEFAULTS: &str = r##"{"accent":"#7aa2c8","bg":"#1a2028","hidden":[],"order":[],"pinned":[],"folders":[],"files":[],"pageKeys":{},"hiddenSections":[],"blankParts":[],
+  "clock24":false,"animations":"","animSpeed":"1","name":"","tileSize":"m","layout":"split","style":"mix","neonPair":"capri","nav":"dots","queueStyle":"line","wallpaper":"","wallpaperV":0,"wallpaper2":"","wallpaper2V":0,"wallVideo2":"","slideDir2":"","wallOther":"","wallVideo":"","wallFps":"30","wallSize":"full","wallFit":"fill","wallDim":0,"homeLight":100,"wallAscii":"","wallAsciiSize":9,"wallVivid":100,"wallAsciiVivid":100,"wallAsciiMusic":true,"wallSpeed":"1","wallBattery":"","wallLayers":[],"wallMotion":"","barLook":"solid","barSide":"","barSize":"s","barTint":"","barSearch":"","barSee":100,"slideDir":"","slideMins":"5","wallBeat":"","wallDust":"","wallInk":"","wallInkCols":"silver","wallLive":"","wallLiveCols":"own","wallLiveBeat":false,"wallRings":"","wallRingShape":"lines","wallRingIdle":"settle","extras":["nobrand"],"beta":["nowplaying","flyin","flyinpages","barsbare","nocover"],"gamesView":"covers","monitor":0,"styles":{"bigclock":{"color":"#dfe8f2","font":"Bahnschrift"},"bigdate":{"color":"#dfe8f2","font":"Bahnschrift"},"cover":{"radius":10}},"games":[],"setupDone":false,
   "barPins":[],"barHidden":[],"barOrder":[],"barOff":["clock","date"],"barAuto":["media"],"gameClose":[],
   "gameProfiles":{"valorant-win64-shipping.exe":{"name":"Valorant","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
     "valorant.exe":{"name":"Valorant (launcher)","bar":"windows","winkey":"off","close":[],"closeGlobal":true},
@@ -88,7 +88,8 @@ pub fn load() -> J {
 // The one that showed stays: the music rings over the sound bars, the sound bars over the vinyl record.
 pub fn settle(s: &mut J) {
     let drop = |s: &mut J, id: &str| { let l = list_of(s.get("beta"), |b| b.str() != id); s.put("beta", l); };
-    if !s.get("wallInk").str().is_empty() && matches!(s.get("wallRings").str(), "silk" | "chrome") { s.put("wallRings", J::s("")); }
+    if !s.get("wallLive").str().is_empty() { s.put("wallInk", J::s("")); }
+    if !(s.get("wallInk").str().is_empty() && s.get("wallLive").str().is_empty()) && matches!(s.get("wallRings").str(), "silk" | "chrome") { s.put("wallRings", J::s("")); }
     if !s.get("wallRings").str().is_empty() && s.get("beta").has_str("visualizer") { drop(s, "visualizer"); }
     if s.get("beta").has_str("visualizer") && s.get("beta").has_str("vinyl") { drop(s, "vinyl"); }
 }
@@ -103,7 +104,10 @@ impl Hub {
     }
 }
 // saved, and sent back whole (what most routes that change a setting answer)
-pub fn send_settings() -> super::Resp { let mut h = st(); settle(&mut h.settings); h.save_settings(); super::json(shown(&h.settings).js()) }
+pub fn send_settings() -> super::Resp { let mut h = st(); settle(&mut h.settings); h.save_settings(); super::json(whole(&h).js()) }
+// the settings as the windows get them: with the album cover's colour and what the main screen shows now, for the taskbar and the other monitors
+// (a save's answer came without those two: the main screen faded to your plain colour and back at every step of a slider)
+pub fn whole(h: &Hub) -> J { let mut s = shown(&h.settings); s.put("liveAccent", J::s(&h.live_accent)); s.put("liveView", h.live_view.clone()); s }
 
 // Shuffle favourites (Settings > Look): the style and layout drawn are `shufflePick`, one pair for every window and monitor,
 // picked from favStyles / favLayouts. Your own `style` and `layout` are never touched: the windows get them as styleOwn / layoutOwn.
@@ -116,17 +120,18 @@ fn fps_ok(v: &str) -> bool { v == "max" || v.parse::<u32>().is_ok_and(|n| (FPS.0
 #[test]
 fn any_frame_rate_in_range() { for v in ["15", "75", "144", "360", "max"] { assert!(fps_ok(v), "{v}"); } for v in ["", "0", "4", "361", "030", "+60", "-5", "6.5", "fast"] { assert!(!fps_ok(v), "{v}"); } }
 pub const LAYOUTS: [&str; 8] = ["minimal", "split", "stage", "headline", "focus", "edge", "picture", "blank"];
-pub const BLANK_PARTS: [&str; 8] = ["clock", "apps", "music", "sound", "games", "widgets", "folders", "top"];
+pub const BLANK_PARTS: [&str; 9] = ["clock", "apps", "music", "sound", "games", "widgets", "folders", "files", "top"];
 const FAVS: [(&str, &str); 2] = [("style", "favStyles"), ("layout", "favLayouts")];
 pub fn shown(s: &J) -> J {
     let mut o = s.clone();
-    if let Some(v) = super::system::update_new(s) { o.put("updateNew", J::Str(v)); }   // a newer version is out (never saved)
+    if let Some(v) = super::system::update_new(s) { o.put("updateNew", J::Str(v)); o.put("updateHow", super::update::how()); }   // a newer version is out (never saved)
+    let n = super::desktop::to_undo(s).len(); if n > 0 { o.put("deskUndo", J::Num(n as f64)); }   // tiles "Bring over my old desktop" added that are still there (never saved)
     if s.get("shuffle").str().is_empty() { return o; }
     for (k, fav) in FAVS { let p = s.get("shufflePick").get(k); if s.get(fav).has_str(p.str()) { o.put(&format!("{k}Own"), s.get(k).clone()); o.put(k, p.clone()); } }
     o
 }
 // a new pick where it is due (`back`: you came back to duskscape. and the mode says so) or the old one is no longer a favourite.
-// true when it changed. (A favourite list of one: always that one; none: your own style or layout.)
+// true when it changed. (A favourite list of one: always that one; none: your own style or layout. No pick yet, just switched on: your own too, until you come back.)
 pub fn reshuffle(s: &mut J, back: bool) -> bool {
     let mode = s.get("shuffle").str().to_string();
     if mode.is_empty() { return false; }
@@ -137,8 +142,9 @@ pub fn reshuffle(s: &mut J, back: bool) -> bool {
     for (k, fav) in FAVS {
         let favs: Vec<&str> = s.get(fav).arr().iter().map(|v| v.str()).collect();
         let was = pick.get(k).str().to_string();
-        if favs.is_empty() || (!due && favs.contains(&was.as_str())) { continue; }
-        let others: Vec<&str> = favs.iter().copied().filter(|f| *f != was).collect(); // (never the same one twice in a row, when there is a choice)
+        if favs.is_empty() || (!due && (was.is_empty() || favs.contains(&was.as_str()))) { continue; }
+        let seen = if was.is_empty() { s.get(k).str() } else { was.as_str() };
+        let others: Vec<&str> = favs.iter().copied().filter(|f| *f != seen).collect(); // (never the same one twice in a row, when there is a choice)
         let list = if others.is_empty() { &favs } else { &others };
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         let new = list[(seed >> 33) as usize % list.len()];
@@ -168,7 +174,9 @@ pub fn is_video(n: &str) -> bool { [".mp4", ".m4v", ".mov", ".wmv", ".avi", ".mk
 
 // What may be saved, and in what range.
 pub fn apply(h: &mut Hub, s: &J) {
-    if *s.get("reset") == J::Bool(true) {   // (your font files stay: they are files in data\fonts)   (shotMerged, profilesMade: load above)
+    if *s.get("reset") == J::Bool(true) {
+        if super::rooted() { let _ = std::fs::remove_file(super::data("desktop-undo.json")); }   // (what it could undo is gone: the same apps picked again later are yours)
+        // (your font files stay: they are files in data\fonts)   (shotMerged, profilesMade: load above)
         let fonts = if h.settings.get("fonts").truthy() { h.settings.get("fonts").clone() } else { J::Arr(vec![]) };
         h.settings = fresh(); h.settings.put("shotMerged", J::Bool(true)); h.settings.put("profilesMade", J::Bool(true)); h.settings.put("leagueGame", J::Bool(true)); h.settings.put("fonts", fonts);
     }
@@ -177,6 +185,7 @@ pub fn apply(h: &mut Hub, s: &J) {
     let pick = |set: &mut J, k: &str, ok: &[&str]| if one_of(s.get(k), ok) { set.put(k, s.get(k).clone()); };
     for k in ["accent", "bg"] { if is_color(s.get(k)) { set.put(k, s.get(k).clone()); } }
     for k in ["hidden", "order", "hiddenSections", "barAuto"] { if let Some(l) = id_list(s.get(k)) { set.put(k, l); } }
+    if s.get("pageKeys").is_obj() { set.put("pageKeys", J::Obj(crate::ncontrols::PAGE_KEYS.iter().filter(|p| s.get("pageKeys").get(p.0).is_str() && s.get("pageKeys").get(p.0).str().len() <= 30 && !s.get("pageKeys").get(p.0).str().chars().any(char::is_control)).map(|p| (p.0.to_string(), s.get("pageKeys").get(p.0).clone())).collect())); }   // the keys that change page ("" = none)
     if s.get("blankParts").is_arr() { set.put("blankParts", J::Arr(BLANK_PARTS.iter().filter(|v| s.get("blankParts").has_str(v)).map(|v| J::s(v)).collect())); }   // layout Empty: the whole parts you added back (Edit look > + Add > Whole part)
     if s.get("barOff").is_arr() { set.put("barOff", J::Arr(BAR_OFF.iter().filter(|v| s.get("barOff").has_str(v)).map(|v| J::s(v)).collect())); }
     if *s.get("barPinsReset") == J::Bool(true) { for k in ["barPins", "barHidden", "barOrder"] { set.put(k, J::Arr(vec![])); } }   // Settings > Taskbar > Reset pins: Windows' own pins again, in Windows' order
@@ -188,7 +197,7 @@ pub fn apply(h: &mut Hub, s: &J) {
     pick(set, "gamesView", &["covers", "icons"]);   // game pictures: Covers or Icons, on the Games page and for Steam games on Home
     pick(set, "coverDetail", &["soft", "medium", "sharp"]);   // how sharp the album-cover background is: one of those, or a number from 0 to 1 (the slider)
     if s.get("coverDetail").is_num() && n("coverDetail") >= 0.0 && n("coverDetail") <= 1.0 { set.put("coverDetail", J::Num(n("coverDetail"))); }
-    pick(set, "animations", &["full", "aniv2", "subtle", "off"]);   // Settings > Home > Animations (app\src\anim.rs); '' = never chosen: Full, or Off where Windows' own "Animation effects" is off
+    pick(set, "animations", &["full", "aniv2", "subtle", "off"]);   // Settings > Home > Animations (app\src\anim.rs); '' = never chosen: Full
     if s.get("coverBright").is_num() && n("coverBright") >= 0.4 && n("coverBright") <= 1.6 { set.put("coverBright", J::Num(n("coverBright"))); }   // how bright it is (1 = as made)
     pick(set, "kbMode", &["off", "colour", "glow"]);   // a Wooting keyboard's lights: left alone, the album's colour, or a strip of the album background (app\src\wooting.rs)
     if s.get("kbBright").is_num() && n("kbBright") >= 10.0 && n("kbBright") <= 100.0 { set.put("kbBright", J::Num(js_round(n("kbBright")))); }   // ...and how bright, in percent
@@ -202,8 +211,10 @@ pub fn apply(h: &mut Hub, s: &J) {
     pick(set, "tileSize", &["s", "m", "l"]);
     pick(set, "layout", &LAYOUTS);
     for (k, ok) in [("favLayouts", &LAYOUTS[..]), ("favStyles", &STYLES[..])] { if s.get(k).is_arr() { set.put(k, J::Arr(ok.iter().filter(|v| s.get(k).has_str(v)).map(|v| J::s(v)).collect())); } }
+    let off = set.get("shuffle").str().is_empty();
     pick(set, "shuffle", &["", "each", "timed"]);   // Shuffle favourites: off, each time you come back to duskscape., or every shuffleMins minutes
     if s.get("shuffleMins").is_num() && n("shuffleMins") >= 5.0 && n("shuffleMins") <= 240.0 { set.put("shuffleMins", J::Num(js_round(n("shuffleMins")))); }
+    if off && !set.get("shuffle").str().is_empty() { let mut p = J::Obj(vec![]); p.put("at", J::Num(now_ms() as f64)); set.put("shufflePick", p); } // (just switched on: nothing changes on the screen now, the pick from last time neither)
     reshuffle(set, false); // (a pick no longer among the favourites: a new one now)
     pick(set, "nav", &["", "dots"]);   // '' = the style's own page switcher, 'dots' = always the dots
     pick(set, "queueStyle", &["line", "left", "volume", "round"]);   // the Spotify queue on Home: the Up next line, a plain icon (left / by the volume), or the round button
@@ -214,6 +225,7 @@ pub fn apply(h: &mut Hub, s: &J) {
     if s.get("wallpaper2").is_str() && s.get("wallpaper2").str().is_empty() { set.put("wallpaper2", J::s("")); }
     pick(set, "wallOther", &["", "none", "own"]);   // other monitors: the same background, the plain colour, or their own picture (wallpaper2)
     pick(set, "wallSize", &["full", "half", "quarter"]);   // the video decoded at the screen's size, half or a quarter of it (less memory and work, softer)
+    if speed_ok(s.get("animSpeed").str()) { set.put("animSpeed", s.get("animSpeed").clone()); }   // Animations, faster or slower
     if speed_ok(s.get("wallSpeed").str()) { set.put("wallSpeed", s.get("wallSpeed").clone()); }   // the video or GIF played slower or faster
     pick(set, "wallBattery", &["", "pause"]);   // on battery: the background keeps moving, or stops (this PC's own, never in a theme)
     if s.get("wallLayers").is_arr() { let l: Vec<J> = s.get("wallLayers").arr().iter().filter(|f| f.is_str() && super::look::decor_file(f.str())).take(4).cloned().collect(); set.put("wallLayers", J::Arr(l)); } // parallax layers: pictures the hub saved (data\decor), 4 at most
@@ -231,10 +243,12 @@ pub fn apply(h: &mut Hub, s: &J) {
     pick(set, "barSearch", &["", "clear", "blur", "frost", "solid"]); // ...its look while the search is open ("": the same)
     if is_color(s.get("barTint")) || s.get("barTint").is_str() && s.get("barTint").str().is_empty() { set.put("barTint", s.get("barTint").clone()); } // ...its own colour ("": the usual near-black)
     if s.get("barSee").is_num() && n("barSee") >= 0.0 && n("barSee") <= 100.0 { set.put("barSee", J::Num(js_round(n("barSee")))); } // ...how see-through, in percent
-    // the moving ink (nink.rs) and its colours. It and silk or chrome rings are both the whole background: the one chosen last stays
+    // the moving ink (nink.rs) and its colours. It, a live wallpaper (nglow.rs) and silk or chrome rings are each the whole background: the one chosen last stays
     pick(set, "wallInk", &["", "water", "bubble", "edge"]); pick(set, "wallInkCols", &["silver", "cover", "change"]);
+    pick(set, "wallLive", &["", "tide", "veil", "lantern", "dune", "mist", "orbit", "halo", "strand", "ribbon", "molten", "petal", "nacre"]); pick(set, "wallLiveCols", &["own", "cover"]); if let J::Bool(_) = s.get("wallLiveBeat") { set.put("wallLiveBeat", s.get("wallLiveBeat").clone()); }
+    if !s.get("wallInk").str().is_empty() && s.get("wallLive").str().is_empty() { set.put("wallLive", J::s("")); }
     pick(set, "wallRings", &["", "silk", "chrome", "bars"]);   // the music rings (nrings.rs), what they are made of, bands or lines, and whether they stop when nothing plays
-    if matches!(s.get("wallRings").str(), "silk" | "chrome") && s.get("wallInk").str().is_empty() { set.put("wallInk", J::s("")); }
+    if matches!(s.get("wallRings").str(), "silk" | "chrome") && s.get("wallInk").str().is_empty() && s.get("wallLive").str().is_empty() { set.put("wallInk", J::s("")); set.put("wallLive", J::s("")); }
     pick(set, "wallRingShape", &["bands", "lines"]);
     pick(set, "wallRingIdle", &["settle", "drift"]);
     pick(set, "wallDust", &["", "dust", "snow", "bokeh", "stars", "rain"]);
@@ -260,7 +274,7 @@ mod tests {
     use super::*;
     fn hub() -> Hub {
         Hub { settings: fresh(), cfg: J::Obj(vec![]), items: vec![], start_apps: vec![], no_admin: vec![], live_accent: String::new(), live_view: J::Null, song: J::Null, queue: J::Null, app_vols: J::Null, proc_list: J::Null, mem_list: vec![],
-            searches: vec![], search_no: 0, scan: (0, vec![]), storage: (None, None), weather: (String::new(), None, J::Null), cover_cache: Default::default(), games: Default::default(), pins: Default::default(), detected: None, picking: false, cpu: (0, 0) }
+            searches: vec![], search_no: 0, scan: (0, vec![]), weather: (String::new(), None, J::Null), cover_cache: Default::default(), games: Default::default(), pins: Default::default(), detected: None, picking: false, cpu: (0, 0) }
     }
     #[test]
     fn an_empty_settings_file_loads_the_good_copy() {
@@ -304,6 +318,9 @@ mod tests {
         assert_eq!(f(r#"{"wallRings":"silk","beta":["visualizer","vinyl"]}"#), r#"["vinyl"]"#);
         assert_eq!(f(r#"{"wallRings":"silk","beta":["vinyl"]}"#), r#"["vinyl"]"#);
         let g = |t: &str| { let mut s = J::parse(t); settle(&mut s); s.get("wallRings").str().to_string() }; assert_eq!((g(r#"{"wallInk":"water","wallRings":"silk"}"#).as_str(), g(r#"{"wallInk":"water","wallRings":"bars"}"#).as_str()), ("", "bars")); // (the circle stands on the ink)
+        // a live wallpaper, the ink and silk rings: the one chosen last stays, and a file with more than one gives one
+        let mut h = hub(); let mut got = |t: &str| { apply(&mut h, &J::parse(t)); settle(&mut h.settings); ["wallLive", "wallInk", "wallRings"].map(|k| h.settings.get(k).str().to_string()).join("|") };
+        assert_eq!([r#"{"wallLive":"tide"}"#, r#"{"wallRings":"bars"}"#, r#"{"wallInk":"water"}"#, r#"{"wallLive":"orbit"}"#, r#"{"wallLive":"nope"}"#, r#"{"wallRings":"silk"}"#, r#"{"wallLive":"mist"}"#, r#"{"wallLive":"mist","wallInk":"edge","wallRings":"silk"}"#].map(&mut got), ["tide||", "tide||bars", "|water|bars", "orbit||bars", "orbit||bars", "||silk", "mist||", "mist||"]);
     }
     #[test]
     fn only_what_is_allowed_is_saved() {
@@ -353,13 +370,16 @@ mod tests {
         let mut h = hub();
         apply(&mut h, &J::parse(r#"{"layout":"minimal","favLayouts":["split","minimal","nope"],"favStyles":[]}"#));
         assert_eq!(shown(&h.settings).js(), h.settings.js()); // (off: just your own)
-        apply(&mut h, &J::parse(r#"{"shuffle":"each"}"#));
-        let a = shown(&h.settings);
-        assert!(["minimal", "split"].contains(&a.get("layout").str())); assert_eq!(a.get("layoutOwn").str(), "minimal");
+        h.live_accent = "#123456".into(); assert_eq!(whole(&h).get("liveAccent").str(), "#123456"); // (a save's answer has it too)
+        h.settings.put("shufflePick", J::parse(r#"{"layout":"split","at":1}"#)); // (from the last time it was on)
+        apply(&mut h, &J::parse(r#"{"shuffle":"each"}"#)); assert_eq!(shown(&h.settings).js(), h.settings.js()); // (just switched on: nothing changes yet)
+        apply(&mut h, &J::parse(r#"{"tileSize":"s"}"#)); assert_eq!(shown(&h.settings).js(), h.settings.js()); // (nor at the next setting saved)
+        assert!(reshuffle(&mut h.settings, true)); let a = shown(&h.settings);
+        assert_eq!(a.get("layout").str(), "split"); assert_eq!(a.get("layoutOwn").str(), "minimal");
         assert_eq!(a.get("style").str(), "mix"); assert_eq!(*a.get("styleOwn"), J::Null); // (no favourite styles: yours)
         assert!(!reshuffle(&mut h.settings, false)); // (not back yet: kept)
         assert!(reshuffle(&mut h.settings, true)); assert_ne!(shown(&h.settings).get("layout").str(), a.get("layout").str()); // (back: the other one)
         assert_eq!(h.settings.get("layout").str(), "minimal"); // (your own never touched)
-        apply(&mut h, &J::parse(r#"{"shuffle":"timed"}"#)); assert!(!reshuffle(&mut h.settings, true)); // (every 25 minutes: not due yet)
+        apply(&mut h, &J::parse(r#"{"shuffle":""}"#)); apply(&mut h, &J::parse(r#"{"shuffle":"timed"}"#)); assert!(!reshuffle(&mut h.settings, true)); // (every 25 minutes: not due yet)
     }
 }

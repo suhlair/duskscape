@@ -95,6 +95,8 @@ snake_case twin there.
 - **The taskbar's background** (with Taskbar look on anything but Solid): `nbar.rs` paints the bottom of duskscape.'s own backdrop (same layers as
   Home and `nbg.rs`, sized against the screen above) instead of a real transparent window. A real one (tao
   `with_transparent`) was tried and drew a stray title strip; keep the painted version unless that is solved.
+  With "Hide it until needed" (`barhide`) every monitor's bar slides by itself (`Slide`) and comes up over other windows, so it is really see-through (`nbar::see_through`): a layered window given its frame
+  pixel by pixel (`gfx::surface_of`, `hand_over`), no copy of the background and nothing redrawn when that moves. A spot with nothing drawn lets clicks through, so `paint_back` lays an unseen trace over the whole strip: a right click beside the buttons opens the taskbar's menu.
   With "See-through taskbar" (`clearbar` extra) on, the bar on duskscape.'s monitor also carries on the Music page's cover; that is all the switch does now. Home POSTs `/live` ({page, art, dock height},
   `Home::send_prefs`), the hub hands it out as `liveView` in /settings, and the bar redraws the
   Music page's blurred cover, with the same sizes as Home. Change those sizes in both places.

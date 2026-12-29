@@ -76,13 +76,14 @@ fn put_look(l: &J, img: &str) -> bool {
     if exists(img) { if std::fs::copy(img, data("wallpaper.img")).is_err() { return false; } } else if l.get("wallpaper").truthy() { return false; }
     let mut h = st();
     for k in look::look_keys().filter(|k| l.has(k)) { let v = l.get(k); let v = if k == "beta" { let mut b = look::swap_looks(h.settings.get(k), v).arr().to_vec(); b.retain(|x| !OWN_LOOKS.contains(&x.str())); b.extend(v.arr().iter().filter(|x| OWN_LOOKS.contains(&x.str())).cloned()); J::Arr(b) } else { v.clone() }; h.settings.put(k, v); }   // (the sound bars and the record come back too: a theme's rings switched them off, `settle`)
+    if !l.has("wallLive") { h.settings.put("wallLive", J::s("")); } // (kept before there were live wallpapers: it had none)
     h.settings.put("wallpaperV", J::Num(now_ms() as f64)); true
 }
 // Keeps the look as it is now. One already kept stays: trying several themes in a row must not lose the look from before them all.
 fn keep_look() -> bool {
     if let Some(mut old) = old_look() {   // (kept by an older duskscape.: a setting it did not know is still yours, so it joins)
         let s = st().settings.clone(); let n = old.obj().len();
-        for k in look::look_keys() { if !old.has(k) { old.put(k, s.get(k).clone()); } }
+        for k in look::look_keys() { if !old.has(k) { old.put(k, if k == "wallLive" { J::s("") } else { s.get(k).clone() }); } }
         return old.obj().len() == n || write_safe(&data("theme-undo.json"), old.js());
     }
     let s = st().settings.clone(); let mut keep = J::Obj(vec![]);
@@ -107,7 +108,7 @@ fn own_pics(theme: &J, screen: &J, kept: &J, brought: Option<&J>) -> Vec<J> {
     }).collect()
 }
 // the settings as they are, for a request that changed nothing (no save, so no window reloads)
-fn unchanged() -> Resp { let h = st(); json(settings::shown(&h.settings).js()) }
+fn unchanged() -> Resp { let h = st(); json(settings::whole(&h).js()) }
 // music and sound: duskscape.'s own (media.rs)
 fn media(cmd: &str) -> Option<String> { let r = crate::media::cmd(cmd); super::SONG_AT.store(0, std::sync::atomic::Ordering::Relaxed); r }   // (so the next /media read is fresh)
 
@@ -165,10 +166,14 @@ fn add_game(p: &str, name: &str) -> Resp {
 }
 // taking one of your own things off a list in the settings, by its id
 fn take_off(list: &str, id: &str) -> Resp {
+    if list == "games" && is_id80(id) { let _ = std::fs::remove_file(join(&[&data("covers"), id])); }   // (by hand only: a Steam game keeps the cover you chose on the Games page when Undo takes its tile off Home)
+    take_out(list, id); super::desktop::not_brought(list, id); settings::send_settings()
+}
+pub fn take_out(list: &str, id: &str) {
     { let mut h = st(); let l = settings::list_of(h.settings.get(list), |x| x.get("id").str() != id); h.settings.put(list, l);
       for k in ["hidden", "order"] { let v = settings::list_of(h.settings.get(k), |x| x.str() != id); h.settings.put(k, v); } }   // (adding the same thing again gives the same id: it must not come back hidden)
-    if list == "games" && is_id80(id) { let _ = std::fs::remove_file(join(&[&data("covers"), id])); let _ = std::fs::remove_file(icon(id)); }   // (its chosen cover and icon go with it)
-    settings::send_settings()
+    if list == "games" && is_id80(id) { let _ = std::fs::remove_file(icon(id)); }
+    if list == "files" && is_id80(id) { let _ = std::fs::remove_file(icon(id)); }   // (the icon only: the file on your PC is never touched)
 }
 
 pub fn handle(req: &Req) -> Resp {
@@ -189,7 +194,7 @@ pub fn handle(req: &Req) -> Resp {
             l.sort_by_key(|x| s.get("order").arr().iter().position(|o| x.get("id").is_str() && o.str() == x.get("id").str()).unwrap_or(1_000_000));
             l.into_iter().filter(|x| !s.get("hidden").has_str(x.get("id").str())).map(|x| obj(vec![("id", x.get("id").clone()), ("name", x.get("name").clone()), ("run", J::s(x.get("run").str()))])).collect::<Vec<J>>()
         };
-        return json(obj(vec![("apps", J::Arr(list("apps", "pinned"))), ("games", J::Arr(list("games", "games"))), ("folders", J::Arr(list("folders", "folders").into_iter().take(1).collect())), ("pages", pages(s))]).js());
+        return json(obj(vec![("apps", J::Arr(list("apps", "pinned"))), ("games", J::Arr(list("games", "games"))), ("folders", J::Arr(list("folders", "folders").into_iter().take(1).collect())), ("files", J::Arr(list("", "files"))), ("pages", pages(s))]).js());
     }
     // Settings (app\src\nsettings.rs): every tile, shown or not, built in or yours (mine: it can be removed), the pages (for
     // "Taskbar slides away on"), the tools, and whether duskscape. starts with Windows. The order and what is hidden it reads
@@ -202,7 +207,7 @@ pub fn handle(req: &Req) -> Resp {
             if exe { o.put("exe", J::Str(if ends_ci(x.get("run").str(), ".exe") { basename(x.get("run").str()).to_lowercase() } else { String::new() })); }
             o
         }).collect());
-        return json(obj(vec![("apps", list("apps", "pinned", false)), ("games", list("games", "games", true)), ("folders", list("folders", "folders", false)), ("tools", cfg.get("tools").clone()),
+        return json(obj(vec![("apps", list("apps", "pinned", false)), ("games", list("games", "games", true)), ("folders", list("folders", "folders", false)), ("files", list("", "files", false)), ("tools", cfg.get("tools").clone()),
             ("startup", J::Bool(crate::ninstall::starts())), ("pages", pages(s))]).js());
     }
     if let Some(id) = url.strip_prefix("/icons/").and_then(|r| r.strip_suffix(".png")).filter(|id| get && is_id(id)) { return file(&icon(id), "image/png"); }
@@ -326,6 +331,35 @@ pub fn handle(req: &Req) -> Resp {
         return if added { settings::send_settings() } else { unchanged() };   // (picker cancelled, or the folder is there already: nothing to save)
     }
     if let Some(id) = url.strip_prefix("/folder/remove/").filter(|_| post) { return take_off("folders", id); }
+    // "Bring my old desktop to Home" (desktop.rs); /file/remove takes the tile off, never the real file
+    if get && url == "/desktop" { return json(super::desktop::count().js()); }
+    if post && url == "/desktop/import" {
+        let added = super::desktop::import();
+        let r = settings::send_settings();
+        return match J::strict(&text_of(&r.body)) { Some(s) => json(s.set("imported", J::Num(added as f64)).js()), None => r };
+    }
+    if post && url == "/desktop/undo" {
+        let n = super::desktop::undo();
+        let r = settings::send_settings();
+        return match J::strict(&text_of(&r.body)) { Some(s) => json(s.set("undone", J::Num(n as f64)).js()), None => r };
+    }
+    if post && url == "/file/add" {
+        let p = J::strict(&text_of(body!(5000))).map(|j| j.get("p").str().to_string()).unwrap_or_default();
+        return if super::desktop::add_file(&p) { settings::send_settings() } else { unknown() };
+    }
+    if let Some(id) = url.strip_prefix("/file/remove/").filter(|_| post) { return take_off("files", id); }
+    // a Home tile's "Open file location": the file or folder itself, else its Start-menu shortcut
+    if let Some(id) = url.strip_prefix("/where/").filter(|id| post && is_id(id)) {
+        let found = { let h = st(); let s = &h.settings;
+            let pin = s.get("pinned").arr().iter().find(|x| x.get("id").str() == id).map(|p| (format!("shell:AppsFolder\\{}", p.get("appId").str()), p.get("name").str().to_string()));
+            pin.or_else(|| ["games", "files", "folders"].iter().flat_map(|l| s.get(l).arr()).chain(h.items.iter()).find(|x| x.get("id").str() == id).map(|x| (x.get("run").str().to_string(), x.get("name").str().to_string()))) };
+        let Some((run, name)) = found else { return unknown() };
+        let Some(place) = super::games::where_of(&run).or_else(|| super::desktop::start_menu_link(&name)).or_else(|| run.starts_with("shell:AppsFolder\\").then(|| "shell:AppsFolder".to_string())) else { return unknown() };   // (a Store app has no file of its own: the folder of all apps)   // (looked for with the hub let go)
+        let folder = super::games::steam_link(&run).is_some() || place == "shell:AppsFolder";   // (a Steam game's place is its own folder: opened, not selected)
+        reveal(move || explorer(&if folder { place } else { format!("/select,{place}") }));
+        return empty();
+    }
+    if post && url == "/update/get" { super::update::start(); return send(200, "text/plain", "ok"); }   // "Update now" (update.rs)
     if post && url == "/update/open" { reveal(|| launch(system::LATEST_PAGE, &[], false)); return send(200, "text/plain", "ok"); }   // the new version's page, in your browser
     if post && url == "/startup/off" { let _ = std::fs::remove_file(startup_lnk()); return json(crate::ninstall::starts().to_string()); }
     if post && url == "/startup/on" {   // duskscape. starts with Windows: a shortcut to duskscape.exe itself in your Startup folder
@@ -391,7 +425,7 @@ pub fn handle(req: &Req) -> Resp {
     if let Some(what) = url.strip_prefix("/power/").filter(|_| post) { return if system::power(what) { empty() } else { unknown() }; }
 
     // ---- optional extras (was routes\extras.js) ----
-    if get && url == "/settings" { let h = st(); let mut s = settings::shown(&h.settings); s.put("liveAccent", J::s(&h.live_accent)); s.put("liveView", h.live_view.clone()); return json(s.js()); }   // liveAccent: the album-cover colour, for the taskbar and other monitors
+    if get && url == "/settings" { return json(settings::whole(&st()).js()); }
     if post && url == "/live" {   // the main screen right now, for the see-through taskbar (duskscape. says it again every 5s: only a change is passed on)
         let v = J::strict(&text_of(body!(500))).unwrap_or(J::Null);
         // as the old hub's /^[a-z]{1,12}$/.test(v.page) and /^\w{0,40}$/.test(v.art) took them (a missing one stays missing)
@@ -496,7 +530,16 @@ pub fn handle(req: &Req) -> Resp {
     if get && url == "/notes" { return match read_mine(&data("notes.txt")) { Some(t) => send(200, "text/plain; charset=utf-8", format!("\u{feff}{t}").into_bytes()), None => send(500, "text/plain", "could not read") }; }   // (the mark in front: really read, so an empty answer is not taken for empty notes)
     if post && url == "/notes" { if !write_safe(&data("notes.txt"), body!(200000)) { return send(500, "text/plain", "could not save"); } return empty(); }
     if get && url == "/procs" { return json(system::open_windows().js()); }
-    if get && (url == "/storage" || url == "/storage?fresh") { return json(system::storage(url.ends_with("fresh"))); }
+    if get && url == "/drives" { return json(system::drives().js()); }
+    // /storage, with ?d=X (a drive's letter; none: C) and/or fresh
+    if let Some(rest) = url.strip_prefix("/storage").filter(|r| get && (r.is_empty() || r.starts_with('?'))) {
+        let (d, fresh) = match rest.as_bytes() {
+            b"" => (b'C', false), b"?fresh" => (b'C', true),
+            [b'?', b'd', b'=', d, more @ ..] if d.is_ascii_uppercase() && (more.is_empty() || more == b"&fresh") => (*d, !more.is_empty()),
+            _ => return unknown(),
+        };
+        return json(system::storage(d as char, fresh));
+    }
     if post && url == "/storage/open" {   // show that folder (or the file, selected) in File Explorer
         let Some((full, is_file)) = system::storage_path(&J::strict(&text_of(body!(4000))).unwrap_or(J::Null)).filter(|p| exists(&p.0)) else { return unknown() };   // (gone since the list was made: Explorer would open your Documents folder instead)
         reveal(move || explorer(&if is_file { format!("/select,{full}") } else { full }));
@@ -588,11 +631,13 @@ pub fn handle(req: &Req) -> Resp {
     if post && url == "/theme/export" {                       // the file's text; duskscape.exe saves it where the person chose
         let s = &settings::shown(&st().settings);   // (a copy, so the wallpaper is read without holding the hub; with Shuffle favourites the look on screen, as in the file's picture)
         let mut t = obj(vec![("duskscapeTheme", J::Num(1.0)), ("name", J::s("My duskscape. look"))]);
-        for k in ["accent", "bg"].into_iter().chain(look::THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint"]) { if *s.get(k) != J::Null && !(k == "wallAscii" && !s.get(k).truthy()) && !(k == "wallFps" && !look::THEME_PICK.iter().any(|p| p.0 == k && p.1.contains(&s.get(k).str()))) { t.put(k, s.get(k).clone()); } } // (a frame rate of your own stays out of the file: another copy may not take it)
+        for k in ["accent", "bg"].into_iter().chain(look::THEME_PICK.iter().map(|p| p.0)).chain(["clock24", "coverBright", "wallDim", "barTint"]) { if *s.get(k) != J::Null && !(k == "wallAscii" && !s.get(k).truthy()) && !(k.starts_with("wallLive") && !s.get("wallLive").truthy()) && !(k == "wallFps" && !look::THEME_PICK.iter().any(|p| p.0 == k && p.1.contains(&s.get(k).str()))) { t.put(k, s.get(k).clone()); } } // (a frame rate of your own stays out of the file: another copy may not take it)
         if s.get("wallAscii").truthy() { t.put("wallAsciiSize", s.get("wallAsciiSize").clone()); if crate::nascii::vivid(s) != 100.0 { t.put("wallAsciiVivid", s.get("wallAsciiVivid").clone()); } }   // (only while the letters are on, as wallAscii: an older duskscape. refuses a file with them)
+        if s.get("wallLive").truthy() { t.put("wallLiveBeat", s.get("wallLiveBeat").clone()); }
         if s.get("wallVivid").num() != 100.0 { t.put("wallVivid", s.get("wallVivid").clone()); }   // (only when moved, as barSee)
         if s.get("barSee").num() != 100.0 { t.put("barSee", s.get("barSee").clone()); }   // (only when moved: an older duskscape. refuses a file with it)
-        t.put("hiddenSections", settings::list_of(s.get("hiddenSections"), |x| look::THEME_SECTIONS.contains(&x.str()))); t.put("looks", settings::list_of(s.get("beta"), |b| look::THEME_LOOKS.contains(&b.str())));
+        t.put("hiddenSections", settings::list_of(s.get("hiddenSections"), |x| look::THEME_SECTIONS.contains(&x.str()) && (x.str() != "corner" || s.get("layout").str() == "picture")));   // (the corner is layout Picture's: without it an older duskscape. can still take the file)
+        t.put("looks", settings::list_of(s.get("beta"), |b| look::THEME_LOOKS.contains(&b.str())));
         if s.get("layout").str() == "blank" { t.put("blankParts", settings::list_of(s.get("blankParts"), |x| settings::BLANK_PARTS.contains(&x.str()))); }   // (layout Empty: the parts added back. Only then: an older duskscape. refuses a file with it)
         t.put("styles", if s.get("styles").truthy() { s.get("styles").clone() } else { J::Obj(vec![]) });
         // Edit look's pictures and the background video or GIF go inside the file, each checked as an import would (the whole file stays under 64 MB)
@@ -624,7 +669,7 @@ pub fn handle(req: &Req) -> Resp {
         return json(t.pretty(2));
     }
     // what a file's text is: JSON (Notepad may start it with a BOM), or the reason it is not
-    let parsed = |b: &[u8]| J::strict(text_of(b).trim_start_matches('\u{feff}')).ok_or_else(|| "it is not valid JSON (it could not be read)".to_string());
+    let parsed = |b: &[u8]| J::strict(String::from_utf8_lossy(b).trim_start_matches('\u{feff}')).ok_or_else(|| "it is not valid JSON (it could not be read)".to_string());
     let bad = |why: String| json(obj(vec![("bad", J::Str(why))]).js());
     let not_kept = || bad("your look now could not be kept (its wallpaper file is missing or in use, or the disk is full)".into());
     let no_room = || bad("the theme could not be saved (is the disk full?). Open it again to try once more".into());
@@ -661,6 +706,12 @@ pub fn handle(req: &Req) -> Resp {
         if post && url == "/theme/assoc/off" { for key in [kind, cls] { run("reg", &["delete", key, "/f"], &[], 5000); } }
         let out = reg_text("Software\\Classes\\duskscape.theme\\shell\\open\\command", "").unwrap_or_default();
         return json(obj(vec![("on", J::Bool(!exe.is_empty() && out.contains(&exe)))]).js());
+    }
+    // Settings > General > Mouse cursor (cursors.rs): which is on; the one that comes with duskscape., a folder of yours, or back to the one before
+    if get && path == "/cursors" { return json(obj(vec![("on", J::Str(cursors::now(root())))]).js()); }
+    if post && url.starts_with("/cursors/") {
+        let r = match &url[9..] { "off" => cursors::off(root()), id if cursors::PACKS.iter().any(|p| p.0 == id) => cursors::pack(root(), id), "own" => { let p = J::strict(&text_of(body!(5000))).map(|j| j.get("p").str().to_string()).unwrap_or_default(); if on_drive(&p) { cursors::own(root(), &p) } else { Err("that folder is not on this PC".into()) } } _ => return none() };
+        return json(obj(vec![("on", J::Str(cursors::now(root()))), ("bad", J::Str(r.err().unwrap_or_default()))]).js());
     }
     if get && path == "/theme/pending" { return match PENDING.lock().unwrap().as_ref() { Some(p) => json(p.2.clone()), None => bad("no theme is waiting".into()) }; }
     if get && path == "/theme/shot" { let p = PENDING.lock().unwrap(); return match p.as_ref().filter(|p| !p.1.is_empty()) { Some(p) => send(200, look::ext_type(if p.1.starts_with(&[0x89]) { "x.png" } else { "x.jpg" }), p.1.clone()), None => none() }; }
@@ -709,7 +760,6 @@ pub fn handle(req: &Req) -> Resp {
             if !v.is_empty() { if exists(&v) { keep_video(id, &v); } else if let Some(own) = preset_video(id) { l.put("wallVideo", J::Str(own)); } else { return bad(format!("its background video is gone: {v} was moved or deleted")); } }   // (saved before presets kept a copy: it gets one now)
             if !keep_look() { return not_kept(); }
             if !l.has("wallAscii") { l.put("wallAscii", J::s("")); }   // (saved before there were letters: it had none)
-            if !l.has("wallAsciiVivid") { l.put("wallAsciiVivid", J::Num(100.0)); } if !l.has("wallVivid") { l.put("wallVivid", J::Num(100.0)); }   // (nor a vibrancy slider: they were at the normal)
             if !put_look(&l, &preset_file(id, "img")) { return bad("its background picture could not be put back, so nothing was changed".into()); }
             // the preset's theme pictures count as brought again (no list: a look kept by an older duskscape., left alone)
             if let Some(was) = std::fs::read(data("theme-pics.json")).ok().and_then(|b| J::strict(&text_of(&b))) {
@@ -766,9 +816,10 @@ pub fn handle(req: &Req) -> Resp {
             // a theme that brings its own background (a picture, or none): your video, slideshow and layers would play over it, so they go ("Put my old look back" has them)
             if video.is_some() || !matches!(wall, look::Wall::Keep) { h.settings.put("slideDir", J::s("")); h.settings.put("wallLayers", J::Arr(vec![])); if video.is_none() { h.settings.put("wallVideo", J::s("")); } }
             if !set.has("wallFit") && h.settings.get("wallFit").str() == "pixel" && (video.is_some() || !matches!(wall, look::Wall::Keep)) { h.settings.put("wallFit", J::s("fill")); } // (a pixel art theme's hard edges are not for the next theme's photo)
-            if !set.has("wallVivid") && (video.is_some() || !matches!(wall, look::Wall::Keep) || !set.get("wallRings").str().is_empty() || !set.get("wallInk").str().is_empty()) { h.settings.put("wallVivid", J::Num(100.0)); } // (nor the last background's vibrancy)
-            if !set.has("wallAscii") && (video.is_some() || !matches!(wall, look::Wall::Keep) || !set.get("wallRings").str().is_empty() || !set.get("wallInk").str().is_empty()) { h.settings.put("wallAscii", J::s("")); } // (a theme with a background of its own is not drawn in letters unless it says so)
-            if !set.has("wallInk") && (video.is_some() || !matches!(wall, look::Wall::Keep) || matches!(set.get("wallRings").str(), "silk" | "chrome")) { h.settings.put("wallInk", J::s("")); } // (your moving ink too)
+            if !set.has("wallVivid") && (video.is_some() || !matches!(wall, look::Wall::Keep) || !set.get("wallRings").str().is_empty() || !set.get("wallInk").str().is_empty() || !set.get("wallLive").str().is_empty()) { h.settings.put("wallVivid", J::Num(100.0)); } // (nor the last background's vibrancy)
+            if !set.has("wallAscii") && (video.is_some() || !matches!(wall, look::Wall::Keep) || !set.get("wallRings").str().is_empty() || !set.get("wallInk").str().is_empty() || !set.get("wallLive").str().is_empty()) { h.settings.put("wallAscii", J::s("")); } // (a theme with a background of its own is not drawn in letters unless it says so)
+            if !set.has("wallInk") && (video.is_some() || !matches!(wall, look::Wall::Keep) || matches!(set.get("wallRings").str(), "silk" | "chrome") || !set.get("wallLive").str().is_empty()) { h.settings.put("wallInk", J::s("")); } // (your moving ink too)
+            if !set.has("wallLive") && (video.is_some() || !matches!(wall, look::Wall::Keep) || matches!(set.get("wallRings").str(), "silk" | "chrome") || !set.get("wallInk").str().is_empty()) { h.settings.put("wallLive", J::s("")); } // (and your live wallpaper)
             if let Some(v) = video { h.settings.put("wallVideo", J::Str(v)); }
             for (k, v) in set.obj() {
                 match k.as_str() {
@@ -935,6 +986,7 @@ pub fn handle(req: &Req) -> Resp {
             if let Some(had) = there("folders", &|x| expand(x.get("run").str()).to_lowercase() == run.to_lowercase()) { back(&had); continue; }
             add("folders", obj(vec![("id", J::Str(format!("u-{}", md5_10(run.as_bytes())))), ("name", J::Str(name)), ("run", J::Str(run))]));
         }
+        if pick.get("desktop").truthy() { super::desktop::import(); }   // (after your picks: what is on Home already is skipped)
         { let mut h = st(); if is_color(pick.get("accent")) { h.settings.put("accent", pick.get("accent").clone()); } if let J::Bool(_) = pick.get("updates") { h.settings.put("updateCheck", pick.get("updates").clone()); }
           if let J::Bool(on) = pick.get("bar") { let mut l = settings::list_of(h.settings.get("extras"), |x| x.str() != "taskbar").arr().to_vec(); if *on { l.push(J::s("taskbar")); } h.settings.put("extras", J::Arr(l)); }   // duskscape.'s own taskbar
           h.settings.put("setupDone", J::Bool(true)); }
@@ -961,7 +1013,7 @@ pub fn handle(req: &Req) -> Resp {
         // only listed things can run: (what, its arguments, straight to Explorer)
         let item = { let h = st(); let s = &h.settings; let by_id = |l: &str| s.get(l).arr().iter().find(|x| x.get("id").str() == id).cloned();
             if let Some(pin) = by_id("pinned") { Some((format!("shell:AppsFolder\\{}", pin.get("appId").str()), vec![], false)) }
-            else if let Some(mine) = by_id("folders").or_else(|| by_id("games")) { Some((mine.get("run").str().to_string(), vec![], true)) }
+            else if let Some(mine) = by_id("folders").or_else(|| by_id("games")).or_else(|| by_id("files")) { Some((mine.get("run").str().to_string(), vec![], true)) }
             else { h.items.iter().find(|i| i.get("id").str() == id).map(|i| (i.get("run").str().to_string(), i.get("args").arr().iter().map(|a| a.str().to_string()).collect::<Vec<_>>(), i.get("explorer").truthy())) } };
         let Some((run, args, to_explorer)) = item else { return unknown() };
         if !settings::there(&run) { return send(410, "text/plain", "missing"); }

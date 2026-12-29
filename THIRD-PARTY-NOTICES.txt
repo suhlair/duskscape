@@ -7,6 +7,12 @@ Oxanium (the font of the Neon style)
 Copyright 2019 The Oxanium Project Authors. SIL Open Font License 1.1: see assets\fonts\Oxanium-OFL.txt.
 
 ==============================================================================
+Six of the live wallpapers (app\src\glow.hlsl)
+==============================================================================
+
+Halo, Strand, Ribbon, Molten, Petal and Nacre are from Afterglow by sharknado55, used with permission. https://github.com/sharknado55/afterglow
+
+==============================================================================
 Wooting RGB SDK (bin\wooting-rgb-sdk64.dll, unchanged)
 ==============================================================================
 

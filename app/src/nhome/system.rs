@@ -23,7 +23,16 @@ impl Home {
             cards.push(("Graphics card".into(), format!("{}%", num("gpu")), "in use right now".into(), Some(glide("gpu")), None));
             if st.get("gpuTemp") != &J::Null { cards.push(("Graphics temperature".into(), format!("{}°C", num("gpuTemp")), if num("gpuTemp") >= 85.0 { "running hot".into() } else { "normal".into() }, Some(glide("gpuTemp")), None)); } // (no reading, e.g. "N/A": no card, not a false 0°C)
         }
-        if num("diskTotal") > 0.0 {
+        // two drives or more: one card listing them all ("Storage", no button), or with "onedrive" one drive at a time, picked by letter
+        let drives = self.drives.arr();
+        let (many, one) = (drives.len() > 1, self.beta("onedrive"));
+        let shown = self.drive.min(drives.len().saturating_sub(1));
+        if many && !one { cards.push(("Storage".into(), String::new(), String::new(), None, None)); }
+        else if many {
+            let d = &drives[shown];
+            let (free, total) = (d.get("free").num(), d.get("total").num());
+            cards.push((format!("Storage ({})", d.get("d").str()), format!("{free} GB"), format!("free of {total} GB"), Some((100.0 * (total - free) / total) as f32), Some((1, "View storage", true))));
+        } else if num("diskTotal") > 0.0 {
             let used = num("diskTotal") - num("diskFree");
             cards.push(("Storage (C:)".into(), format!("{} GB", num("diskFree")), format!("free of {} GB", num("diskTotal")), Some((100.0 * used / num("diskTotal")) as f32), Some((1, "View storage", true))));
         }
@@ -44,8 +53,9 @@ impl Home {
         let sw = (w - 112.0).min(1100.0);
         let sx = 56.0 + (w - 112.0 - sw) / 2.0;
         let cw = (sw - 36.0) / 3.0;
-        let card_h = |c: &(String, String, String, Option<f32>, Option<(usize, &str, bool)>)| head + if c.3.is_some() { 10.0 + bar_h } else { 0.0 }
-            + c.4.map_or(0.0, |b| 10.0 + if b.2 { 34.2 } else { 42.4 }) + pb;
+        let drives_h = pt + lab_h + 10.0 + drives.len() as f32 * 44.0 - 12.0 + pb; // the drive list: rows 44 apart, the last one 32 high
+        let card_h = |c: &(String, String, String, Option<f32>, Option<(usize, &str, bool)>)| if c.0 == "Storage" { drives_h } else { head + if c.3.is_some() { 10.0 + bar_h } else { 0.0 }
+            + c.4.map_or(0.0, |b| 10.0 + if b.2 { 34.2 } else { 42.4 }) + pb };
         let rows: Vec<f32> = cards.chunks(3).map(|r| r.iter().map(card_h).fold(0.0, f32::max)).collect();
         // the extras under them (#sys-extra, 3 columns): Quick notes (two wide), Old temp files (one), Open apps (two), in that order
         let temp_h = head + if self.temp.get("count").num() > 0.0 { 10.0 + 42.4 } else { 0.0 } + pb;
@@ -101,6 +111,21 @@ impl Home {
                 boxit(rect(x, y, cw, rows[ri])); st.decor(rt, cr);
                 let (ix, iw) = (x + pl, cw - pl - pr);
                 { let p = part("cardlabel", &format!("{cel} small"), "Label", rect(ix, y + pt, iw, lab_h), 0.0); label(&c.0, ix, y + pt, iw, &p.st); p.end(rt); }
+                if c.0 == "Storage" {
+                    for (i, d) in drives.iter().enumerate() {
+                        let ry = y + pt + lab_h + 10.0 + i as f32 * 44.0;
+                        let (free, total) = (d.get("free").num(), d.get("total").num());
+                        let over = sn(rect(ix - 10.0, ry - 5.0, iw + 20.0, 42.0));
+                        hits.push((over, Hit::Drive(i)));
+                        if hv == Some(Hit::Drive(i)) { gfx::fill(rt, over, 12.0, hex("#ffffff0a", 1.0)); }
+                        { let p = part("cardnote", &format!("{cel} p"), "Note", rect(ix, ry, iw, lu(19.6)), 0.0);
+                          if let Some(l) = p.st.line(&f.s_note, d.get("d").str(), iw, lu(19.6), 0.0) { gfx::text(rt, &l, ix, ry, p.st.col(gfx::c_text())); }
+                          if let Some(l) = p.st.line(&f.s_note, &format!("{free} GB free of {total} GB"), iw - 30.0, lu(19.6), 0.0) { gfx::text(rt, &l, ix + iw - l.width, ry, p.st.col(gfx::c_dim())); } p.end(rt); }
+                        let p = part("cardbar", &format!("{cel} .bar"), "Bar", rect(ix, ry + 26.0, iw, bar_h), 0.0); meter_bar(rt, ix, ry + 26.0 + bar_h / 2.0, iw, bar_h, ((total - free) / total) as f32, p.st.col(acc)); p.end(rt);
+                    }
+                    end(rt, sc);
+                    continue;
+                }
                 { let (sn_, nr) = ed("cardnum", &format!("{cel} b"), "Number", rect(ix, y + pt + lab_h + 6.0, iw, big_h)); let sc = begin(rt, &sn_, nr); sn_.decor(rt, nr);
                   if let Some(l) = sn_.line(&f.s_big, &c.1, iw, big_h, 0.0) { gfx::text(rt, &l, ix, y + pt + lab_h + 6.0, sn_.col(gfx::c_text())); } end(rt, sc); }
                 { let p = part("cardnote", &format!("{cel} p"), "Note", rect(ix, y + head - 20.0, iw, lu(19.6)), 0.0);
@@ -110,8 +135,21 @@ impl Home {
                 if let Some((i, t, small)) = c.4 {
                     let (bw, bh) = (gfx::width(if small { &f.s_btn } else { &f.body }, t, 0.0) + if small { 30.0 } else { 34.0 }, if small { 34.2 } else { 42.4 });
                     let p = part("cardbtn", &format!("{cel} button"), t, sn(rect(ix, cy + 10.0, bw, bh)), 12.0);
-                    btn(&mut hits, t, ix, cy + 10.0, small, Hit::SysBtn(i));
+                    btn(&mut hits, t, ix, cy + 10.0, small, if i == 1 && many { Hit::Drive(shown) } else { Hit::SysBtn(i) });
                     p.end(rt);
+                }
+                if many && one && c.4.is_some_and(|b| b.0 == 1) { // the drive letters, at the right of the label's line
+                    let used = gfx::width(&f.s_label, &c.0.to_uppercase(), lab_ls) + 8.0;
+                    let right = x + cw - 10.0;
+                    let pw = ((right - ix - used) / drives.len() as f32).min(22.0); // (a narrow card: tighter, and without the colon)
+                    for (i, d) in drives.iter().enumerate() {
+                        let pr_ = sn(rect(right - (drives.len() - i) as f32 * pw, y + pt + lab_h / 2.0 - 9.0, pw - 1.0, 18.0));
+                        let t = if pw < 18.0 { d.get("d").str().trim_end_matches(':') } else { d.get("d").str() };
+                        let (on, hot) = (i == shown, hv == Some(Hit::DrivePick(i)));
+                        hits.push((pr_, Hit::DrivePick(i)));
+                        if on || hot { gfx::fill(rt, pr_, 6.0, hex(if hot { "#ffffff1a" } else { "#ffffff0d" }, 1.0)); }
+                        if let Some(l) = gfx::line(&f.g_tiny, t, 40.0, lu(16.8), 0.0) { gfx::text(rt, &l, pr_.left + (pr_.right - pr_.left - l.width) / 2.0, pr_.top + (18.0 - lu(16.8)) / 2.0, if on { acc } else { gfx::c_dim() }); }
+                    }
                 }
                 end(rt, sc);
             }

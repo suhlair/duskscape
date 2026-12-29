@@ -26,6 +26,9 @@ What it changes on your PC
   - The Tweaks page changes Windows settings ONLY when you click one, each in plain
     words with what it costs, an Undo on each and "Undo everything duskscape. changed".
     A few ask Windows for permission (the normal "Yes/No" box) first.
+  - "Mouse cursor" (Settings > General, off until you pick one) changes Windows' own
+    mouse cursor, for your account only. "Off" brings back the one you had, and so does
+    removing duskscape.
   - "Start with Windows" (Settings > General, off until you switch it on)
     puts one shortcut called "duskscape." in your own Windows Startup folder. Switching
     it off deletes that shortcut.
@@ -38,8 +41,9 @@ What goes online (nothing else does; the first three are off until you turn them
   - Lyrics (Settings > Music): the playing song's name and artist go to LRCLIB.
   - The weather widget on Home: the town you typed goes to Open-Meteo.
   - "Tell me when there's a new version": asks GitHub for the newest version's number when duskscape. starts, then once
-    a day. It never downloads or installs anything. On from the start: turn it off in the first setup, with the x on
-    the notice, or in Settings > General.
+    a day. This notice is on from the start: turn it off in the first setup, with the x on the notice, or in
+    Settings > General. Nothing is downloaded until you click Update. Then the new setup file comes from GitHub, and
+    duskscape. opens it only if it carries our own update stamp (not the Windows signature mentioned above).
   No account, no tracking, no ads. It never reads Spotify's login or files.
 
 What it never does
@@ -48,7 +52,9 @@ What it never does
 
 Where its files are, and removing it
   Everything lives in one folder: %LOCALAPPDATA%\Programs\duskscape (paste that into File
-  Explorer). data\ inside it holds YOUR settings, notes, covers and logs.
+  Explorer). data\ inside it holds YOUR settings, notes, covers and logs. If you use
+  a video much bigger than your screen, a smaller copy of it is kept there too (all copies
+  together at most 1 GB).
 
   To remove duskscape.: Windows Settings > Apps > Installed apps > duskscape. > Uninstall.
     - It closes duskscape., brings the Windows taskbar back and deletes duskscape.'s files.
@@ -63,4 +69,5 @@ Where its files are, and removing it
     - its line in Windows' Installed apps
     - the theme file type, if you switched that on
     - short-lived scratch files in your Windows temp folder
+    - your account's mouse cursor setting, if you picked a cursor
     - whatever you ask the Tweaks page to change in Windows

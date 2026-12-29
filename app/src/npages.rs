@@ -41,6 +41,9 @@ const WBEAT: [(&str, &str); 4] = [("", "Off"), ("glow", "Glow"), ("zoom", "Zoom"
 const WASCII: [(&str, &str); 3] = [("", "Off"), ("still", "Still"), ("flicker", "Flicker")];
 const WDUST: [(&str, &str); 6] = [("", "Off"), ("dust", "Dust"), ("snow", "Snow"), ("bokeh", "Bokeh"), ("rain", "Rain"), ("stars", "Stars")];
 const WINK: [(&str, &str); 4] = [("", "Off"), ("water", "In water"), ("bubble", "Bubbles"), ("edge", "Edge light")];
+const WLIVE: [(&str, &str); 7] = [("", "Off"), ("tide", "Tide"), ("veil", "Veil"), ("lantern", "Lantern"), ("dune", "Dune"), ("mist", "Mist"), ("orbit", "Orbit")];
+const WLIVE2: [(&str, &str); 6] = [("halo", "Halo"), ("strand", "Strand"), ("ribbon", "Ribbon"), ("molten", "Molten"), ("petal", "Petal"), ("nacre", "Nacre")];
+const WLIVEC: [(&str, &str); 2] = [("own", "Its own"), ("cover", "Album cover")];
 const WINKC: [(&str, &str); 3] = [("silver", "Silver and gold"), ("cover", "Album cover"), ("change", "Changing")];
 const WRINGS: [(&str, &str); 4] = [("", "Off"), ("silk", "Silk"), ("chrome", "Chrome"), ("bars", "Bars")];
 const WRSHAPE: [(&str, &str); 2] = [("bands", "Full bands"), ("lines", "Lines")];
@@ -65,11 +68,12 @@ fn mix(a: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { a: a.a * t, ..a
 
 pub struct Pages {
     pub set: crate::nsettings::Settings, sect: usize, trail: Vec<(usize, f32)>, more_on: bool, fps: TextField, fps_on: bool, // Settings: its lists (nsettings.rs), the page open (ncustom.rs PAGES), the ones behind it and where they stood, "More" unfolded, the frame rate being typed
+    pub(super) catch: Option<usize>, // Settings > Page keys: waiting for this line's key to be pressed
     pub find: TextField, pub find_on: bool, // Settings' (and Tweaks') search box, and whether it has the keys
     for_page: String, scroll: f32, scroll_max: f32, pub fly: f32, // fly: look switch "flyinpages" (0: off; nhome sets it before each draw)
     fonts: Option<Fonts>, spots: Vec<(D2D_RECT_F, Hit)>, pub mouse: Option<(f32, f32)>, down: Option<Hit>, hov_was: Option<Hit>,
     mine: Option<(String, String)>,        // (the eight more themes) the colours from before the first pick, for "Back to my colours"
-    bright: [Slider; 7], bright_sent: Instant, later: Vec<Action>, // Album background's brightness, and the keyboard lights': sent while dragged (~12 a second), and when let go, with the next frame
+    bright: [Slider; 8], bright_sent: Instant, later: Vec<Action>, // Album background's brightness, and the keyboard lights': sent while dragged (~12 a second), and when let go, with the next frame
     mode: usize, tw_at: f32, tweaks: J, apps: J, tips: J, pc: String, start: J, asked_apps: bool, asked_start: bool,
     more: bool, open: HashSet<String>, result: String, // Tweaks: "More" unfolded; the tweaks showing their Details; how the last change went
     picks: J, note: String, skip: HashSet<String>, // "Check my PC": what it found (Null: not asked, Bool: checking), what to do first, and the ones unticked
@@ -77,14 +81,14 @@ pub struct Pages {
     tick: HashSet<String>, sure: Option<(Hit, Instant)>, // the ticked apps; a button waiting for its second click (3s)
     presets: Vec<(String, String)>, saving: Option<(Instant, bool)>, // your own saved looks (id, name); one being saved, since when, and is it in the list yet
     ready: Vec<Option<(gfx::Px, Option<ID2D1Bitmap>)>>, // the READY themes' pictures, then your presets': asked for when Settings > Themes opens, let go with the page
-    waiting: Option<J>, shot: Option<(gfx::Px, Option<ID2D1Bitmap>)>, undo_ok: bool, undo_days: u64, on_pic: bool, assoc: Option<bool>, // (undo_days: how long ago that look was kept) Settings > Themes: (assoc: theme files open with duskscape.) a theme being looked at before it is used (the hub's /theme/check), its screenshot; a theme was used (Put my old look back)
+    waiting: Option<J>, shot: Option<(gfx::Px, Option<ID2D1Bitmap>)>, undo_ok: bool, undo_days: u64, on_pic: bool, cursors: String, assoc: Option<bool>, // (undo_days: how long ago that look was kept) Settings > Themes: (assoc: theme files open with duskscape.) a theme being looked at before it is used (the hub's /theme/check), its screenshot; a theme was used (Put my old look back)
 }
 impl Pages {
     pub fn new() -> Pages {
         let mut fps = TextField::new("Other"); fps.max = 3;
-        Pages { set: crate::nsettings::Settings::new(), sect: 0, trail: vec![], more_on: false, fps, fps_on: false, find: TextField::new("Search settings"), find_on: false, for_page: String::new(), scroll: 0.0, scroll_max: 0.0, fly: 0.0, fonts: None, spots: vec![], mouse: None, down: None, hov_was: None, mine: None,
+        Pages { set: crate::nsettings::Settings::new(), sect: 0, trail: vec![], more_on: false, fps, fps_on: false, find: TextField::new("Search settings"), find_on: false, catch: None, for_page: String::new(), scroll: 0.0, scroll_max: 0.0, fly: 0.0, fonts: None, spots: vec![], mouse: None, down: None, hov_was: None, mine: None,
             mode: 0, tw_at: 0.0, tweaks: J::Null, apps: J::Null, tips: J::Null, pc: String::new(), start: J::Null, asked_apps: false, asked_start: false, more: false, open: HashSet::new(), result: String::new(),
-            on_pic: false, picks: J::Null, note: String::new(), skip: HashSet::new(), was_on: None, tick: HashSet::new(), sure: None, bright: [Slider::new(0.5), Slider::new(0.78), Slider::new(0.52), Slider::new(0.5), Slider::new(0.475), Slider::new(0.17), Slider::new(0.5)], bright_sent: Instant::now(), later: vec![], presets: vec![], saving: None, ready: vec![], waiting: None, shot: None, undo_ok: false, undo_days: 0, assoc: None }
+            on_pic: false, picks: J::Null, note: String::new(), skip: HashSet::new(), was_on: None, tick: HashSet::new(), sure: None, bright: [Slider::new(0.5), Slider::new(0.78), Slider::new(0.52), Slider::new(0.5), Slider::new(0.475), Slider::new(0.17), Slider::new(0.5), Slider::new(0.5)], bright_sent: Instant::now(), later: vec![], presets: vec![], saving: None, ready: vec![], waiting: None, shot: None, undo_ok: false, undo_days: 0, cursors: String::new(), assoc: None }
     }
     pub fn forget(&mut self) { self.set.forget(); for s in self.ready.iter_mut().chain(std::iter::once(&mut self.shot)).flatten() { s.1 = None; } }
     fn ask(what: &str, path: &str) -> Action { Action::Ask(format!("p:{what}"), path.into(), false) }
@@ -163,6 +167,7 @@ impl Pages {
             "reset" => { self.undo_ok = true; out.push(Action::Toast("Back to duskscape.'s default look".into())); }
             "undone" => { self.undo_ok = false; self.undo_days = 0; out.push(Action::Toast("Your old look is back".into())); }
             "assoc" => { self.assoc = Some(j.get("on").truthy()); }
+            "cursors" => { if !j.is_obj() { return vec![Action::Toast("Couldn't change the mouse cursor".into())]; } self.cursors = j.get("on").str().into(); if !j.get("bad").str().is_empty() { out.push(Action::Toast(format!("Couldn't change the mouse cursor: {}", j.get("bad").str()))); } } // (which is on, as Windows has it now)
             "waiting" => { if !j.get("bad").str().is_empty() || !j.is_obj() { return vec![]; } self.waiting = Some(j); self.shot = None; self.show_themes(); if self.waiting.as_ref().is_some_and(|w| w.get("shot").truthy()) { out.push(Self::ask("shot", "/theme/shot")); } out.push(Action::Home("themes".into())); } // (a theme to look at: Settings > Themes shows it, with Use it / Cancel)
             "shot" => { // its screenshot, kept no bigger than the card needs (twice, for sharp screens)
                 let fit = gfx::size_of(&body).map(|(w, h)| { let k = (640.0 / w as f32).min(360.0 / h as f32).min(1.0); (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1)) });
@@ -198,6 +203,7 @@ impl Pages {
             self.ready.clear();
             if page == "custom" { out.extend(self.set.show()); }
             if page == "custom" { out.push(Self::ask("canundo", "/theme/undo")); } // (is a look from before a theme kept? also after a restart)
+            if page == "custom" { out.push(Self::ask("cursors", "/cursors")); } // (Windows' own mouse settings may have changed it since)
             if page == "custom" && self.assoc.is_none() { out.push(Self::ask("assoc", "/theme/assoc")); } // (are theme files opened by duskscape.? Windows' own answer)
             if page == "tweaks" { out.push(Self::ask("tweaks", "/tweaks")); if self.tips == J::Null { self.tips = J::Arr(vec![]); out.push(Self::ask("advice", "/tweaks/advice")); } }
         }
@@ -268,7 +274,7 @@ impl Pages {
     pub fn typing(&self) -> bool { self.find_on || self.set.city_on || self.fps_on }
     pub fn blink(&self) -> bool { if self.set.city_on { self.set.city.blink() } else if self.fps_on { self.fps.blink() } else { self.find.blink() } }
     // pressed beside everything on the page: what was being typed is saved. True: draw again
-    pub fn blur(&mut self) -> bool { let was = self.typing(); self.find_on = false; self.fps_done(); let a = self.set.leave(); self.later.extend(a); was }
+    pub fn blur(&mut self) -> bool { let was = self.typing() || self.catch.take().is_some(); self.find_on = false; self.fps_done(); let a = self.set.leave(); self.later.extend(a); was }
     // (each frame another page is drawn: what was typed and not saved yet is sent, Settings opens on its list again)
     pub fn left(&mut self) -> Vec<Action> {
         if self.for_page == "custom" { self.set_section(""); }
@@ -290,7 +296,7 @@ impl Pages {
     }
     pub fn wheel(&mut self, dy: f32) -> bool { let to = (self.scroll - dy).clamp(0.0, self.scroll_max); if to != self.scroll { crate::anim::nudge("pages.scroll", self.scroll - to); self.scroll = to; return true; } false }
     pub fn press(&mut self) {
-        self.down = self.hover(); self.set.mouse = self.mouse; self.set.press();
+        self.catch = None; self.down = self.hover(); self.set.mouse = self.mouse; self.set.press();
         if self.down != Some(Hit::Fps) { self.fps_done(); }
         else if let Some((x, y)) = self.mouse { let first = !self.fps_on; self.fps_on = true; self.fps.on_mouse(Mouse::Down, x, y, false); if first { self.fps.select_all(); } }
         self.find_on = self.down == Some(Hit::Find);
@@ -300,6 +306,7 @@ impl Pages {
     fn bright_save(&self, n: usize) -> Vec<Action> { let (k, v) = self.bright_value(n); vec![save(&[(k, v)]), Action::Redraw] }
     fn bright_value(&self, n: usize) -> (&'static str, J) { // (1: the keyboard lights', 10..100 percent)
         let v = self.bright[n].value as f64;
+        if n == 7 { return ("animSpeed", J::Str(ncustom::speed_at(v))); } // (7: the animations', the same way)
         if n == 6 { return ("wallSpeed", J::Str(ncustom::speed_at(v))); } // (6: the video's or GIF's speed, 0.25x .. 4x, its own in the middle)
         if n == 5 { return ("wallAsciiSize", J::Num((6.0 + v * 18.0).round())); } // (5: how big the background's letters are, 6..24)
         if n == 4 { return ("wallDim", J::Num((v * 80.0).round())); } // (4: how much darker the wallpaper is drawn, 0..80 percent)
@@ -363,6 +370,9 @@ impl Pages {
                 "tcancel" => { self.waiting = None; self.shot = None; vec![Action::Send("p:none".into(), "/theme/cancel".into(), "{}".into()), Action::Redraw] }
                 "tundo" => match crate::gfx::confirm(&mut self.sure, Hit::Btn(b, 0), 3.0) { 0 => vec![], 1 => vec![Action::Redraw], _ => vec![Action::Dialog("tundo".into(), String::new()), Action::Redraw] }, // (asked twice: the look on screen now is not kept)
                 "assoc" => { let on = self.assoc != Some(true); self.assoc = Some(on); vec![Action::Ask("p:assoc".into(), format!("/theme/assoc/{}", if on { "on" } else { "off" }), true), Action::Redraw] } // (flipped at once; the hub's answer is the truth)
+                "curoff" => vec![Action::Ask("p:cursors".into(), format!("/cursors/{}", &b[3..]), true)],
+                "curpack" => crate::hub::cursors::PACKS.get(n as usize).map(|p| Action::Ask("p:cursors".into(), format!("/cursors/{}", p.0), true)).into_iter().collect(),
+                "curown" => vec![Action::Dialog("curown".into(), String::new())],
                 "edit" => vec![Action::EditLook],
                 "twsave" => { // everything that is on and is not simply how Windows comes, whoever set it
                     let on: Vec<J> = self.tweaks.arr().iter().filter(|t| t.get("on").truthy() && !t.get("gone").truthy() && t.get("by").str() != "windows").map(|t| t.get("id").clone()).collect();

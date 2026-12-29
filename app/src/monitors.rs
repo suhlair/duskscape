@@ -45,12 +45,12 @@ impl Screen {
         if self.work.b < self.full.b { Rect { l: self.full.l, t: self.work.b, r: self.full.r, b: self.full.b } }
         else { Rect { l: self.full.l, t: self.full.b - BAR_HEIGHT * self.dpi / 96, r: self.full.r, b: self.full.b } }
     }
-    // Where the main screen (and, with false, another monitor's backdrop) goes: the whole monitor (duskscape.'s taskbar on) or the part above Windows' taskbar, but never
+    // Where the main screen (and, with false, another monitor's backdrop) goes: the whole monitor (duskscape.'s taskbar on; for a backdrop: one that hides) or the part above Windows' taskbar, but never
     // exactly the whole monitor: one pixel short, under the taskbar. Windows ("Optimizations for windowed games") took a
     // window filling the monitor for a full-screen game and switched G-Sync on and off as duskscape. came and went, and a
     // 270 Hz monitor lost its picture for a second each time.
     fn main(&self, full: bool) -> Rect {
-        let mut r = if full || edge() != 0 { self.full } else { self.work };
+        let mut r = if full || edge() != 0 || BAR_ON.load(Relaxed) && BAR_HIDES.load(Relaxed) { self.full } else { self.work };
         if r == self.full { match edge() { 1 => r.t += 1, 2 => r.l += 1, 3 => r.r -= 1, _ => r.b -= 1 } } // (the missing pixel is under the taskbar, whichever side that is)
         r
     }
@@ -87,6 +87,19 @@ fn monitors_now() -> Vec<Screen> {
     list.sort_by_key(|(primary, s)| (!*primary, s.full.l, s.full.t));
     list.into_iter().map(|(_, s)| s).collect()
 }
+// how often each of them shows a new picture, for what moves in the background there (nwall.rs)
+fn read_rates(list: &[Screen]) {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+    for (i, s) in list.iter().enumerate() {
+        let mut m = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let ok = unsafe { EnumDisplaySettingsW(windows::core::PCWSTR(s.name.as_ptr()), ENUM_CURRENT_SETTINGS, &mut m) }.as_bool();
+        nwall::set_hz(i, if ok { m.dmDisplayFrequency } else { 0 });
+    }
+}
+
+// A bar that slides away, one per monitor (main.rs, the tick). at: 0 fully up, 1 fully away; away: where it is heading; left: since when the mouse is off it (it goes a moment later)
+#[derive(Default)] struct Slide { at: f32, away: bool, left: Option<Instant> }
+impl Slide { fn moving(&self) -> bool { self.at != self.away as u8 as f32 } fn up(&mut self) { self.away = false; self.left = None; } }
 
 // ---- the real Windows taskbar: only ever hidden or shown, never changed ----
 fn windows_taskbars() -> Vec<isize> {
@@ -124,8 +137,8 @@ fn settle_area(windows_bar: bool) {
         if LAST_WAY.swap(way, Relaxed) == way && now - LAST.load(Relaxed) < 3000 { return; } // (should Explorer keep setting it back: no tug of war)
         if unsafe { SetPropW(tray, mark.as_ptr(), THICK.load(Relaxed) | thick() << 8) } == 0 { return; } // (no mark, no move: nothing would put it back after a crash)
     } else { LAST_WAY.store(0, Relaxed); unsafe { RemovePropW(tray, mark.as_ptr()) }; }
-    for (i, s) in monitors_now().into_iter().enumerate() {
-        let want = if !own { s.windows_area(was.0 as i32) } else if hides && i == MAIN_AT.load(Relaxed) { s.full } else { s.free(side) }; // (only duskscape.'s own screen's bar hides)
+    for s in monitors_now() {
+        let want = if !own { s.windows_area(was.0 as i32) } else if hides { s.full } else { s.free(side) };
         if want == s.work || !own && !(s.work.b > want.b || (0..=3).any(|n| s.work == s.without(n, was.1))) { continue; } // (only what duskscape. moved is put back)
         LAST.store(now, Relaxed);
         let ok = unsafe { SystemParametersInfoW(0x002F, 0, &want as *const Rect as *mut i32, 0) }; // SPI_SETWORKAREA: the monitor this rectangle is on

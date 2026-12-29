@@ -18,17 +18,18 @@ fn lines_of(apps: usize, games: usize, folder: usize, most: usize) -> Vec<Vec<us
 
 impl Home {
     pub(super) fn edgy(&self) -> bool { panels(&self.s) }
-    fn picture(&self) -> bool { self.s.get("layout").str() == "picture" }
+    pub(super) fn picture(&self) -> bool { self.s.get("layout").str() == "picture" }
     pub(super) fn edge_home(&self) -> bool { self.page == "home" && self.edgy() && !self.sings() && !self.resting } // (karaoke has the whole page, as in the other layouts)
     pub(super) fn panel_col(&self) -> D2D1_COLOR_F { panel_col(&self.s) }
     // look switch "flyin": each part comes in from past its own edge, `i` steps after the first; else it only settles. How far it still is, 0..1
     fn edge_off(&self, i: usize) -> f32 {
         let came = self.edge_came(i); if !self.picture() { return came; }
-        let low = i == 2; let on = self.editor.on || if low { !self.search.open && (self.peek.1 || matches!(self.hover, Some(Hit::App(_) | Hit::Game(_) | Hit::Folder))) } else { self.peek.0 || self.seek_drag || self.vol_drag.is_some() || matches!(self.menu, Some((Menu::Power | Menu::Song | Menu::Queue, _))) || matches!(self.hover, Some(Hit::Cover | Hit::Page(_) | Hit::Tab | Hit::Power)) };
+        let low = i == 2; let on = self.editor.on || self.tour.open() || if low { !self.search.open && (self.peek.1 || matches!(self.hover, Some(Hit::App(_) | Hit::Game(_) | Hit::Folder | Hit::File(_) | Hit::MoreFiles))) } else { self.peek.0 || self.seek_drag || self.vol_drag.is_some() || matches!(self.menu, Some((Menu::Power | Menu::Song | Menu::Queue, _))) || matches!(self.hover, Some(Hit::Cover | Hit::Page(_) | Hit::Tab | Hit::Power)) };
         came.max(1.0 - crate::anim::to(("home.peek", low), if on { 1.0 } else { 0.0 }, 0.26))
     }
     // layout Picture: is the mouse at the top or at the apps' side (once a panel is out, anywhere on it)? Asked at every move of the mouse; true if that changed
     pub(super) fn peeks(&mut self) -> bool {
+        if matches!(self.menu, Some((Menu::Tile, _))) { return false; } // (a tile's or a part's menu is up: the panels stay as they were)
         let w = self.css(self.window.scale_factor() as f32).0;
         let hides = self.bottom_pad == 0.0 && self.pads[1] == 0.0 && self.has("taskbar");
         let strip = if hides && crate::edge() == 1 { crate::thick() as f32 + 28.0 } else { 28.0 }; // (a taskbar that hides at the top comes out under the mouse: the panel opens on the way off it too)
@@ -142,15 +143,17 @@ impl Home {
 
         // ---- the apps, the games and the folder, on the right side (or the left) ----
         let list = |key: &str| self.home.get(key).arr().iter().map(|a| (a.get("id").str().to_string(), a.get("name").str().to_string())).collect::<Vec<_>>();
-        let apps = list("apps"); let games = if self.off("games") { vec![] } else { list("games") };
+        let apps = if self.gone("apps") { vec![] } else { list("apps") }; let mut files = if self.off("files") { vec![] } else { list("files") };
+        if files.len() > 6 { let n = files.len(); if self.all_files { files.push((String::new(), "Less".into())); } else { files.truncate(5); files.push((String::new(), format!("+{}", n - 5))); } } // (the panel is small: six of them, the last one opens the rest)
+        let games = if self.off("games") { vec![] } else { list("games") };
         let folder = if self.off("folders") { String::new() } else { self.home.get("folders").at(0).get("name").str().to_string() };
         let (side, air) = if self.picture() { (match self.s.get("tileSize").str() { "s" => 40.0, "m" => 48.0, _ => 56.0 }, 9.0) } else { (edge_side(&self.s), 6.0) }; // (Edge: always there, so smaller than Picture's; air: round each icon)
         let side = side * if h < 800.0 { 0.84 } else { 1.0 }; // (a small screen: a little smaller, so more of the picture stays)
         let (step, gap) = (side + 2.0 * air, 21.0); // (gap: round the thin line between the apps, the games and the folder)
         let (left, top, foot) = (on_left(), if on_left() { 142.0 } else { 119.0 }, ph - ROUND - 12.0); // (room for it: under the corner's panel and its hollow corner, over the taskbar)
         let most = ((foot - top - 2.0 * gap - 28.0) / step).floor().max(1.0) as usize;
-        let cols = lines_of(apps.len(), games.len(), !folder.is_empty() as usize, most); if cols.is_empty() { self.apps_w = 0.0; return; }
-        let kind = |i: usize| if i < apps.len() { 0 } else if i < apps.len() + games.len() { 1 } else { 2 };
+        let cols = lines_of(apps.len(), games.len(), !folder.is_empty() as usize + files.len(), most); if cols.is_empty() { self.apps_w = 0.0; return; }
+        let kind = |i: usize| if i < apps.len() { 0 } else if i < apps.len() + games.len() { 1 } else if i < apps.len() + games.len() + !folder.is_empty() as usize { 2 } else { 3 };
         let long = |v: &[usize]| v.len() as f32 * step + v.windows(2).filter(|p| kind(p[0]) != kind(p[1])).count() as f32 * gap;
         let pht = cols.iter().map(|v| long(v)).fold(0.0, f32::max) + 28.0; let pw = cols.len() as f32 * step + 2.0 * air;
         self.apps_w = pw; let out = (pw + 40.0) * self.edge_off(2);
@@ -163,12 +166,14 @@ impl Home {
             let (x, mut y) = (if left { r.right - air - (n + 1) as f32 * step } else { r.left + air + n as f32 * step }, (r.top + r.bottom - long(col)) / 2.0);
             for (j, &i) in col.iter().enumerate() {
                 if j > 0 && kind(col[j - 1]) != kind(i) { gfx::fill(rt, sn(rect(x + step * 0.24, y + gap / 2.0, step * 0.52, 1.0)), 0.0, hex("#ffffff24", 1.0)); y += gap; }
-                let (hit, g, el, id, name) = match kind(i) { 0 => (Hit::App(i), "apptile", "#apps", &apps[i].0, &apps[i].1), 1 => { let i = i - apps.len(); (Hit::Game(i), "gametile", "#games", &games[i].0, &games[i].1) } _ => (Hit::Folder, "folderbtn", "#folders", &folder, &folder) };
+                let (hit, g, el, id, name) = match kind(i) { 0 => (Hit::App(i), "apptile", "#apps", &apps[i].0, &apps[i].1), 1 => { let i = i - apps.len(); (Hit::Game(i), "gametile", "#games", &games[i].0, &games[i].1) } 2 => (Hit::Folder, "folderbtn", "#folders", &folder, &folder),
+                    _ => { let i = i - apps.len() - games.len() - !folder.is_empty() as usize; (if files[i].0.is_empty() { Hit::MoreFiles } else { Hit::File(i) }, "apptile", "#files", &files[i].0, &files[i].1) } };
                 let el = if hit == Hit::Folder { "#folders .pill".to_string() } else { format!("{el} > [data-id=\"{id}\"]") };
                 let (st, tr) = crate::neditor::spot(rt, styles, ed_spots, g, &el, name, rect(x, y, step, step)); let sc = crate::neditor::begin(rt, &st, tr); st.decor_r(rt, tr, 14.0); hits.push((st.vis(tr), hit));
                 let lit = fr.ht_of(hit); if lit > 0.0 { gfx::fill(rt, tr, 14.0, hex("#ffffff14", lit)); tip = tip.or((hv == Some(hit)).then(|| (y + step / 2.0, name.clone()))); }
                 let ir = sn(rect(x + air, y + air + fr.lift(hit), side, side));
                 if hit == Hit::Folder { gfx::svg(rt, FOLDER, ir.left + side * 0.14, ir.top + side * 0.14, side * 0.72, st.col(acc)); }
+                else if hit == Hit::MoreFiles { if let Some(l) = gfx::line(&f.g_name, name, step, 20.0, 0.0) { gfx::text(rt, &l, x + (step - l.width) / 2.0, (ir.top + ir.bottom - 20.0) / 2.0, gfx::c_text()); } }
                 else if let Some(Some((b, _))) = self.icons.get(id) { if kind(i) == 1 { gfx::draw_rounded(rt, b, ir, 9.0); } else { gfx::draw(rt, b, ir, 1.0); } }
                 crate::neditor::end(rt, sc); y += step;
             }
@@ -181,33 +186,49 @@ impl Home {
 }
 impl Home {
     // layout Picture at rest: the time, the date and the song in the bottom left corner, on a soft shade so they read on a bright picture
-    fn small_words(&self, rt: &ID2D1RenderTarget, f: &Fonts, ph: f32, styles: &J, on: f32) {
-        if on <= 0.0 { return; }
+    fn small_words(&mut self, rt: &ID2D1RenderTarget, f: &Fonts, ph: f32, styles: &J, on: f32) {
+        self.corner.clear();
+        if on <= 0.0 || self.off("corner") { return; }
         let made = |f: &Font, weight: i32, size: f32| crate::neditor::made(&f.family, weight, size).unwrap_or_else(|| f.clone());
         let now = local_time(); let (title, artist) = (self.song.get("title").str(), self.song.get("artist").str());
         let song = if self.off("music") || title.is_empty() { String::new() } else if artist.is_empty() { title.to_string() } else { format!("{title}  \u{b7}  {artist}") };
         let lines = [("songtitle", "#hero-np .np-title", song, made(&f.body, 500, 14.0), 22.0, gfx::c_text()), ("bigdate", "#date", date_text(&now), made(&f.body, 500, 14.0), 22.0, soft()), ("bigclock", "#clock", clock_text(&now, self.s.get("clock24").truthy()), made(&f.clock, 600, 40.0), 50.0, gfx::c_text())];
         if lines.iter().all(|l| l.2.is_empty() || crate::neditor::Sty::of(styles, l.0, l.1).hidden()) { return; } // (no words: no shade either)
         gfx::radial(rt, rect(0.0, ph - 260.0, 620.0, 260.0), 90.0, ph - 40.0, 520.0, 220.0, rgba(0, 0, 0, 0.5 * on), 1.0);
-        let mut y = ph - 26.0;
+        let (mut y, mut seen) = (ph - 26.0, vec![]);
         for (g, el, t, font, lh, col) in lines {
             let st = crate::neditor::Sty::of(styles, g, el); if t.is_empty() || st.hidden() { continue; }
-            y -= st.lh(&font, lh); if let Some(l) = st.line(&font, &t, 460.0, lh, 0.0) { gfx::text(rt, &l, 30.0, y + 1.0, rgba(0, 0, 0, 0.55 * on)); gfx::text(rt, &l, 30.0, y, a(st.col(col), on)); }
+            y -= st.lh(&font, lh); if let Some(l) = st.line(&font, &t, 460.0, lh, 0.0) { seen.push((rect(20.0, y, l.width + 20.0, st.lh(&font, lh)), if g == "songtitle" { "music" } else { "clock" })); gfx::text(rt, &l, 30.0, y + 1.0, rgba(0, 0, 0, 0.55 * on)); gfx::text(rt, &l, 30.0, y, a(st.col(col), on)); }
         }
+        self.corner = seen;
     }
 }
 // the two layouts whose parts are panels on the screen's edges (also asked by the search and the taskbar)
 pub(super) fn edge_side(s: &J) -> f32 { match s.get("tileSize").str() { "s" => 28.0, "m" => 34.0, _ => 42.0 } } // layout Edge: its app icons
 fn on_left() -> bool { crate::edge() == 3 } // (a taskbar on the right has that side: the apps go to the other)
 pub fn panels(s: &J) -> bool { matches!(s.get("layout").str(), "edge" | "picture") }
+// how much of the dots' room beside the power button is open, from how far down they are (0..1): a little ahead of them, so they never stand outside the panel
+pub(super) fn dots_room(nav: f32) -> f32 { nav * (2.0 - nav) }
 // ...and their pages with words right on the picture darken it: the taskbar has to as well, or a clear one shows as a lighter strip
-pub fn dims(s: &J, page: &str) -> bool { panels(s) && !matches!(page, "" | "home" | "media") }
+// (by your own layout, not Shuffle favourites' pick of the moment: Settings and the other pages got twice as bright or dark at each pick)
+pub fn dims(s: &J, page: &str) -> bool { let own = s.get("layoutOwn"); matches!(if own.is_str() { own } else { s.get("layout") }.str(), "edge" | "picture") && !matches!(page, "" | "home" | "media") }
 // the panels' colour: the background colour, dimmed until white words show on it, as the taskbar's own colour is (nbar.rs)
 pub fn panel_col(s: &J) -> D2D1_COLOR_F { let b = s.get("bg").str(); if b.len() < 7 { return hex("#0c0c0f", 1.0); } hex(&format!("#{}", gfx::readable(&b[1..7])), 1.0) }
 
 #[cfg(test)]
 mod tests {
-    use super::lines_of;
+    use super::{dims, dots_room, lines_of, J};
+    #[test]
+    fn shuffle_keeps_the_pages_as_bright() {
+        let d = |s: &str, page: &str| dims(&J::parse(s), page);
+        assert!(d(r#"{"layout":"edge"}"#, "custom") && !d(r#"{"layout":"edge"}"#, "home") && !d(r#"{"layout":"stage"}"#, "custom"));
+        assert!(d(r#"{"layout":"stage","layoutOwn":"edge"}"#, "custom") && !d(r#"{"layout":"picture","layoutOwn":"stage"}"#, "custom"));
+    }
+    #[test]
+    fn the_panel_opens_ahead_of_the_dots() {
+        assert_eq!((dots_room(0.0), dots_room(1.0)), (0.0, 1.0));
+        for i in 1..100 { let n = i as f32 / 100.0; assert!(dots_room(n) > n && dots_room(n) < 1.0); }
+    }
     #[test]
     fn tiles_fit_the_bottom_panel() {
         assert!(lines_of(0, 0, 0, 10).is_empty());
