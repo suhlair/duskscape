@@ -5,7 +5,7 @@ use super::util::*;
 use super::{data, games, script, st, WALKED};
 use crate::json::J;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{sync::Mutex, time::{Duration, Instant}};
 
 
@@ -139,15 +139,16 @@ pub fn run_tweaks(args: &[&str]) -> String {
 extern "system" { fn LCMapStringW(locale: u32, flags: u32, src: *const u16, len: i32, dst: *mut u8, size: i32) -> i32; }
 struct Proc { id: u32, parent: u32, exe: String, name: String, mem: f64 } // exe: the file name as Windows gives it, name: as shown
 fn running() -> Vec<Proc> {
-    let mut size = 2usize << 20; // (550 programs take 1.4 MB; one too small costs a second read)
+    static SIZE: AtomicUsize = AtomicUsize::new(1 << 19); let mut size = SIZE.load(Relaxed); // (550 programs take 1.4 MB; one too small costs a second read, so what the last one took is remembered)
     for _ in 0..6 {
         let mut b = vec![0u8; size]; let mut got = 0u32;
         let r = unsafe { NtQuerySystemInformation(5, b.as_mut_ptr(), b.len() as u32, &mut got) };
         if r >= 0 {
+            SIZE.store(got as usize + (1 << 16), Relaxed);
             let mut l = read_procs(&b, b.as_ptr() as usize);
             l.sort_by_cached_key(|p| { // by name as Windows sorts words (capitals the same), then by number
-                let (w, mut k): (Vec<u16>, _) = (p.name.encode_utf16().collect(), vec![0u8; 4096]);
-                let n = unsafe { LCMapStringW(0x400, 0x401, w.as_ptr(), w.len() as i32, k.as_mut_ptr(), 4096) }; k.truncate(n.max(0) as usize); (k, p.id)
+                let (w, mut k): (Vec<u16>, _) = (p.name.encode_utf16().collect(), [0u8; 4096]);
+                let n = unsafe { LCMapStringW(0x400, 0x401, w.as_ptr(), w.len() as i32, k.as_mut_ptr(), 4096) }; (k[..n.max(0) as usize].to_vec(), p.id)
             });
             return l;
         }

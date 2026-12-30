@@ -56,7 +56,7 @@ pub fn cmd(line: &str) -> Option<String> {
         _ => {}
     }
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    s.get_or_insert_with(|| State { manager: None, last_key: String::new(), art_v: 0, art_hash: 0, art_until: std::time::Instant::now(), last_good: None, vols: None }).handle(line)
+    s.get_or_insert_with(|| State { manager: None, last_key: String::new(), art_v: 0, art_hash: 0, art_until: std::time::Instant::now(), last_good: None, vols: None, name: None }).handle(line)
 }
 
 fn spotify_of(m: &Manager) -> Option<Session> { m.GetSessions().ok()?.into_iter().find(|s| s.SourceAppUserModelId().is_ok_and(|a| a.to_string().to_lowercase().contains("spotify"))) }
@@ -71,12 +71,12 @@ pub fn watch(wake: std::sync::mpsc::Sender<()>) -> Option<Manager> {
         let mut h = HOOKED.lock().unwrap_or_else(|e| e.into_inner());
         let spot = spotify_of(m);
         if h.as_ref().map(|x| &x.0) == spot.as_ref() { return; } // (another program's player came or went: Spotify's is hooked already)
-        if let Some((s, a, b)) = h.take() { let _ = s.RemoveMediaPropertiesChanged(a); let _ = s.RemovePlaybackInfoChanged(b); }
+        EARS.store(false, Ordering::Relaxed); if let Some((s, a, b)) = h.take() { let _ = s.RemoveMediaPropertiesChanged(a); let _ = s.RemovePlaybackInfoChanged(b); }
         let Some(s) = spot else { return };
         let (w1, w2) = (wake.clone(), wake.clone());
-        let a = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| { let _ = w1.send(()); Ok(()) }));
-        let b = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| { let _ = w2.send(()); Ok(()) }));
-        if let (Ok(a), Ok(b)) = (a, b) { *h = Some((s, a, b)); }
+        let a = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| { news(); let _ = w1.send(()); Ok(()) }));
+        let b = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| { news(); let _ = w2.send(()); Ok(()) }));
+        if let (Ok(a), Ok(b)) = (a, b) { *h = Some((s, a, b)); news(); EARS.store(true, Ordering::Relaxed); }
     }
     let m = wait!(Manager::RequestAsync().ok()?).ok()?;
     hook(&m, &wake);
@@ -89,7 +89,14 @@ pub fn watch(wake: std::sync::mpsc::Sender<()>) -> Option<Manager> {
 use std::sync::atomic::{AtomicBool, Ordering};
 static SPOT: AtomicBool = AtomicBool::new(false);
 pub static VOLS_STALE: AtomicBool = AtomicBool::new(false);
-struct State { manager: Option<Manager>, last_key: String, art_v: u64, art_hash: u64, art_until: std::time::Instant, last_good: Option<(Vec<String>, std::time::Instant)>, vols: Option<(Vec<String>, std::time::Instant)> } // vols: the volume/mute parts, read at most every 3s (walking every audio session is dear); cleared when duskscape. changes the volume
+// Windows hands over a song's name only together with its whole cover (200 KB, copied three times), so not at every second's look: only for 3 s after Windows says something changed (Spotify can say so before the new name is there), when the song is another length, and every 30 s to be sure.
+// EARS: Windows does say so (`watch`); without that, at every look
+static EARS: AtomicBool = AtomicBool::new(false);
+static NEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn news() { NEWS.store(now_ms(), Ordering::Relaxed); }
+fn same_song(ears: bool, since_news: u64, since_read: u64, dur: (f64, f64)) -> bool { ears && since_news > 3000 && since_read < 30_000 && dur.0 == dur.1 }
+#[test] fn a_songs_name_is_asked_for_when_it_may_have_changed() { assert!(same_song(true, 4000, 5000, (200.0, 200.0))); for (e, n, r, d) in [(false, 4000, 5000, 200.0), (true, 100, 50, 200.0), (true, 40_000, 31_000, 200.0), (true, 4000, 5000, 180.0)] { assert!(!same_song(e, n, r, (200.0, d))); } }
+struct State { manager: Option<Manager>, last_key: String, art_v: u64, art_hash: u64, art_until: std::time::Instant, last_good: Option<(Vec<String>, std::time::Instant)>, vols: Option<(Vec<String>, std::time::Instant)>, name: Option<([String; 3], f64, u64)> } // name: the song's title, artist and album as last read, its length then, and when (`same_song`); vols: the volume/mute parts, read at most every 3s (walking every audio session is dear); cleared when duskscape. changes the volume
 
 impl State {
     fn session(&mut self) -> Option<Session> {
@@ -153,8 +160,6 @@ impl State {
     }
 
     fn read_song(&mut self, s: &Session) -> Option<Vec<String>> {
-        let p = wait!(s.TryGetMediaPropertiesAsync().ok()?).ok()?;
-        let (title, artist, album) = (p.Title().map(|t| t.to_string()).unwrap_or_default(), p.Artist().map(|t| t.to_string()).unwrap_or_default(), p.AlbumTitle().map(|t| t.to_string()).unwrap_or_default());
         let pb = s.GetPlaybackInfo().ok()?;
         let playing = pb.PlaybackStatus().map(|st| st == Status::Playing).unwrap_or(false);
         let can_seek = pb.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false);
@@ -164,8 +169,13 @@ impl State {
         if playing && dur > 0.0 {   // players only report their position now and then: add the time since
             if let Ok(at) = tl.LastUpdatedTime() { pos += (now_filetime() - at.UniversalTime) as f64 / 1e7; }
         }
-        let thumb = p.Thumbnail().ok();
-        let key = format!("{title}|{artist}|{album}|{}", thumb.is_some());
+        let now = now_ms(); let known = self.name.as_ref().filter(|n| self.art_v != 0 && std::time::Instant::now() >= self.art_until && same_song(EARS.load(Ordering::Relaxed), now.saturating_sub(NEWS.load(Ordering::Relaxed)), now.saturating_sub(n.2), (n.1, dur)));
+        let ([title, artist, album], thumb) = if let Some(n) = known { (n.0.clone(), None) } else {
+            let p = wait!(s.TryGetMediaPropertiesAsync().ok()?).ok()?;
+            ([p.Title(), p.Artist(), p.AlbumTitle()].map(|t| t.map(|t| t.to_string()).unwrap_or_default()), p.Thumbnail().ok())
+        };
+        let key = if known.is_some() { self.last_key.clone() } else { format!("{title}|{artist}|{album}|{}", thumb.is_some()) };
+        if known.is_none() { self.name = Some(([title.clone(), artist.clone(), album.clone()], dur, now)); }
         if key != self.last_key {   // new song (or its cover just arrived)
             self.last_key = key;
             self.art_v = 0; self.art_hash = 0;

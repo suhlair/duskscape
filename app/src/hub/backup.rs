@@ -29,7 +29,7 @@ pub fn snap(h: &Hub) -> Snap {
 }
 // None: your notes or to-dos can't be read right now (a backup without them would look whole)
 pub fn make_from(h: &Snap) -> Option<J> {
-    // the pictures in a folder, by id (the file's name without ".png"), as base64
+    // the pictures in a folder, by id (the file's name without ".png"), as base64 (J::File: looked at one by one here, read again as the backup is written)
     let s = &h.settings;
     let tiles = &h.tiles;
     // the wallpaper, Edit look's pictures and fonts first (they have their own caps); covers and icons get what is left
@@ -38,7 +38,7 @@ pub fn make_from(h: &Snap) -> Option<J> {
     let mut files = |dir: String, names: Vec<String>, ok: &dyn Fn(&str, &[u8]) -> bool, max: usize, n: usize| {
         let mut out = J::Obj(vec![]);
         for f in names { match std::fs::read(join(&[&dir, &f])) {
-            Ok(buf) if out.obj().len() < n && buf.len() <= max.min(room) && ok(&f, &buf) => { room -= buf.len(); out.put(&f, J::Str(b64(&buf))); }
+            Ok(buf) if out.obj().len() < n && buf.len() <= max.min(room) && ok(&f, &buf) => { room -= buf.len(); out.put(&f, J::file(&join(&[&dir, &f]))); }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}   // (gone from this PC too)
             _ => left_out.set(left_out.get() + 1) } }
         out
@@ -46,14 +46,14 @@ pub fn make_from(h: &Snap) -> Option<J> {
     let (pics, fonts) = (files(data("decor"), look::pics_used(s), &look::decor_bytes_ok, 8 << 20, 60), files(data("fonts"), s.get("fonts").arr().iter().map(|f| f.get("file").str().to_string()).collect(), &look::font_bytes_ok, 10 << 20, 30));
     let mut used = (DECOR_TOTAL - room) / 3 * 4;   // (base64 is a third bigger than the files)
     // the wallpaper, and the other monitors' own picture ("Their own picture")
-    let mut wall_of = |key: &str, file: &str| if s.get(key).truthy() { std::fs::read(data(file)).ok().filter(|w| w.len() <= WALL_MAX && used + w.len().div_ceil(3) * 4 <= BACKUP_MAX - (8 << 20) && look::picture_sig(s.get(key).str()).is_some_and(|sig| w.starts_with(sig))).map(|w| { let t = b64(&w); used += t.len(); obj(vec![("type", s.get(key).clone()), ("data", J::Str(t))]) }) } else { None };
+    let mut wall_of = |key: &str, file: &str| if s.get(key).truthy() { std::fs::metadata(data(file)).ok().map(|m| m.len() as usize).filter(|n| *n <= WALL_MAX && used + n.div_ceil(3) * 4 <= BACKUP_MAX - (8 << 20) && look::picture_sig(s.get(key).str()).is_some_and(|sig| top(&data(file)).starts_with(sig))).map(|n| { used += n.div_ceil(3) * 4; obj(vec![("type", s.get(key).clone()), ("data", J::file(&data(file)))]) }) } else { None };
     let (wall, wall2) = (wall_of("wallpaper", "wallpaper.img"), wall_of("wallpaper2", "wallpaper2.img"));
     let own = |k: &str| ["videos", "presets"].iter().any(|d| s.get(k).str().starts_with(&format!("{}\\", data(d))));   // (a theme's background video is duskscape.'s own file and never goes in: counted, or nobody would know)
     left_out.set(left_out.get() + [s.get("wallpaper").truthy() && wall.is_none(), s.get("wallpaper2").truthy() && wall2.is_none(), own("wallVideo"), own("wallVideo2")].into_iter().filter(|x| *x).count());
     let room_left = std::cell::Cell::new(BACKUP_MAX.saturating_sub((8 << 20) + used));   // (pictures that would push the file past what a restore takes are left out, and counted)
     let pictures = |dir: String, keep: &dyn Fn(&str) -> bool, ok: &dyn Fn(&[u8]) -> bool| {
         let mut out = J::Obj(vec![]);
-        for f in names(&dir).unwrap_or_default() { let id = f.strip_suffix(".png").unwrap_or(&f); if keep(id) { match std::fs::read(join(&[&dir, &f])) { Ok(b) => { if !is_id80(id) || !ok(&b) || out.obj().len() >= PICS_MAX { left_out.set(left_out.get() + 1); continue; } let t = b64(&b); if t.len() > room_left.get() { left_out.set(left_out.get() + 1); continue; } room_left.set(room_left.get() - t.len()); out.put(id, J::Str(t)) } Err(_) => continue } } }
+        for f in names(&dir).unwrap_or_default() { let id = f.strip_suffix(".png").unwrap_or(&f); if keep(id) { match std::fs::read(join(&[&dir, &f])) { Ok(b) => { if !is_id80(id) || !ok(&b) || out.obj().len() >= PICS_MAX { left_out.set(left_out.get() + 1); continue; } let n = b.len().div_ceil(3) * 4; if n > room_left.get() { left_out.set(left_out.get() + 1); continue; } room_left.set(room_left.get() - n); out.put(id, J::file(&join(&[&dir, &f]))) } Err(_) => continue } } }
         out
     };
     let mut b = obj(vec![("duskscapeBackup", J::Num(1.0)), ("made", J::Str(iso_now())), ("settings", s.clone()), ("apps", h.cfg.clone()), ("notes", J::Str(read_mine(&data("notes.txt"))?)),
@@ -335,9 +335,9 @@ mod tests {
             "myWidgets":[{{"name":"W","items":[{{"id":"a","t":"cal","page":"","x":1,"y":2,"w":30,"h":40}}]}}],"fonts":[{{"file":"0123456789.ttf","name":"Mine"}}],"fontAll":"Mine","favLayouts":["stage"],"favStyles":["solid"],"shuffle":"timed","shuffleMins":60,"updateCheck":false,"updateSkip":"1.2.3"}}"##,
             id("T!A"), id(&tmp), id(&d.join("v.mp4").to_string_lossy().to_lowercase()), q(basename(&exe).trim_end_matches(".exe")), q(&exe), tmp = q(&tmp), video = q(&d.join("v.mp4").to_string_lossy()))).expect("JSON").set("leagueGame", J::Bool(true));
         for (k, v) in settings::fresh().obj() { assert!(s.has(k) && (s.get(k) != v || k == "wallInk"), "{k}: give it a value here that is not its default"); }   // (the ink and a live wallpaper are never both on)
-        let b = make_from(&Snap { settings: s.clone(), cfg: J::Obj(vec![]), played: J::Null, tiles: vec![] }).unwrap();
+        let text = make_from(&Snap { settings: s.clone(), cfg: J::Obj(vec![]), played: J::Null, tiles: vec![] }).unwrap().js();   // (the files are read as it is written)
         for (f, _) in &mine { std::fs::remove_file(dir.join(f)).unwrap(); }
-        let c = clean(&J::strict(&b.js()).unwrap(), &[("Test".into(), "T!A".into())]).unwrap_or_else(|e| panic!("{e}"));
+        let c = clean(&J::strict(&text).unwrap(), &[("Test".into(), "T!A".into())]).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(c.skipped, 0);
         let mut h = crate::hub::new_hub(J::Obj(vec![]));
         assert_eq!(apply(&mut h, c), Some(true));

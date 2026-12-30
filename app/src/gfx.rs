@@ -102,55 +102,110 @@ pub fn v2(x: f32, y: f32) -> Vector2 { Vector2 { X: x, Y: y } }
 
 // The graphics card, one connection for every window's surface. Made here, not by Direct2D (CreateHwndRenderTarget): only then can memory it no longer
 // uses be handed back (`give_back`); Direct2D's own kept every picture, copy and surface once made, 15 to 30 MB of graphics memory for good.
-struct Card { d3: ID3D11Device, d2: ID2D1Device, cards: IDXGIFactory1 }
+struct Card { d3: ID3D11Device, d2: ID2D1Device, cards: RefCell<IDXGIFactory1>, tried: Cell<bool> } // (tried: `warm_video` has been asked)
 thread_local! { static CARD: RefCell<Option<Rc<Card>>> = const { RefCell::new(None) }; static CHAINS: RefCell<Vec<(usize, Option<IDXGISwapChain1>, isize, *const Card)>> = const { RefCell::new(vec![]) }; } // (CHAINS: what shows each surface's frame, by the surface (none: a see-through window's, `hand_over`), its window, and the connection it was made on: `end`)
 // What a bar's blurred glass is made with, kept for its next frame: surface, box and blur, whether this frame used it, the copy, and the smaller and smaller pictures. Made new for every frame they were a quarter of the bar's drawing time.
 // Only for a window's own surface, and gone with it (Screen's drop), so an address used again never finds an old one's
 struct Blur { key: (usize, [u32; 3]), used: bool, copy: ID2D1Bitmap, small: Vec<ID2D1BitmapRenderTarget> }
 thread_local! { static BLURS: RefCell<Vec<Blur>> = const { RefCell::new(vec![]) }; }
 fn drop_blurs(at: usize) { let _ = BLURS.try_with(|b| b.borrow_mut().retain(|b| b.key.0 != at)); }
-fn card() -> Option<Rc<Card>> {
-    if let Some(c) = CARD.with(|c| c.borrow().clone()).filter(|c| unsafe { c.d3.GetDeviceRemovedReason() }.is_ok()) { return Some(c); } // (else: the first, or it was reset)
-    let made = [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP].into_iter().find_map(|kind| unsafe { // (WARP: no graphics card that can, drawn by the processor, as Direct2D's own did)
-        let mut d = None;
-        D3D11CreateDevice(None, kind, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut d), None, None).ok()?; // (single-threaded: every window draws on the one thread. And without the graphics driver's own helper threads, 45 of them here: they took a fifth of duskscape.'s processor time for nothing)
-        let d3 = d?; let d2 = with(|g| g.d2d.cast::<ID2D1Factory1>()?.CreateDevice(&d3.cast::<IDXGIDevice>()?)).ok()?; Some(Rc::new(Card { d3, d2, cards: CreateDXGIFactory1().ok()? }))
-    });
-    BLURS.with(|b| b.borrow_mut().clear()); CARD.with(|c| *c.borrow_mut() = made.clone()); made
+// The same connection for the video player's thread (nwall.rs), once `warm_video` made it ready: one of its own costs 7 MB of graphics memory, and every frame handed over counts twice. None: not ready, or this card can't
+static VIDEO: std::sync::Mutex<Option<ID3D11Device>> = std::sync::Mutex::new(None);
+// The first video decoded on a connection holds everything drawn on it up for 15 to 25 ms (the driver sets itself up for video, 27 ms in all here; every video after it 4), and all of our windows draw on this one: so that is done ahead, with a tiny
+// made-up frame, and only when nobody sees a window of ours (nwall.rs `want`, main.rs). Any kind of video is quick after it. Costs 0.4 MB of graphics memory, only with a video as the background
+pub fn warm_video() { if let Some(c) = card() { ready(&c); } }
+fn ready(c: &Card) {
+    if c.tried.replace(true) { return; } let kind = D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
+    let Ok(turns) = c.d3.cast::<ID3D11Multithread>() else { *VIDEO.lock().unwrap() = None; return };
+    let ok = (|| unsafe {
+        let _ = turns.SetMultithreadProtected(true); // (the player's thread decodes and copies on it while the windows draw. It never touches what Direct2D sets up on the card, so Direct2D itself stays single-threaded)
+        let (d, x) = (c.d3.cast::<ID3D11VideoDevice>().ok()?, c.d3.GetImmediateContext().ok()?.cast::<ID3D11VideoContext>().ok()?); let of = D3D11_VIDEO_DECODER_DESC { Guid: kind, SampleWidth: 64, SampleHeight: 64, OutputFormat: DXGI_FORMAT_NV12 };
+        let how = crate::nh264::way(&d, &of)?; let dec = d.CreateVideoDecoder(&of, &how).ok()?;
+        let mut t = None; c.d3.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: 64, Height: 64, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_NV12, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_DECODER.0 as u32, CPUAccessFlags: 0, MiscFlags: 0 }, None, Some(&mut t)).ok()?;
+        let mut v = None; d.CreateVideoDecoderOutputView(&t?, &D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC { DecodeProfile: kind, ViewDimension: D3D11_VDOV_DIMENSION_TEXTURE2D, ..Default::default() }, Some(&mut v)).ok()?;
+        x.DecoderBeginFrame(&dec, &v?, 0, None).ok()?; x.DecoderEndFrame(&dec).ok()
+    })();
+    *VIDEO.lock().unwrap() = ok.map(|_| c.d3.clone());
+    if ok.is_none() { unsafe { let _ = turns.SetMultithreadProtected(false); } } // (no card, or one that can't: only our windows use this one, as before)
 }
-// A picture made on another connection to the graphics card (the video's, nwall.rs), drawn from where it is: the bitmap and its lock. None: `rt` is not drawn by our card (a snapshot), or the card can't
-pub fn shared(rt: &ID2D1RenderTarget, handle: usize) -> Option<(ID2D1Bitmap, IDXGIKeyedMutex)> { unsafe {
-    let c = card()?; let dc = rt.cast::<ID2D1DeviceContext>().ok()?; if dc.GetDevice().ok()? != c.d2 { return None; }
-    let mut t = None::<ID3D11Texture2D>; c.d3.OpenSharedResource(windows::Win32::Foundation::HANDLE(handle as _), &mut t).ok()?; let t = t?;
+// ...and the player has closed: what its decoder had goes back now, about 24 MB at 1920x1080, not at the next minute (asked by the player's thread. Not when another video follows: this can hold a window's drawing up for 20 ms, and the next decoder starts quicker in the memory of the last; `give_back_old` finds what stays)
+pub fn video_done() { if let Some(d) = for_video() { unsafe { if let Ok(c) = d.GetImmediateContext() { c.Flush(); } if let Ok(d) = d.cast::<IDXGIDevice3>() { d.Trim(); } } } }
+pub fn for_video() -> Option<ID3D11Device> { VIDEO.lock().unwrap().clone().filter(|d| unsafe { d.GetDeviceRemovedReason() }.is_ok()) }
+pub static CARDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // how many connections were made: at a new one a video that plays the long way round tries the short one again (nwall.rs)
+fn card_now() -> Option<Rc<Card>> { CARD.with(|c| c.borrow().clone()).filter(|c| unsafe { c.d3.GetDeviceRemovedReason() }.is_ok()) }
+// (a test: as on a PC without a graphics card that can, on this thread, or everywhere with DUSKSCAPE_WARP set)
+#[cfg(test)] thread_local! { pub static NO_CARD: Cell<bool> = Cell::new(std::env::var_os("DUSKSCAPE_WARP").is_some()); }
+#[cfg(test)] pub fn no_card() -> bool { NO_CARD.with(|n| n.get()) }
+#[cfg(not(test))] fn no_card() -> bool { false }
+fn card() -> Option<Rc<Card>> {
+    if let Some(c) = card_now() { return Some(c); } // (else: the first, or it was reset)
+    let made = [(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT), (D3D_DRIVER_TYPE_HARDWARE, Default::default()), (D3D_DRIVER_TYPE_WARP, Default::default())].into_iter().filter(|k| k.0 == D3D_DRIVER_TYPE_WARP || !no_card()).find_map(|(kind, video)| unsafe { // (WARP: no graphics card that can, drawn by the processor, as Direct2D's own did)
+        let mut d = None;
+        D3D11CreateDevice(None, kind, Default::default(), video | D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut d), None, None).ok()?; // (without the graphics driver's own helper threads, 45 of them here: they took a fifth of duskscape.'s processor time for nothing)
+        let d3 = d?; let d2 = with(|g| g.d2d.cast::<ID2D1Factory1>()?.CreateDevice(&d3.cast::<IDXGIDevice>()?)).ok()?; let cards = RefCell::new(CreateDXGIFactory1().ok()?); Some(Rc::new(Card { d3, d2, cards, tried: Cell::new(false) }))
+    });
+    CARDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); BLURS.with(|b| b.borrow_mut().clear()); CARD.with(|c| *c.borrow_mut() = made.clone());
+    if VIDEO.lock().unwrap().is_some() { if let Some(c) = &made { ready(c); } else { *VIDEO.lock().unwrap() = None; } } // (the video played on the one before: on this one too, at once. Every window is made again now anyway)
+    made
+}
+// What keeps the player's next frame out of a picture while it is drawn from: the picture's own lock, or, on this connection, the connection's: the player waits a moment at its next word to the graphics card. Hold it over the drawing and its Flush: Direct2D
+// draws one frame in many pieces, and between two of them the next frame could come in: a tear
+pub enum Lock { Key(IDXGIKeyedMutex), Card(ID3D11Multithread) }
+impl Lock {
+    pub unsafe fn hold(&self) -> bool { match self { Lock::Key(k) => crate::nwall::lock(k) == 0, Lock::Card(m) => { m.Enter(); true } } } // (false: waited too long)
+    pub unsafe fn let_go(&self) { match self { Lock::Key(k) => { let _ = k.ReleaseSync(0); } Lock::Card(m) => m.Leave() } }
+}
+// A picture the video player made (nwall.rs): on this connection as it is; on another (its own, or the one from before `give_back` made a new one) opened here too; with its lock
+unsafe fn theirs(c: &Card, pic: &ID3D11Texture2D, handle: usize) -> Option<(ID3D11Texture2D, Option<Lock>)> {
+    if pic.GetDevice().ok()? == c.d3 { return Some((pic.clone(), c.d3.cast().ok().map(Lock::Card))); }
+    let mut t = None::<ID3D11Texture2D>; c.d3.OpenSharedResource(windows::Win32::Foundation::HANDLE(handle as _), &mut t).ok()?; let t = t?; let lock = t.cast().ok().map(Lock::Key); Some((t, lock))
+}
+// ...drawn from where it is: the bitmap and its lock. None: `rt` is not drawn by our card (a snapshot), or the card can't
+pub fn shared(rt: &ID2D1RenderTarget, pic: &ID3D11Texture2D, handle: usize) -> Option<(ID2D1Bitmap, Option<Lock>)> { unsafe {
+    let c = card_now()?; let dc = rt.cast::<ID2D1DeviceContext>().ok()?; if dc.GetDevice().ok()? != c.d2 { return None; }
+    let (t, lock) = theirs(&c, pic, handle)?;
     let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_UNKNOWN, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
-    Some((dc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>().ok()?, Some(&props)).ok()?.cast().ok()?, t.cast().ok()?))
+    Some((dc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>().ok()?, Some(&props)).ok()?.cast().ok()?, lock))
 } }
 // `rt` is drawn by our connection to the card (not a snapshot)
-pub fn ours(rt: &ID2D1RenderTarget) -> bool { let d = rt.cast::<ID2D1DeviceContext>().ok().and_then(|c| unsafe { c.GetDevice() }.ok()); d.is_some() && card().is_some_and(|c| d.as_ref() == Some(&c.d2)) }
+pub fn ours(rt: &ID2D1RenderTarget) -> bool { let d = rt.cast::<ID2D1DeviceContext>().ok().and_then(|c| unsafe { c.GetDevice() }.ok()); d.is_some() && card_now().is_some_and(|c| d.as_ref() == Some(&c.d2)) }
+// a window's surface made on a connection that is not used any more: its next `end` says it is lost
+pub fn left(rt: &ID2D1RenderTarget) -> bool { CHAINS.with(|c| c.borrow().iter().any(|c| c.0 == rt.as_raw() as usize && !CARD.with(|now| now.borrow().as_ref().is_some_and(|n| Rc::as_ptr(n) == c.3)))) }
 // The same for a video's frame as it was decoded (NV12: 1.5 bytes a pixel, not 4), its colours worked out as it is drawn. space: how they are to be read (DXGI_COLOR_SPACE_TYPE).
 // Tried on a tiny picture first: a card that can't would only say so at the end of a window's frame, and every frame after it would fail too
-pub fn shared_yuv(rt: &ID2D1RenderTarget, handle: usize, space: i32) -> Option<(ID2D1ImageSource, ID2D1Device, IDXGIKeyedMutex)> { unsafe {
-    let c = card()?; let dc = rt.cast::<ID2D1DeviceContext2>().ok()?; if dc.GetDevice().ok()? != c.d2 { return None; }
-    let mut t = None::<ID3D11Texture2D>; c.d3.OpenSharedResource(windows::Win32::Foundation::HANDLE(handle as _), &mut t).ok()?; let t = t?; let lock: IDXGIKeyedMutex = t.cast().ok()?;
+pub fn shared_yuv(rt: &ID2D1RenderTarget, pic: &ID3D11Texture2D, handle: usize, space: i32) -> Option<(ID2D1ImageSource, ID2D1Device, Option<Lock>)> { unsafe {
+    let c = card_now()?; let dc = rt.cast::<ID2D1DeviceContext2>().ok()?; if dc.GetDevice().ok()? != c.d2 { return None; }
+    let (t, lock) = theirs(&c, pic, handle)?;
     let img = dc.CreateImageSourceFromDxgi(&[Some(t.cast::<IDXGISurface>().ok()?)], DXGI_COLOR_SPACE_TYPE(space), D2D1_IMAGE_SOURCE_FROM_DXGI_OPTIONS_NONE).ok()?;
     let tiny = c.d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?; let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, colorContext: std::mem::ManuallyDrop::new(None) };
     tiny.SetTarget(&tiny.CreateBitmap(D2D_SIZE_U { width: 8, height: 8 }, None, 0, &props).ok()?);
-    if crate::nwall::lock(&lock) != 0 { return None; } tiny.BeginDraw(); tiny.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); let ok = tiny.EndDraw(None, None).is_ok(); let _ = lock.ReleaseSync(0);
+    if lock.as_ref().is_some_and(|l| !l.hold()) { return None; } tiny.BeginDraw(); tiny.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); let ok = tiny.EndDraw(None, None).is_ok(); if let Some(l) = &lock { l.let_go(); }
     ok.then(|| (img, c.d2.clone(), lock))
 } }
+// Windows says "the graphics cards changed" for much less than another card (seen 5 s after starting): the connection stays while the first card, the one a new connection would be made on, is still the one it is on
+fn same_card(c: &Card) -> bool { (|| unsafe {
+    let now: IDXGIFactory1 = CreateDXGIFactory1()?; let id = |a: IDXGIAdapter| a.GetDesc().map(|d| (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart));
+    let same = id(now.EnumAdapters(0)?)? == id(c.d3.cast::<IDXGIDevice>()?.GetAdapter()?)?; if same { *c.cards.borrow_mut() = now; } windows::core::Result::Ok(same)
+})().unwrap_or(false) }
 // Graphics memory nothing uses any more, back to Windows: once a minute, with nothing moving (about 5 ms; the next frame makes its small buffers again)
 pub fn give_back() {
     BLURS.with(|b| b.borrow_mut().clear());
     let Some(c) = CARD.with(|c| c.borrow().clone()) else { return };
-    if !unsafe { c.cards.IsCurrent() }.as_bool() { CARD.with(|c| *c.borrow_mut() = None); return; } // (the graphics cards changed, as after a driver update: every window's next frame moves to a new connection, or one made meanwhile on the processor would stay)
+    if !unsafe { c.cards.borrow().IsCurrent() }.as_bool() && !same_card(&c) { remake(); return; } // (the graphics cards changed, as after a driver update: every window's next frame moves to a new connection, or one made meanwhile on the processor would stay)
     unsafe { c.d2.ClearResources(0); if let Ok(d) = c.d3.cast::<IDXGIDevice3>() { d.Trim(); } }
 }
+// ...and within seconds: only what no frame has used for 3 (a crossfade's old frame, 8 MB for a 1920x1080 screen; a shut menu's surface); the frames after it may make some working buffers again (they took about 1 ms, one just after starting 9). The call itself: about 1 ms, up to 8 the time something goes; without Trim nothing really does
+pub fn give_back_old() { if let Some(c) = CARD.with(|c| c.borrow().clone()) { unsafe { c.d2.ClearResources(3000); if let Ok(d) = c.d3.cast::<IDXGIDevice3>() { d.Trim(); } } } }
+// (made at once, not with the next frame: a video starting before that would be opened on the old one first)
+pub fn remake() { CARD.with(|c| *c.borrow_mut() = None); card(); }
+// (a test: whether calls on our connection wait for each other, `warm_video`)
+#[cfg(test)] pub fn locked() -> bool { unsafe { card().unwrap().d3.cast::<ID3D11Multithread>().unwrap().GetMultithreadProtected().as_bool() } }
 // how much of the graphics card's own memory this program holds now, in MB
 pub fn used() -> f64 { (|| unsafe { let c = CARD.with(|c| c.borrow().clone())?; let mut i = DXGI_QUERY_VIDEO_MEMORY_INFO::default(); c.d3.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.cast::<IDXGIAdapter3>().ok()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut i).ok()?; Some(i.CurrentUsage as f64 / 1048576.0) })().unwrap_or(0.0) }
 // One window's drawing surface, at its monitor's scale (scale 1.25 = 120 dpi). Drawn on through `rt`; `end` shows the frame.
 #[derive(Clone)] pub struct Surface(Rc<Screen>);
 struct Screen { rt: ID2D1RenderTarget, dc: ID2D1DeviceContext, chain: Option<IDXGISwapChain1>, scale: f32, hwnd: isize, asked: Cell<bool>, size: Cell<(u32, u32)>, resting: Cell<bool>, seen: Cell<bool> }
-impl Drop for Screen { fn drop(&mut self) { let at = self.rt.as_raw() as usize; drop_blurs(at); let _ = CHAINS.try_with(|c| c.borrow_mut().retain(|c| c.0 != at)); unsafe { self.dc.SetTarget(None); } } }
+impl Drop for Screen { fn drop(&mut self) { let at = self.rt.as_raw() as usize; drop_blurs(at); let _ = CHAINS.try_with(|c| c.borrow_mut().retain(|c| c.0 != at)); let _ = AWAY.try_with(|a| a.borrow_mut().retain(|a| a.0 != at)); unsafe { self.dc.SetTarget(None); } } }
 impl Screen { unsafe fn aim(&self, w: u32, h: u32) -> windows::core::Result<()> { // (draws into the frame to be shown; w, h: a see-through one's size)
     let frame: IDXGISurface = if let Some(c) = &self.chain { c.GetBuffer(0)? } else {
         let desc = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32 };
@@ -164,15 +219,16 @@ impl Surface {
     pub fn covered(&self) -> bool { let c = self.0.asked.replace(true) && unsafe { match &self.0.chain { Some(c) => c.Present(0, DXGI_PRESENT_TEST).0 == 0x087A0001, None => crate::IsWindowVisible(self.0.hwnd) == 0 } }; if c { drop_blurs(self.0.rt.as_raw() as usize); } c }
     pub fn see_through(&self) -> bool { self.0.chain.is_none() }
     pub fn resize(&self, w: u32, h: u32) { self.0.size.set((w, h)); self.0.resting.set(false); self.buffer(w, h); }
-    fn buffer(&self, w: u32, h: u32) { drop_blurs(self.0.rt.as_raw() as usize); unsafe { self.0.dc.SetTarget(None); if self.0.chain.as_ref().map_or(Ok(()), |c| c.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))).and_then(|_| self.0.aim(w, h)).is_err() { let at = self.0.rt.as_raw() as usize; CHAINS.with(|c| for c in c.borrow_mut().iter_mut().filter(|c| c.0 == at) { c.3 = std::ptr::null(); }); } } } // (failed: the next `end` says it is lost)
+    fn buffer(&self, w: u32, h: u32) { drop_blurs(self.0.rt.as_raw() as usize); AWAY.with(|a| for a in a.borrow_mut().iter_mut().filter(|a| a.0 == self.0.rt.as_raw() as usize) { a.2 = None; }); unsafe { self.0.dc.SetTarget(None); if self.0.chain.as_ref().map_or(Ok(()), |c| c.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))).and_then(|_| self.0.aim(w, h)).is_err() { let at = self.0.rt.as_raw() as usize; CHAINS.with(|c| for c in c.borrow_mut().iter_mut().filter(|c| c.0 == at) { c.3 = std::ptr::null(); }); } } } // (failed: the next `end` says it is lost)
     // Nobody sees this window: its frame's memory goes back (8 MB for a 1920x1080 screen); Windows keeps showing the last frame by itself. `wake` before drawing: true = it had rested, so there is no last frame to fade from and all of it is drawn
     pub fn rest(&self) { self.0.seen.set(false); if !self.0.resting.replace(true) { self.buffer(8, 8); } }
     // The same for a window on screen that stands still: Windows shows the picture from its own copy of the window, so the frame here is one too many. Its memory really goes with Trim only; a crossfade in the next frame reads that copy (last_frame)
     pub fn rest_seen(&self) { if !self.0.resting.get() { self.rest(); self.0.seen.set(true); if let Some(d) = CARD.with(|c| c.borrow().as_ref().and_then(|c| c.d3.cast::<IDXGIDevice3>().ok())) { unsafe { d.Trim(); } } } }
     pub fn resting(&self) -> bool { self.0.resting.get() }
-    pub fn wake(&self) -> bool { let (was, seen) = (self.0.resting.replace(false), self.0.seen.replace(false)); if was { let (w, h) = self.0.size.get(); self.buffer(w, h); if seen { WOKEN.set((self.0.rt.as_raw() as usize, self.0.hwnd)); } } was && !seen }
+    pub fn wake(&self) -> bool { let (was, seen) = (self.0.resting.replace(false), self.0.seen.replace(false)); if was { let (w, h) = self.0.size.get(); self.buffer(w, h); if seen { AWAY.with(|a| a.borrow_mut().push((self.0.rt.as_raw() as usize, self.0.hwnd, None))); } } was && !seen }
 }
-thread_local! { static WOKEN: Cell<(usize, isize)> = const { Cell::new((0, 0)) }; } // (the surface being drawn for the first time since rest_seen, and its window: until `end` its last frame is only in Windows' own copy)
+thread_local! { static AWAY: RefCell<Vec<(usize, isize, Option<(u64, std::time::Instant)>)>> = const { RefCell::new(vec![]) }; } // (surfaces, and their windows, whose last frame is only in Windows' own copy until their next one is drawn, `end`: woken after rest_seen, or worked in for another window, `spare`; then maybe: which finished background was left in it, and when, `hand`)
+pub fn away(rt: &ID2D1RenderTarget) -> bool { AWAY.with(|a| a.borrow().iter().any(|a| a.0 == rt.as_raw() as usize)) }
 pub fn surface(hwnd: isize, w_px: u32, h_px: u32, scale: f32) -> Option<Surface> { surface_of(hwnd, w_px, h_px, scale, false) }
 // clear: a window that shows what is behind it wherever nothing is drawn, and lets clicks through there (the taskbar that hides). It must be "layered" (windows.rs `layered`); every frame starts empty (Clear)
 pub fn surface_of(hwnd: isize, w_px: u32, h_px: u32, scale: f32, clear: bool) -> Option<Surface> {
@@ -180,7 +236,7 @@ pub fn surface_of(hwnd: isize, w_px: u32, h_px: u32, scale: f32, clear: bool) ->
     (|| unsafe {
         let chain = if clear { None } else { let dev: IDXGIDevice = c.d3.cast()?; let f: IDXGIFactory2 = dev.GetAdapter()?.GetParent()?; let hwnd = HWND(hwnd as _);
         // one buffer, kept after it is shown (SEQUENTIAL): so a change can crossfade from it (last_frame, anim.rs Fade)
-        let desc = DXGI_SWAP_CHAIN_DESC1 { Width: w_px, Height: h_px, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 1, SwapEffect: DXGI_SWAP_EFFECT_SEQUENTIAL, Scaling: DXGI_SCALING_STRETCH, ..Default::default() };
+        let desc = DXGI_SWAP_CHAIN_DESC1 { Width: w_px, Height: h_px, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT, BufferCount: 1, SwapEffect: DXGI_SWAP_EFFECT_SEQUENTIAL, Scaling: DXGI_SCALING_STRETCH, ..Default::default() };
         let chain = f.CreateSwapChainForHwnd(&dev, hwnd, &desc, None, None)?; f.MakeWindowAssociation(hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER)?; Some(chain) }; // (Alt+Enter must not make it full screen)
         let dc = c.d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?; dc.SetDpi(96.0 * scale, 96.0 * scale);
         let s = Screen { rt: dc.cast()?, dc, chain, scale, hwnd: at, asked: Cell::new(false), size: Cell::new((w_px, h_px)), resting: Cell::new(false), seen: Cell::new(false) }; s.aim(w_px, h_px)?; CHAINS.with(|l| l.borrow_mut().push((s.rt.as_raw() as usize, s.chain.clone(), at, Rc::as_ptr(&c))));
@@ -190,7 +246,7 @@ pub fn surface_of(hwnd: isize, w_px: u32, h_px: u32, scale: f32, clear: bool) ->
 // EndDraw, and the frame shown at once, not at the screen's next refresh (hover feels a frame quicker). False only when the surface is truly lost
 // (D2DERR_RECREATE_TARGET, or the card reset or gone): any other error keeps it (a rebuild every frame would never end)
 pub fn end(rt: &ID2D1RenderTarget) -> bool {
-    WOKEN.set((0, 0)); BLURS.with(|b| b.borrow_mut().retain_mut(|b| b.key.0 != rt.as_raw() as usize || std::mem::take(&mut b.used))); // (a blur this frame did without: another look or size now)
+    AWAY.with(|a| a.borrow_mut().retain(|a| a.0 != rt.as_raw() as usize)); BLURS.with(|b| b.borrow_mut().retain_mut(|b| b.key.0 != rt.as_raw() as usize || std::mem::take(&mut b.used))); // (a blur this frame did without: another look or size now)
     let done = unsafe { rt.EndDraw(None, None) }; if done.as_ref().is_err_and(|e| e.code().0 as u32 == 0x8899000C) { return false; }
     let Some((_, chain, hwnd, on)) = CHAINS.with(|c| c.borrow().iter().find(|c| c.0 == rt.as_raw() as usize).cloned()) else { return true }; // (a picture in memory)
     let same = || CARD.with(|c| c.borrow().as_ref().is_some_and(|c| Rc::as_ptr(c) == on));
@@ -198,6 +254,20 @@ pub fn end(rt: &ID2D1RenderTarget) -> bool {
     let r = unsafe { chain.Present(0, if done.is_ok() { DXGI_PRESENT(0) } else { DXGI_PRESENT_TEST }) }; // (a frame that went wrong is not shown: the one before it stays)
     r != DXGI_ERROR_DEVICE_REMOVED && r != DXGI_ERROR_DEVICE_RESET && same()
 }
+// Room for a copy of a w x h part of `rt`'s frame while it is worked on, at no cost: the frame of another window of ours just as big (the other screen's: 8 MB at 1920x1080; in a bigger one the card rounds where it looks a little otherwise, off by up to 3 of 255). Windows shows each window from a copy of its own, so between two of its drawings its frame is free.
+// Let go of it before the frame ends. None: no such window, or it rests; and never for something as small as a taskbar, which would only make that window's next crossfade fetch its old frame from Windows (`last_frame`)
+pub fn spare(rt: &ID2D1RenderTarget, w: u32, h: u32) -> Option<ID2D1Bitmap> { room(rt, w, h, None) }
+fn room(rt: &ID2D1RenderTarget, w: u32, h: u32, what: Option<u64>) -> Option<ID2D1Bitmap> {
+    if w * h < 1 << 19 { return None; } let at = rt.as_raw() as usize; let dc = rt.cast::<ID2D1DeviceContext>().ok()?;
+    let (b, x) = CHAINS.with(|c| { let c = c.borrow(); let on = c.iter().find(|c| c.0 == at)?.3; c.iter().filter(|c| c.0 != at && c.3 == on).find_map(|c| unsafe {
+        let frame: IDXGISurface = c.1.as_ref()?.GetBuffer(0).ok()?; let d = frame.GetDesc().ok()?; if (d.Width, d.Height) != (w, h) { return None; }
+        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
+        Some((dc.CreateBitmapFromDxgiSurface(&frame, Some(&props)).ok()?.cast().ok()?, (c.0, c.2))) }) })?;
+    AWAY.with(|a| { let mut a = a.borrow_mut(); a.retain(|a| a.0 != x.0); a.push((x.0, x.1, what.map(|w| (w, std::time::Instant::now())))); }); Some(b)
+}
+// The background `rt` has finished, put in the other window's frame for it to go on from (`what`: what it is, as a number), and is it there for this one? Only one put there this very moment: a new video frame has both windows drawn one right after the other
+pub fn hand(rt: &ID2D1RenderTarget, what: u64) { let z = unsafe { rt.GetPixelSize() }; if let Some(b) = room(rt, z.width, z.height, Some(what)) { unsafe { let _ = rt.Flush(None, None); if b.CopyFromRenderTarget(None, rt, None).is_err() { AWAY.with(|a| for a in a.borrow_mut().iter_mut() { a.2 = None; }); } } } } // (only with no clip or layer pushed)
+pub fn handed(rt: &ID2D1RenderTarget, what: u64) -> bool { AWAY.with(|a| a.borrow().iter().any(|a| a.0 == rt.as_raw() as usize && a.2.is_some_and(|w| w.0 == what && w.1.elapsed().as_millis() < 10))) }
 // A see-through window's frame, given to Windows with how solid each of its pixels is. (Costs a copy of the frame from the graphics card, so only for a window as small as a taskbar and not drawn all the time)
 unsafe fn hand_over(rt: &ID2D1RenderTarget, hwnd: isize) -> windows::core::Result<()> {
     use windows::Win32::{Foundation::{COLORREF, POINT, SIZE}, Graphics::Gdi::*, UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA}};
@@ -206,22 +276,19 @@ unsafe fn hand_over(rt: &ID2D1RenderTarget, hwnd: isize) -> windows::core::Resul
     let done = UpdateLayeredWindow(HWND(hwnd as _), None, None, Some(&SIZE { cx: z.width as i32, cy: z.height as i32 }), Some(from), Some(&POINT::default()), COLORREF(0), Some(&BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 }), ULW_ALPHA);
     frame.ReleaseDC(None)?; done
 }
-// what Windows shows of a window now, from its own copy of it (also where other windows cover it)
-unsafe fn window_picture(hwnd: isize, size: D2D_SIZE_U) -> Option<Px> {
+// what Windows shows of a window now, from its own copy of it (also where other windows cover it), copied on the graphics card (about 1 ms at 1920x1080; through memory it was 5 to 10)
+unsafe fn window_picture(dc: &ID2D1DeviceContext, hwnd: isize, size: D2D_SIZE_U, scale: f32) -> Option<ID2D1Bitmap> {
     use windows::Win32::Graphics::Gdi::*;
-    let mut px = vec![0u8; (size.width * size.height * 4) as usize]; let (w, h) = (size.width as i32, size.height as i32);
-    let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-    let from = GetDC(Some(HWND(hwnd as _))); let (dc, bmp) = (CreateCompatibleDC(Some(from)), CreateCompatibleBitmap(from, w, h));
-    let old = SelectObject(dc, bmp.into()); let ok = BitBlt(dc, 0, 0, w, h, Some(from), 0, 0, SRCCOPY).is_ok(); SelectObject(dc, old);
-    let ok = ok && GetDIBits(dc, bmp, 0, size.height, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS) != 0;
-    let _ = DeleteObject(bmp.into()); let _ = DeleteDC(dc); ReleaseDC(Some(HWND(hwnd as _)), from);
-    for p in px.chunks_exact_mut(4) { p[3] = 255; }
-    ok.then_some(Px { w: size.width, h: size.height, px })
+    let desc = D3D11_TEXTURE2D_DESC { Width: size.width, Height: size.height, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32 };
+    let mut t = None; card()?.d3.CreateTexture2D(&desc, None, Some(&mut t)).ok()?; let pic: IDXGISurface1 = t?.cast().ok()?; let to = pic.GetDC(true).ok()?;
+    let from = GetDC(Some(HWND(hwnd as _))); let ok = BitBlt(to, 0, 0, size.width as i32, size.height as i32, Some(from), 0, 0, SRCCOPY).is_ok(); ReleaseDC(Some(HWND(hwnd as _)), from); pic.ReleaseDC(None).ok()?; if !ok { return None; }
+    let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0 * scale, dpiY: 96.0 * scale, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
+    dc.CreateBitmapFromDxgiSurface(&pic, Some(&props)).ok()?.cast().ok()
 }
 // What the surface shows now, as a picture: the frame before the one about to be drawn (asked right after BeginDraw).
 pub fn last_frame(rt: &ID2D1RenderTarget) -> Option<ID2D1Bitmap> {
     unsafe {
-        let (at, hwnd) = WOKEN.get(); if at == rt.as_raw() as usize { return bitmap(rt, &window_picture(hwnd, rt.GetPixelSize())?, scale_of(rt)); }
+        if let Some(hwnd) = AWAY.with(|a| a.borrow().iter().find(|a| a.0 == rt.as_raw() as usize).map(|a| a.1)) { return window_picture(&rt.cast().ok()?, hwnd, rt.GetPixelSize(), scale_of(rt)); }
         let (k, size) = (scale_of(rt), rt.GetPixelSize());
         let props = D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0 * k, dpiY: 96.0 * k };
         let copy = rt.CreateBitmap(size, None, 0, &props).ok()?;
@@ -382,13 +449,13 @@ pub fn light(rt: &ID2D1RenderTarget, r: D2D_RECT_F, v: f32) {
         dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER); Ok(())
     });
 }
-// `f` for each strip of what is drawn so far in `r`: a copy of it, where it goes and how much of the copy it is, all in pixels. A quarter of the screen at a time, not all of it (2 MB of graphics memory at 1920x1080, not 8)
+// `f` for each strip of what is drawn so far in `r`: a copy of it, where it goes and how much of the copy it is, all in pixels. All of it in one go where another window has room (`spare`), else a quarter of the screen at a time, not all of it (2 MB of graphics memory at 1920x1080, not 8)
 fn in_strips(rt: &ID2D1RenderTarget, r: D2D_RECT_F, f: impl Fn(&ID2D1DeviceContext, &ID2D1Bitmap, Vector2, D2D_RECT_F) -> windows::core::Result<()>) {
     if r.right <= r.left || r.bottom <= r.top { return; }
     let _ = unsafe { (|| -> windows::core::Result<()> {
         let src = pixels(rt, D2D_RECT_F { right: r.right + 1.0, bottom: r.bottom + 1.0, ..r }); let (w, h) = (src.right.saturating_sub(src.left), src.bottom.saturating_sub(src.top)); if w == 0 || h == 0 { return Ok(()); } // (a pixel more, cut at the window's edge: rounding left the last row out)
-        let dc: ID2D1DeviceContext = rt.cast()?; let tall = h.div_ceil(4).max(256).min(h); let (unit, mut m) = (dc.GetUnitMode(), Matrix3x2::identity()); rt.GetTransform(&mut m);
-        let copy = rt.CreateBitmap(D2D_SIZE_U { width: w, height: tall }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 })?;
+        let dc: ID2D1DeviceContext = rt.cast()?; let room = spare(rt, w, h); let tall = if room.is_some() { h } else { h.div_ceil(4).max(256).min(h) }; let (unit, mut m) = (dc.GetUnitMode(), Matrix3x2::identity()); rt.GetTransform(&mut m);
+        let copy = match room { Some(b) => b, None => rt.CreateBitmap(D2D_SIZE_U { width: w, height: tall }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 })? };
         rt.SetTransform(&Matrix3x2::identity()); dc.SetUnitMode(D2D1_UNIT_MODE_PIXELS);
         let done = (src.top..src.bottom).step_by(tall as usize).try_for_each(|top| { let n = tall.min(src.bottom - top);
             rt.Flush(None, None)?; copy.CopyFromRenderTarget(None, rt, Some(&windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { top, bottom: top + n, ..src }))?; // (only with no clip or layer pushed)
@@ -555,7 +622,8 @@ pub fn decode_cover(bytes: &[u8], w: u32, h: u32) -> Option<Px> {
         Some(Px { w, h, px })
     })
 }
-pub fn decode(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>) -> Option<Px> {
+pub fn decode(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>) -> Option<Px> { decode_by(bytes, fit, rows, WICBitmapInterpolationModeHighQualityCubic) }
+fn decode_by(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>, how: WICBitmapInterpolationMode) -> Option<Px> {
     if bytes.is_empty() { return None; }
     with(|g| unsafe {
         let stream = g.wic.CreateStream().ok()?;
@@ -574,7 +642,7 @@ pub fn decode(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>) -
         if let Some((fw, fh)) = fit {
             if fw > 0 && fh > 0 && (fw, fh) != (w, h) {
                 let sc = g.wic.CreateBitmapScaler().ok()?;
-                sc.Initialize(&src, fw, fh, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+                sc.Initialize(&src, fw, fh, how).ok()?;
                 src = sc.cast().ok()?; w = fw; h = fh;
             }
         }
@@ -584,6 +652,15 @@ pub fn decode(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>) -
         conv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
         Some(Px { w, h, px })
     })
+}
+// A cover to make its glows from. They squash it to 64 x 64 and 36 x 36 averages, so one over 1280 pixels is unpacked at 576 x 576, whole pixels for each and averaged too (Fant): a 3000 pixel cover was 34 MB
+pub fn decode_small(bytes: &[u8]) -> Option<Px> { let (w, h) = size_of(bytes)?; if w.max(h) > 1280 { decode_by(bytes, Some((576, 576)), None, WICBitmapInterpolationModeFant) } else { decode(bytes, None, None) } }
+#[test]
+fn a_big_cover_unpacked_small_glows_the_same() {
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../gallery/themes/sky-islands/screenshot.jpg")).unwrap(); let (all, small) = (decode(&b, None, None).unwrap(), decode_by(&b, Some((576, 576)), None, WICBitmapInterpolationModeFant).unwrap());
+    assert_eq!(decode_small(&b).unwrap().w, all.w); // (this one is small enough to be unpacked whole)
+    assert_eq!((small.w, small.h), (576, 576));
+    for (a, c) in [(album_glow(&all, true, 1.2, 1.0), album_glow(&small, true, 1.2, 1.0)), (soft_glow(&all, 2.0, 1.1), soft_glow(&small, 2.0, 1.1))] { assert!(a.px.iter().zip(&c.px).all(|(x, y)| x.abs_diff(*y) <= 2)); }
 }
 pub fn size_of(bytes: &[u8]) -> Option<(u32, u32)> {
     with(|g| unsafe {
@@ -772,6 +849,8 @@ pub fn cover_colour(p: &Px) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] #[ignore]
+    fn the_same_card_keeps_its_connection() { let c = card().unwrap(); assert!(same_card(&c)); give_back(); assert!(Rc::ptr_eq(&c, &card().unwrap())); } // (Windows' "the cards changed" can't be brought on in a test: this is the question asked then)
     #[test]
     fn cover_colours() {
         let solid = |r: u8, g: u8, b: u8| Px { w: 32, h: 32, px: [b, g, r, 255].repeat(32 * 32) };
@@ -787,7 +866,7 @@ mod tests {
             let (w, h) = (60 + 2 * pad, 40 + 2 * pad);
             let mut m = vec![0f32; w * h];
             for y in pad..pad + 40 { for x in pad..pad + 60 { m[y * w + x] = 1.0; } }
-            let (a, b) = (blur_mask(&m, w, h, sigma), blur_exact(&m, w, h, sigma));
+            let (a, b) = (blur_mask(m.clone(), w, h, sigma), blur_exact(&m, w, h, sigma));
             let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
             assert!(worst < 0.03, "sigma {sigma}: {worst}");
         }
@@ -817,34 +896,34 @@ pub fn tile(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, area: D2D_RECT_F, dy: f32, 
 // Three box blurs one after another, each a running sum, so the cost does not grow with the blur: done exactly
 // (blur_exact, kept for the check below) the Music page's 90px shadow took about a quarter of a second, and the window
 // froze that long the first time the page was shown.
-fn blur_mask(m: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    if w == 0 || h == 0 { return m.to_vec(); }
-    if sigma < 3.0 { return blur_exact(m, w, h, sigma); } // (small blurs: cheap anyway, and three boxes are too coarse for them)
+fn blur_mask(mut m: Vec<f32>, w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    if w == 0 || h == 0 { return m; }
+    if sigma < 3.0 { return blur_exact(&m, w, h, sigma); } // (small blurs: cheap anyway, and three boxes are too coarse for them)
     // box widths whose three passes add up to this sigma (Kutskir, "fastest Gaussian blur")
     let n = 3.0f32;
     let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
     let mut wl = ideal.floor() as i32; if wl % 2 == 0 { wl -= 1; } let wl = wl.max(1);
     let mm = ((12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n) / (-4.0 * wl as f32 - 4.0)).round() as i32;
-    let mut a = m.to_vec(); let mut b = vec![0f32; w * h];
     for i in 0..3 {
         let r = (((if i < mm { wl } else { wl + 2 }) - 1) / 2) as usize;
-        box_pass(&a, &mut b, w, h, r, true);
-        box_pass(&b, &mut a, w, h, r, false);
+        box_pass(&mut m, w, h, r, true);
+        box_pass(&mut m, w, h, r, false);
     }
-    a
+    m
 }
-// one box blur along rows (or columns): the mean of the 2r+1 values around each, by a running sum
-fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, rows: bool) {
+// one box blur along rows (or columns): the mean of the 2r+1 values around each, by a running sum. In place, a line put aside at a time (whole copies made the Music page's shadow a 9 MB spike)
+fn box_pass(m: &mut [f32], w: usize, h: usize, r: usize, rows: bool) {
     let (lines, len) = if rows { (h, w) } else { (w, h) };
     let at = |l: usize, i: usize| if rows { l * w + i } else { i * w + l };
-    let d = (2 * r + 1) as f32;
+    let d = (2 * r + 1) as f32; let mut was = vec![0f32; len];
     for l in 0..lines {
         let mut acc = 0f32;
-        for i in 0..=r.min(len - 1) { acc += src[at(l, i)]; }
+        for i in 0..len { was[i] = m[at(l, i)]; }
+        for i in 0..=r.min(len - 1) { acc += was[i]; }
         for i in 0..len {
-            dst[at(l, i)] = acc / d;
-            if i + r + 1 < len { acc += src[at(l, i + r + 1)]; }
-            if i >= r { acc -= src[at(l, i - r)]; }
+            m[at(l, i)] = acc / d;
+            if i + r + 1 < len { acc += was[i + r + 1]; }
+            if i >= r { acc -= was[i - r]; }
         }
     }
 }
@@ -859,7 +938,7 @@ fn blur_exact(m: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     out
 }
 fn shadow_px(m: Vec<f32>, w: usize, h: usize, sigma: f32, c: D2D1_COLOR_F) -> Px {
-    let b = blur_mask(&m, w, h, sigma);
+    let b = blur_mask(m, w, h, sigma);
     let mut px = vec![0u8; w * h * 4];
     for i in 0..w * h { let a = (b[i] * c.a).clamp(0.0, 1.0); px[i * 4] = (c.b * a * 255.0).round() as u8; px[i * 4 + 1] = (c.g * a * 255.0).round() as u8; px[i * 4 + 2] = (c.r * a * 255.0).round() as u8; px[i * 4 + 3] = (a * 255.0).round() as u8; }
     Px { w: w as u32, h: h as u32, px }
@@ -880,7 +959,7 @@ pub fn box_shadow(w0: u32, h0: u32, r: f32, blur_px: f32, c: D2D1_COLOR_F) -> (P
     // the last blurred shape is kept (about half a MB): a new album colour (Follow the album cover) only recolours the cover's glow, which took 12ms every song
     thread_local! { static LAST: std::cell::RefCell<Option<([u32; 4], Vec<u8>)>> = const { std::cell::RefCell::new(None) }; }
     let key = [w0, h0, r.to_bits(), blur_px.to_bits()];
-    let kept = LAST.with(|l| l.borrow().as_ref().filter(|x| x.0 == key).map(|x| x.1.clone()));
+    let kept = LAST.take().filter(|x| x.0 == key).map(|x| x.1);
     let mask = kept.unwrap_or_else(|| {
         let mut m = vec![0f32; w * h];
         let (bw, bh) = (w0 as f32, h0 as f32);
@@ -890,11 +969,11 @@ pub fn box_shadow(w0: u32, h0: u32, r: f32, blur_px: f32, c: D2D1_COLOR_F) -> (P
             let a = if dx > 0.0 && dy > 0.0 { (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0) } else { 1.0 };
             m[(y + pad) * w + x + pad] = a;
         } }
-        let q: Vec<u8> = blur_mask(&m, w, h, sigma).iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
-        LAST.with(|l| *l.borrow_mut() = Some((key, q.clone()))); q
+        blur_mask(m, w, h, sigma).iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
     });
     let mut px = vec![0u8; w * h * 4];
     for i in 0..w * h { let a = (mask[i] as f32 / 255.0 * c.a).clamp(0.0, 1.0); px[i * 4] = (c.b * a * 255.0).round() as u8; px[i * 4 + 1] = (c.g * a * 255.0).round() as u8; px[i * 4 + 2] = (c.r * a * 255.0).round() as u8; px[i * 4 + 3] = (a * 255.0).round() as u8; }
+    LAST.set(Some((key, mask)));
     (Px { w: w as u32, h: h as u32, px }, pad as u32)
 }
 // ...that shadow as a bitmap, a third or (very soft ones) a quarter as big each way: it has no detail to lose, and stretched back over the same box it looks
@@ -1151,10 +1230,22 @@ pub fn line(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32) -> Opti
     let l = line_own(f, text, max_w, line_h, spacing)?;
     LINES.with(|c| {
         let mut c = c.borrow_mut();
-        if c.1.len() > 500 { let mut t: Vec<u64> = c.1.values().map(|e| e.1).collect(); t.sort_unstable(); let cut = t[t.len() / 2]; c.1.retain(|_, e| e.1 >= cut); }
+        if c.1.len() > 500 { newest(&mut c.1, 250); }
         let n = c.0; c.1.insert(key, (l.clone(), n));
     });
     Some(l)
+}
+fn newest<K>(l: &mut std::collections::HashMap<K, (Line, u64)>, n: usize) { if l.len() > n { let mut t: Vec<u64> = l.values().map(|e| e.1).collect(); t.sort_unstable(); let cut = t[t.len() - n]; l.retain(|_, e| e.1 >= cut); } }
+// Every few seconds only the lines used since the look before stay, and the `n` used last (main.rs; a page can have near 200, more than `n`, and what is on it is not laid out again each time): DirectWrite holds 16 KB for each, so a few pages looked at, or the song's time, left 6 MB of them for good (now 3). One wanted again is laid out anew, 0.01 ms
+pub fn few_lines(n: usize) {
+    thread_local! { static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    LINES.with(|c| { let c = &mut *c.borrow_mut(); let since = LOOKED.replace(c.0); let used = c.1.values().filter(|e| e.1 > since).count(); newest(&mut c.1, n.max(used)); });
+}
+#[cfg(test)] #[test]
+fn the_newest_lines_stay() {
+    let f = font("Segoe UI", 400, 14.0).unwrap(); let t = std::time::Instant::now(); for n in 0..300 { line(&f, &format!("Line {n} of a page"), 300.0, 20.0, 0.0).unwrap(); } println!("{:.3} ms a line", t.elapsed().as_secs_f64() * 1000.0 / 300.0);
+    few_lines(100); assert_eq!(LINES.with(|c| c.borrow().1.len()), 300); // (all used since the look before)
+    line(&f, "Line 7 of a page", 300.0, 20.0, 0.0); few_lines(100); LINES.with(|c| { let c = &c.borrow().1; assert_eq!(c.len(), 100); let has = |n: usize| c.keys().any(|k| k.2 == format!("Line {n} of a page")); assert!(has(7) && has(299) && has(201) && !has(200)); }); // (7: asked for again last)
 }
 // A line of its own, not shared (for one that gets coloured in parts: color_range sets a brush of one window on it)
 pub fn line_own(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32) -> Option<Line> {
@@ -1238,7 +1329,7 @@ mod speed {
         let sigma = 45.0f32; let pad = (sigma * 3.0).ceil() as usize; let (w, h) = (400 + 2 * pad, 400 + 2 * pad);
         let m = vec![0.5f32; w * h];
         let t = std::time::Instant::now(); let _ = super::blur_exact(&m, w, h, sigma); let slow = t.elapsed();
-        let t = std::time::Instant::now(); let _ = super::blur_mask(&m, w, h, sigma); let fast = t.elapsed();
+        let t = std::time::Instant::now(); let _ = super::blur_mask(m.clone(), w, h, sigma); let fast = t.elapsed();
         println!("exact {slow:?}, fast {fast:?}");
     }
     // a font made again is another font to the kept lines, wherever Windows puts it; its copies are the same one

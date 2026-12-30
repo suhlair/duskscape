@@ -92,7 +92,8 @@ impl Pages {
             mode: 0, tw_at: 0.0, tweaks: J::Null, apps: J::Null, tips: J::Null, pc: String::new(), start: J::Null, asked_apps: false, asked_start: false, more: false, open: HashSet::new(), result: String::new(),
             on_pic: false, picks: J::Null, note: String::new(), skip: HashSet::new(), was_on: None, tick: HashSet::new(), sure: None, bright: [Slider::new(0.5), Slider::new(0.78), Slider::new(0.52), Slider::new(0.5), Slider::new(0.475), Slider::new(0.17), Slider::new(0.5), Slider::new(0.5)], bright_sent: Instant::now(), later: vec![], presets: vec![], saving: None, ready: vec![], waiting: None, shot: None, undo_ok: false, undo_days: 0, cursors: String::new(), assoc: None }
     }
-    pub fn forget(&mut self) { self.set.forget(); for s in self.ready.iter_mut().chain(std::iter::once(&mut self.shot)).flatten() { s.1 = None; } }
+    // (a theme's picture is only on the drawing surface once drawn: with that surface gone they are asked for again)
+    pub fn forget(&mut self) { self.set.forget(); if self.ready.iter().flatten().any(|r| r.0.px.is_empty()) { self.ready.clear(); } for s in self.ready.iter_mut().chain(std::iter::once(&mut self.shot)).flatten() { s.1 = None; } }
     fn ask(what: &str, path: &str) -> Action { Action::Ask(format!("p:{what}"), path.into(), false) }
     // a ready-made look's picture, already unpacked to READY_PX (nhome\data.rs)
     fn preset_px(id: &str) -> Action { Self::ask(&format!("ready:my{id}"), &format!("/preset/{id}.jpg")) } // (by its id: its place in the list can change before the picture comes)

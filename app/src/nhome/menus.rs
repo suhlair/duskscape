@@ -115,7 +115,7 @@ impl Home {
                 "wallpaper" | "wallpaper2" => { // the background's picture, or the other monitors' own (Settings > Background > Other monitors)
                     let Some(f) = crate::ncontrols::pick_file("Pictures (PNG, JPG, WEBP)\0*.png;*.jpg;*.jpeg;*.webp\0", if kind == "wallpaper" { "Choose a picture" } else { "Choose a picture for the other monitors" }) else { return };
                     if std::fs::metadata(&f).is_ok_and(|m| m.len() >= 30 << 20) { return send("p:toast", b"That picture is too big (30 MB at most)".to_vec()); }
-                    let r = crate::hub::util::read_max(&f, 30 << 20).and_then(|b| { let t = crate::hub::look::picture_type(&b).filter(|t| *t != "image/gif")?; net::send_bin(&format!("/{kind}"), t, &b) });
+                    let r = crate::hub::util::open_max(&f, 30 << 20).and_then(|b| { let t = crate::hub::look::picture_type(&crate::hub::util::top(&f)).filter(|t| *t != "image/gif")?; net::send_file(&format!("/{kind}"), t, b) });
                     match r { Some(b) => send("settings", b), None => send("p:toast", b"Couldn't save that picture (disk full, or not really a PNG, JPG or WEBP)".to_vec()) }
                 }
                 "video" | "slides" | "video2" | "slides2" => { // a video, or a folder for the slideshow: only its path is saved (duskscape. reads the file where it is; nothing is copied)
@@ -125,11 +125,9 @@ impl Home {
                 }
                 "export" => { // the look as a .duskscapetheme file, where the person chooses (the hub writes the text, this saves it)
                     let Some(f) = crate::ncontrols::save_file("duskscape. theme\0*.duskscapetheme\0", "Export theme", "My duskscape theme.duskscapetheme") else { return };
-                    let Some(text) = net::fetch("/theme/export", true) else { return send("p:toast", b"Couldn't save the theme there".to_vec()) };
-                    let shot = home_shot(960); // (for whoever opens it)
-                    let mut t = J::parse(&String::from_utf8_lossy(&text));
-                    if let Some(b) = shot { t.put("shot", J::Obj(vec![("type".into(), J::Str("image/jpeg".into())), ("data".into(), J::Str(crate::hub::util::b64(&b)))])); }
-                    let ok = std::fs::write(&f, t.pretty(2)).is_ok(); let left = if t.get("wallpaperNote").str().is_empty() { "" } else { ", but the background or some pictures were left out" };   // (the hub's note, inside the file: which and why)
+                    let shot = home_shot(960).unwrap_or_default(); // (for whoever opens it)
+                    let ok = net::save("/theme/export", true, &shot, &f);
+                    let left = if ok && file_end(&f, shot.len() as u64 / 3 * 4 + 1000).contains("\n  \"wallpaperNote\": ") { ", but the background or some pictures were left out" } else { "" };   // (the hub's note, inside the file, just before the picture of the look: which and why)
                     send("p:toast", if ok { format!("Saved {}{left}", f.rsplit('\\').next().unwrap_or(&f)) } else { "Couldn't save the theme there".into() }.into_bytes());
                 }
                 "widgetsave" => { // things picked in Edit look as a .duskscapewidget file others can add (the hub writes the text, this saves it); its name is the file's
@@ -149,15 +147,15 @@ impl Home {
                 }
                 "backup" => { // everything that is yours as one .duskscapebackup file (the hub writes the text: hub\backup.rs)
                     let Some(f) = crate::ncontrols::save_file("duskscape. backup\0*.duskscapebackup\0", "Back up everything", "My duskscape.duskscapebackup") else { return };
-                    let b = net::fetch("/backup", false).filter(|b| crate::hub::util::write_safe(&f, b)); // (an older backup stays until the new one is whole)
-                    let left = b.as_ref().map_or(0, |b| String::from_utf8_lossy(&b[b.len().saturating_sub(40)..]).rsplit_once("\"leftOut\":").map_or(0, |t| t.1.trim_end_matches('}').parse::<usize>().unwrap_or(0)));   // (the last field, so 96 MB need not be read through)
+                    let ok = net::save("/backup", false, &[], &f); // (an older backup stays until the new one is whole)
+                    let left = if !ok { 0 } else { file_end(&f, 40).rsplit_once("\"leftOut\":").map_or(0, |t| t.1.trim_end_matches('}').parse::<usize>().unwrap_or(0)) };   // (the last field, so 96 MB need not be read through)
                     let name = f.rsplit('\\').next().unwrap_or(&f);
-                    send("p:toast", if left > 0 { format!("Saved {name}, but {left} file{} left out (too big, too many, damaged, or a theme's video)", if left == 1 { " was" } else { "s were" }) } else if b.is_some() { format!("Saved {name}") } else { "Couldn't save the backup there".into() }.into_bytes());
+                    send("p:toast", if left > 0 { format!("Saved {name}, but {left} file{} left out (too big, too many, damaged, or a theme's video)", if left == 1 { " was" } else { "s were" }) } else if ok { format!("Saved {name}") } else { "Couldn't save the backup there".into() }.into_bytes());
                 }
                 "restore" => { // a backup file: the hub checks every part, keeps what you have now aside, then replaces it
                     let Some(f) = crate::ncontrols::pick_file("duskscape. backup\0*.duskscapebackup;*.perchbackup\0", "Restore from a backup") else { return };
-                    let Some(text) = crate::hub::util::read_max(&f, 96 << 20).filter(|b| b.len() < 96 << 20).map(|b| String::from_utf8_lossy(&b).into_owned()) else { return send("p:toast", b"Couldn't read that file (or it is over 96 MB)".to_vec()) };
-                    let Some(b) = net::send("/backup/restore", true, &text) else { return send("p:toast", b"Couldn't reach duskscape.'s hub".to_vec()) };
+                    let Some(file) = crate::hub::util::open_max(&f, (96 << 20) - 1) else { return send("p:toast", b"Couldn't read that file (or it is over 96 MB)".to_vec()) };
+                    let Some(b) = net::send_file("/backup/restore", "", file) else { return send("p:toast", b"Couldn't reach duskscape.'s hub".to_vec()) };
                     let j = J::parse(&String::from_utf8_lossy(&b));
                     if !j.get("ok").truthy() { return send("p:toast", format!("Couldn't restore it: {}", j.get("bad").str()).into_bytes()); }
                     let left = j.get("skipped").num() as usize;
@@ -166,7 +164,7 @@ impl Home {
                 "layer" => { // a parallax layer: kept by the hub as Edit look's pictures are (data\decor), then added to the list (cur: the list now)
                     let Some(f) = crate::ncontrols::pick_file("Pictures with see-through parts (PNG, WEBP)\0*.png;*.webp\0", "Add a layer") else { return };
                     if std::fs::metadata(&f).is_ok_and(|m| m.len() > 8 << 20) { return send("p:toast", b"That picture is too big (8 MB at most)".to_vec()); }
-                    let file = crate::hub::util::read_max(&f, 8 << 20).and_then(|b| { let t = crate::hub::look::picture_type(&b).filter(|t| matches!(*t, "image/png" | "image/webp"))?; net::send_bin("/decor/picture", t, &b) }).map(|r| J::parse(&String::from_utf8_lossy(&r)).get("file").str().to_string()).filter(|f| !f.is_empty());
+                    let file = crate::hub::util::open_max(&f, 8 << 20).and_then(|b| { let t = crate::hub::look::picture_type(&crate::hub::util::top(&f)).filter(|t| matches!(*t, "image/png" | "image/webp"))?; net::send_file("/decor/picture", t, b) }).map(|r| J::parse(&String::from_utf8_lossy(&r)).get("file").str().to_string()).filter(|f| !f.is_empty());
                     let Some(file) = file else { return send("p:toast", b"Couldn't save that picture (disk full, 60 pictures in use, or not really a PNG or WEBP)".to_vec()) };
                     let list = J::Arr(J::parse(&cur).arr().iter().cloned().chain(std::iter::once(J::Str(file))).collect());
                     match net::send("/settings", true, &format!("{{\"wallLayers\":{}}}", list.js())) { Some(b) => send("settings", b), None => send("p:toast", b"Couldn't add that layer".to_vec()) }
@@ -189,8 +187,8 @@ impl Home {
                 }
                 _ => { // a theme file (picked here, or "theme:PATH" from a double-click on one): the hub checks every value (look::clean_theme), then it is shown before it is used
                     let Some(f) = (match kind.strip_prefix("theme:") { Some(p) => Some(p.to_string()), None => crate::ncontrols::pick_file("duskscape. theme\0*.duskscapetheme;*.perchtheme;*.json\0", "Import theme") }) else { return };
-                    let Some(text) = crate::hub::util::read_max(&f, 64 << 20).map(|b| String::from_utf8_lossy(&b).into_owned()) else { return send("p:toast", b"Couldn't read that file (or it is over 64 MB)".to_vec()) };
-                    let Some(b) = net::send("/theme/check", true, &text) else { return send("p:toast", b"Couldn't reach duskscape.'s hub".to_vec()) };
+                    let Some(file) = crate::hub::util::open_max(&f, 64 << 20) else { return send("p:toast", b"Couldn't read that file (or it is over 64 MB)".to_vec()) };
+                    let Some(b) = net::send_file("/theme/check", "", file) else { return send("p:toast", b"Couldn't reach duskscape.'s hub".to_vec()) };
                     let j = J::parse(&String::from_utf8_lossy(&b));
                     if !j.get("bad").str().is_empty() { return send("p:toast", format!("That theme can't be used: {}", j.get("bad").str()).into_bytes()); }
                     send("p:waiting", b); // (its screenshot: npages.rs asks for it)
@@ -337,6 +335,12 @@ fn home_shot(w: u32) -> Option<Vec<u8>> {
         .and_then(|_| std::fs::read(&png).ok()).filter(|b| crate::gfx::save_small_jpeg(b, w, &jpg.to_string_lossy())).and_then(|_| std::fs::read(&jpg).ok()).filter(|b| b.len() <= 2 << 20);
     for p in [&png, &jpg, &png.with_extension("png.json")] { let _ = std::fs::remove_file(p); }
     shot
+}
+// the last `most` bytes of a file just saved (its notes are there: 96 MB need not be read for them)
+fn file_end(f: &str, most: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom}; let mut b = vec![];
+    if let Ok(mut f) = std::fs::File::open(f) { let _ = f.seek(SeekFrom::Start(f.metadata().map_or(0, |m| m.len()).saturating_sub(most))); let _ = f.read_to_end(&mut b); }
+    String::from_utf8_lossy(&b).into_owned()
 }
 
 #[test]

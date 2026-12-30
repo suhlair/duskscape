@@ -53,6 +53,8 @@ mod nrain; // rain on the glass, over any background (nrain.rs, rain.hlsl)
 mod nascii; // the background drawn in letters (nascii.rs, ascii.hlsl)
 mod nrings; // the music rings: a silk or chrome background that moves with the sound (nrings.rs, rings.hlsl)
 mod ncopy; // a background video much bigger than the screen, copied once at the size it is shown (ncopy.rs)
+mod nh264; // a plain H.264 video decoded with as few pictures as it needs (nh264.rs)
+mod nmp4; // an MP4 file read without Windows' own reader and all it keeps in memory (nmp4.rs)
 mod nwall; // the background you chose: a picture, a slideshow or a video, how it moves, the beat, specks, the time of day (nwall.rs)
 
 use std::cell::RefCell;
@@ -594,7 +596,7 @@ fn main() {
     let mut wd_at = Instant::now(); // when the watchdog was last started (it needs a moment to make its mutex)
     let mut tint_for = (0isize, Rect::default()); // the front window, and where it was, when "Taskbar matches the window above" last looked
     let mut mon_front: isize = 0; // the front window when the monitors were last read
-    let (mut card_check, mut card_usual, mut card_given) = (Instant::now(), 0.0f64, false); // graphics memory: when it was last looked at, how much is usual (MB), and whether some was handed back at the last look (what is left then is the new usual)
+    let (mut card_check, mut card_usual, mut card_tries) = (Instant::now(), 0.0f64, 0); // graphics memory: when it was last looked at, how much is usual (MB), and how often in a row some was handed back (windows.rs `grown`)
     let (mut hidden_since, mut trimmed_hidden, mut mem_check): (Option<Instant>, bool, Instant) = (None, false, Instant::now().checked_sub(Duration::from_secs(55)).unwrap_or_else(Instant::now)); // memory handed back (trim_memory; the first check 5s after starting, past its peak)
     // the main screen in front of everything, with the keyboard (search, Settings, "Show duskscape.")
     macro_rules! front { () => {{
@@ -1137,10 +1139,11 @@ fn main() {
                 let desktop = class == "Progman" || class == "WorkerW" || front == main_hwnd || backdrops.iter().any(|b| b.hwnd == front);
                 // The main screen: shown the first time it has what it draws (at the back, as the desktop is), then its timers
                 if !shown && home.ready() {
+                    home.get_ready();
                     unsafe { SetWindowPos(main_hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040 | 0x0020) };
                     home.paint_now();
                     home.window.request_redraw(); // and once more now that it is on screen
-                    shown = true;
+                    shown = true; nwall::SEEN.store(true, Relaxed);
                 }
                 if shown {
                     // (behind: a window over duskscape.'s own screen, nothing of it seen. game: anything fullscreen on any screen, a
@@ -1151,6 +1154,7 @@ fn main() {
                     home.game = full && screens.iter().any(|s| s.full.filled_by(&front_rect));
                     home.behind = SCREEN_OFF.load(Relaxed) || duskscape_hidden || front != main_hwnd && screens.get(main_at).is_some_and(|s| all_covered(&s.work, main_hwnd)) || !desktop && front != 0 && (full && screens.get(main_at).is_some_and(|s| s.full.filled_by(&front_rect))
                         || screens.get(main_at).is_some_and(|s| front_rect.l <= s.work.l && front_rect.t <= s.work.t && front_rect.r >= s.work.r && front_rect.b >= s.work.b));
+                    if home.behind && nwall::unseen() { gfx::warm_video(); }
                     if was_behind && !home.behind { home.window.request_redraw(); home.came_back(); } // (uncovered: the song's time was not kept up meanwhile)
                     { let _p = Prof("tick: home", Instant::now()); home.tick(); }
                 }
@@ -1289,8 +1293,8 @@ fn main() {
                 // spike (a page full of pictures) is trimmed; 120 let a 108 MB spike stay.
                 // (every 15s over 30 MB was too eager: while the song's time redraws each second, what was handed back was taken back at
                 // once, thousands of page faults a minute; now only a real rise, once a minute)
-                // (going through the live wallpapers leaves 40 MB in Direct2D's store of used pictures: grown by 24 MB, that goes once Home is left alone for 5s, not at the next minute)
-                if card_check.elapsed() > Duration::from_secs(5) && anim::wake().is_none() && (home.behind || home.settled()) { card_check = Instant::now(); let now = gfx::used(); if std::mem::take(&mut card_given) || now < card_usual { card_usual = now; } else if now > card_usual + 24f64.max(screens.iter().map(|s| (s.full.r - s.full.l) as f64 * (s.full.b - s.full.t) as f64 * 6.0 / 1048576.0).sum()) { gfx::give_back(); card_given = true; } }
+                // (every song's and page's crossfade leaves its old frame in Direct2D's store of used pictures, 8 MB a screen, and going through the live wallpapers 40: what nothing uses any more goes within seconds, not at the next minute)
+                if card_check.elapsed() > Duration::from_secs(5) && anim::wake().is_none() && (home.behind || home.settled()) { card_check = Instant::now(); gfx::few_lines(100); if grown(gfx::used(), &mut card_usual, &mut card_tries) { gfx::give_back_old(); } }
                 if mem_check.elapsed() > Duration::from_secs(60) && anim::wake().is_none() && (home.behind || home.settled()) { mem_check = Instant::now(); home.rest(); for b in &mut backdrops { b.rest(); } if let Some(p) = &preview { p.rest(); } if let Some(p) = &pop { p.rest(); } gfx::give_back(); if spike(trim_over(usize::MAX), &mut mem_usual, &mut mem_trimmed) { trim_memory(); } } // (never in the middle of a page change, nor right before one: the frames after it had it all to fetch again)
                 // The Windows-key listener only exists while the extra is on AND no game whose profile says "off" is running.
                 // For such a game it is removed entirely, so there is nothing for an anti-cheat to see and the key behaves normally.

@@ -2,7 +2,7 @@
 // the expression it stands for beside it), MD5 and base64 (as Node's own), running PowerShell and other programs hidden, opening
 // things, and the clock.
 use crate::json::J;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -84,6 +84,9 @@ pub fn read_text(p: &str) -> Option<String> { let t = String::from_utf8_lossy(&s
 pub fn read_mine(p: &str) -> Option<String> { match std::fs::metadata(p) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()), _ => read_text(p) } }
 // a file someone picked, read only if it is no bigger than `most` bytes (the size is asked first: a 10 GB file picked by mistake is never loaded)
 pub fn read_max(p: &str, most: u64) -> Option<Vec<u8>> { std::fs::metadata(p).ok().filter(|m| m.len() <= most)?; std::fs::read(p).ok() }
+// ...only opened, to be passed on as it is read; and just its first bytes, which say what kind of file it is
+pub fn open_max(p: &str, most: u64) -> Option<std::fs::File> { std::fs::File::open(p).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() <= most)) }
+pub fn top(p: &str) -> Vec<u8> { let mut b = vec![]; if let Ok(f) = std::fs::File::open(p) { let _ = f.take(64).read_to_end(&mut b); } b }
 pub fn is_file(p: &str) -> bool { std::fs::metadata(p).is_ok_and(|m| m.is_file()) }
 // Writes beside the file and renames over it, so a crash mid-write never leaves half a file; false if it did not work
 pub fn write_safe(path: &str, bytes: impl AsRef<[u8]>) -> bool { write_safe_with(path, bytes, true) }
@@ -105,10 +108,12 @@ pub fn write_kept(path: &str, good: &str, bytes: impl AsRef<[u8]>) -> bool {
 }
 // at start: the good copy made the same as the file just read, all the way to the disk too, and only when they differ
 pub fn keep_good(path: &str, good: &str) { if let Ok(b) = std::fs::read(path) { if std::fs::read(good).ok().as_ref() != Some(&b) { write_safe(good, &b); } } }
-fn write_safe_with(path: &str, bytes: impl AsRef<[u8]>, sync: bool) -> bool {
+fn write_safe_with(path: &str, bytes: impl AsRef<[u8]>, sync: bool) -> bool { write_safe_by(path, sync, |f| f.write_all(bytes.as_ref()).is_ok()) }
+// ...by something that writes it a piece at a time (false: it could not, and the file stays as it was)
+pub fn write_safe_by(path: &str, sync: bool, write: impl FnOnce(&mut std::fs::File) -> bool) -> bool {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);   // a name of its own, so two saves at once can't share a temp file
     let tmp = format!("{path}.tmp{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let wrote = (|| { use std::io::Write; let mut f = std::fs::File::create(&tmp)?; f.write_all(bytes.as_ref())?; if sync { f.sync_all() } else { Ok(()) } })().is_ok();
+    let wrote = std::fs::File::create(&tmp).is_ok_and(|mut f| write(&mut f) && (!sync || f.sync_all().is_ok()));
     // a virus scanner or indexer may hold the file for a moment: one more try, with a "read-only" mark (a copy from a backup drive has one) taken off first
     let ok = wrote && (std::fs::rename(&tmp, path).is_ok() || {
         if let Ok(m) = std::fs::metadata(path) { let mut p = m.permissions(); if p.readonly() { p.set_readonly(false); let _ = std::fs::set_permissions(path, p); } }
@@ -124,17 +129,18 @@ pub fn names(dir: &str) -> Option<Vec<String>> { Some(std::fs::read_dir(dir).ok(
 pub fn md5(data: &[u8]) -> [u8; 16] {
     const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 { msg.push(0); }
-    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_le_bytes());
-    for chunk in msg.chunks(64) {
-        let m: Vec<u32> = chunk.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+    let k: [u32; 64] = std::array::from_fn(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32);
+    let (whole, rest) = data.split_at(data.len() / 64 * 64);   // (only the end is copied, to be filled up: a video is 30 MB)
+    let mut end = rest.to_vec();
+    end.push(0x80);
+    while end.len() % 64 != 56 { end.push(0); }
+    end.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_le_bytes());
+    for chunk in whole.chunks(64).chain(end.chunks(64)) {
+        let m: [u32; 16] = std::array::from_fn(|i| u32::from_le_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]));
         let [mut a, mut b, mut c, mut d] = h;
         for i in 0..64 {
             let (f, g) = match i / 16 { 0 => ((b & c) | (!b & d), i), 1 => ((d & b) | (!d & c), (5 * i + 1) % 16), 2 => (b ^ c ^ d, (3 * i + 5) % 16), _ => (c ^ (b | !d), (7 * i) % 16) };
-            let k = ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32;
-            let f = f.wrapping_add(a).wrapping_add(k).wrapping_add(m[g]);
+            let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
             (a, d, c, b) = (d, c, b, b.wrapping_add(f.rotate_left(S[i / 16 * 4 + i % 4])));
         }
         for (x, y) in h.iter_mut().zip([a, b, c, d]) { *x = x.wrapping_add(y); }

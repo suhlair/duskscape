@@ -933,8 +933,8 @@ impl Editor {
     pub fn take_file(what: &str, path: String) -> Result<Vec<u8>, &'static str> {
         match what {
             "ed:widgetfile" => { // someone's .duskscapewidget: the hub checks every value and keeps it with yours
-                let b = crate::hub::util::read_max(&path, 64 << 20).ok_or("Couldn't read that file (or it is over 64 MB)")?;
-                crate::net::send("/widget/add", true, &String::from_utf8_lossy(&b)).ok_or("Couldn't reach duskscape.'s hub")
+                let f = crate::hub::util::open_max(&path, 64 << 20).ok_or("Couldn't read that file (or it is over 64 MB)")?;
+                crate::net::send_file("/widget/add", "", f).ok_or("Couldn't reach duskscape.'s hub")
             }
             "ed:fontfile" => { // a .ttf or .otf: its family name read here, its bytes kept by the hub (data\fonts); never installed into Windows
                 let b = crate::hub::util::read_max(&path, 10 << 20).filter(|b| !b.is_empty()).ok_or("That font file is over 10 MB or can't be read")?;

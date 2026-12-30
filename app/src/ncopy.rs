@@ -160,13 +160,15 @@ mod tests {
     // making a copy (DUSKSCAPE_VID, a big video of a few seconds) leaves nothing on the graphics card: cargo test --release a_copy_leaves_nothing -- --ignored --nocapture
     #[test] #[ignore]
     fn a_copy_leaves_nothing() {
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        let _win = crate::gfx::surface(unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 64, 64, 0, 0, 0, std::ptr::null()) }, 64, 64, 1.0).unwrap(); // (`used` asks the windows' connection: without one it said 0.0 whatever was left)
         let vid = std::env::var("DUSKSCAPE_VID").unwrap().replace('/', "\\"); let part = format!("{}\\duskscape-copy-{}.mp4", std::env::temp_dir().display(), std::process::id()); let j: Job = (vid, 1920, 1080);
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         let used = |what: &str| { std::thread::sleep(Duration::from_secs(1)); println!("{what}: {:.1} MB", crate::gfx::used()); crate::gfx::used() }; let first = used("before"); *WANT[0].lock().unwrap() = Some(j.clone());
         for n in 1..=3 { let k = (j.clone(), part.clone()); std::thread::spawn(move || unsafe { let (j, part) = k;
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
-                let r = copy(&j, &part); let made = crate::gfx::used(); let same = crate::nwall::same(&j.0, &part, j.1, j.2); println!("copied {r:?}, then {made:.1} MB, same {same}, then {:.1} MB", crate::gfx::used()); let _ = MFShutdown(); }).join().unwrap(); used(&format!("copy {n} over")); }
-        let _ = std::fs::remove_file(&part); std::thread::sleep(Duration::from_secs(3)); assert!(used("at rest") < first + 5.0);
+                let r = copy(&j, &part); let same = crate::nwall::same(&j.0, &part, j.1, j.2); println!("copied {r:?}, same {same}"); let _ = MFShutdown(); }).join().unwrap(); used(&format!("copy {n} over")); }
+        let _ = std::fs::remove_file(&part); std::thread::sleep(Duration::from_secs(3)); assert!(first > 1.0 && used("at rest") < first + 5.0);
     }
     #[test]
     fn old_copies_go_and_nothing_else() {

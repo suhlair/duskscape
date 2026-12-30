@@ -1,8 +1,9 @@
 // A small JSON reader for the hub's answers (settings, pins, the song, sound devices, menus). The hub only ever sends
 // plain JSON it made itself, so this needs no more than the basics; anything it cannot read becomes Null.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub enum J { #[default] Null, Bool(bool), Num(f64), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>) }
+pub enum J { #[default] Null, Bool(bool), Num(f64), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>), File(Box<(String, u64)>) }   // (File: a file and its size, written as its bytes in base64 and read only then, a piece at a time: a theme's or a backup's pictures and video)
 
+use std::io::Read as _;
 static NULL: J = J::Null;
 impl J {
     pub fn parse(text: &str) -> J { let b = text.as_bytes(); let mut i = 0; value(b, &mut i, false, 0).unwrap_or(J::Null) }
@@ -20,31 +21,47 @@ impl J {
     pub fn put(&mut self, key: &str, v: J) { if let J::Obj(f) = self { match f.iter_mut().find(|(k, _)| k == key) { Some(e) => e.1 = v, None => f.push((key.to_string(), v)) } } }
     // as JSON text exactly as JavaScript's JSON.stringify writes it (the hub's answers and files: hub\), and with new
     // lines and `indent` spaces a level, as JSON.stringify(x, null, indent)
-    pub fn js(&self) -> String { let mut out = String::new(); self.write(&mut out, 0, 0); out }
-    pub fn pretty(&self, indent: usize) -> String { let mut out = String::new(); self.write(&mut out, indent, 0); out }
-    fn write(&self, out: &mut String, indent: usize, level: usize) {
-        let line = |out: &mut String, level: usize| if indent > 0 { out.push('\n'); out.push_str(&" ".repeat(indent * level)); };
+    pub fn js(&self) -> String { let mut out = String::new(); let _ = self.write(&mut out, 0, 0); out }
+    pub fn pretty(&self, indent: usize) -> String { let mut out = String::new(); let _ = self.write(&mut out, indent, 0); out }
+    // the same text straight into a file or a connection (one of a theme or a backup is tens of MB: never whole in memory); an error if a File in it changed size or is gone
+    pub fn write_to(&self, to: &mut impl std::io::Write, indent: usize) -> std::io::Result<()> {
+        struct Out<W: std::io::Write>(std::io::BufWriter<W>);
+        impl<W: std::io::Write> std::fmt::Write for Out<W> { fn write_str(&mut self, s: &str) -> std::fmt::Result { std::io::Write::write_all(&mut self.0, s.as_bytes()).map_err(|_| std::fmt::Error) } }
+        let mut out = Out(std::io::BufWriter::with_capacity(65536, to));
+        self.write(&mut out, indent, 0).map_err(std::io::Error::other)?; std::io::Write::flush(&mut out.0)
+    }
+    pub fn file(path: &str) -> J { J::File(Box::new((path.to_string(), std::fs::metadata(path).map_or(0, |m| m.len())))) }
+    fn write<W: std::fmt::Write>(&self, out: &mut W, indent: usize, level: usize) -> std::fmt::Result {
+        let line = |out: &mut W, level: usize| if indent > 0 { write!(out, "\n{}", " ".repeat(indent * level)) } else { Ok(()) };
         match self {
-            J::Null => out.push_str("null"), J::Bool(b) => out.push_str(if *b { "true" } else { "false" }), J::Num(n) => out.push_str(&js_num(*n)), J::Str(s) => js_str(s, out),
-            J::Arr(v) if v.is_empty() => out.push_str("[]"), J::Obj(v) if v.is_empty() => out.push_str("{}"),
+            J::Null => out.write_str("null")?, J::Bool(b) => out.write_str(if *b { "true" } else { "false" })?, J::Num(n) => out.write_str(&js_num(*n))?, J::Str(s) => js_str(s, out)?,
+            J::Arr(v) if v.is_empty() => out.write_str("[]")?, J::Obj(v) if v.is_empty() => out.write_str("{}")?,
             J::Arr(v) => {
-                out.push('[');
-                for (i, x) in v.iter().enumerate() { if i > 0 { out.push(','); } line(out, level + 1); x.write(out, indent, level + 1); }
-                line(out, level); out.push(']');
+                out.write_char('[')?;
+                for (i, x) in v.iter().enumerate() { if i > 0 { out.write_char(',')?; } line(out, level + 1)?; x.write(out, indent, level + 1)?; }
+                line(out, level)?; out.write_char(']')?;
             }
             J::Obj(v) => {
-                out.push('{');
-                for (i, (k, x)) in v.iter().enumerate() { if i > 0 { out.push(','); } line(out, level + 1); js_str(k, out); out.push(':'); if indent > 0 { out.push(' '); } x.write(out, indent, level + 1); }
-                line(out, level); out.push('}');
+                out.write_char('{')?;
+                for (i, (k, x)) in v.iter().enumerate() { if i > 0 { out.write_char(',')?; } line(out, level + 1)?; js_str(k, out)?; out.write_char(':')?; if indent > 0 { out.write_char(' ')?; } x.write(out, indent, level + 1)?; }
+                line(out, level)?; out.write_char('}')?;
+            }
+            J::File(f) => {   // (48 KB at a time: three bytes make four letters, so each piece ends on a whole group)
+                let size = f.1; let (mut f, mut b, mut read) = (std::fs::File::open(&f.0).map_err(|_| std::fmt::Error)?, Vec::with_capacity(49152), 0);
+                out.write_char('"')?;
+                loop { b.clear(); f.by_ref().take(49152).read_to_end(&mut b).map_err(|_| std::fmt::Error)?; if b.is_empty() { break; } read += b.len() as u64; out.write_str(&crate::hub::util::b64(&b))?; }
+                if read != size { return Err(std::fmt::Error); }
+                out.write_char('"')?;
             }
         }
+        Ok(())
     }
     pub fn get(&self, key: &str) -> &J { if let J::Obj(v) = self { v.iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or(&NULL) } else { &NULL } }
     pub fn at(&self, i: usize) -> &J { if let J::Arr(v) = self { v.get(i).unwrap_or(&NULL) } else { &NULL } }
     pub fn arr(&self) -> &[J] { if let J::Arr(v) = self { v } else { &[] } }
     pub fn str(&self) -> &str { if let J::Str(s) = self { s } else { "" } }
     pub fn num(&self) -> f64 { if let J::Num(n) = self { *n } else { 0.0 } }
-    pub fn truthy(&self) -> bool { match self { J::Bool(b) => *b, J::Num(n) => *n != 0.0, J::Str(s) => !s.is_empty(), J::Arr(_) | J::Obj(_) => true, J::Null => false } }
+    pub fn truthy(&self) -> bool { match self { J::Bool(b) => *b, J::Num(n) => *n != 0.0, J::Str(s) => !s.is_empty(), J::Arr(_) | J::Obj(_) | J::File(..) => true, J::Null => false } }
     pub fn has_str(&self, s: &str) -> bool { self.arr().iter().any(|v| v.str() == s) }
     // a duskscape. file's mark ("duskscapeTheme": 1), or the one it had while duskscape. was called perch. ("perchTheme"): files saved then still open
     pub fn marked(&self, what: &str) -> bool { ["duskscape", "perch"].iter().any(|n| *self.get(&format!("{n}{what}")) == J::Num(1.0)) }
@@ -60,17 +77,17 @@ pub fn js_num(n: f64) -> String {
     if n == 0.0 { return "0".into(); }
     if n.abs() >= 1e21 { format!("{n:e}").replace('e', "e+") } else if n.abs() < 1e-6 { format!("{n:e}") } else { n.to_string() }
 }
-fn js_str(s: &str, out: &mut String) {
-    out.push('"');
+fn js_str(s: &str, out: &mut impl std::fmt::Write) -> std::fmt::Result {
+    out.write_char('"')?;
     for c in s.chars() {
         match c {
-            '"' => out.push_str("\\\""), '\\' => out.push_str("\\\\"), '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"), '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"), '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+            '"' => out.write_str("\\\"")?, '\\' => out.write_str("\\\\")?, '\n' => out.write_str("\\n")?, '\r' => out.write_str("\\r")?, '\t' => out.write_str("\\t")?,
+            '\u{8}' => out.write_str("\\b")?, '\u{c}' => out.write_str("\\f")?,
+            c if (c as u32) < 0x20 => out.write_str(&format!("\\u{:04x}", c as u32))?,
+            c => out.write_char(c)?,
         }
     }
-    out.push('"');
+    out.write_char('"')
 }
 
 fn ws(b: &[u8], i: &mut usize) { while *i < b.len() && matches!(b[*i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) { *i += 1; } }
@@ -170,6 +187,18 @@ mod tests {
         assert_eq!(j.get("o").get("k").str(), "v");
         assert_eq!(J::parse("[]").arr().len(), 0);
         assert_eq!(J::parse("not json"), J::Null);
+    }
+    // a file inside a text comes out as its bytes in base64, whole or not at all
+    #[test]
+    fn a_file_written_into_a_text() {
+        let p = std::env::temp_dir().join(format!("duskscape-json-{}", std::process::id())); let path = p.to_string_lossy().into_owned();
+        for n in [0usize, 1, 49151, 49152, 49153, 150000] {
+            let bytes: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect(); std::fs::write(&p, &bytes).unwrap();
+            let j = J::Obj(vec![("a".into(), J::file(&path)), ("b".into(), J::Num(1.0))]); let mut out = vec![]; j.write_to(&mut out, 2).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), j.pretty(2)); assert_eq!(j.js(), format!("{{\"a\":\"{}\",\"b\":1}}", crate::hub::util::b64(&bytes)), "{n}");
+        }
+        let j = J::file(&path); std::fs::write(&p, b"changed since").unwrap(); assert!(j.write_to(&mut vec![], 0).is_err());
+        std::fs::remove_file(&p).unwrap(); assert!(j.write_to(&mut vec![], 0).is_err());
     }
     #[test]
     fn strict_is_json_parse_and_js_is_json_stringify() {

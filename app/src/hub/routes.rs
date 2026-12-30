@@ -5,12 +5,20 @@
 use super::util::*;
 use super::*;
 
-fn file(path: &str, ctype: &str) -> Resp { match std::fs::read(path) { Ok(b) => send(200, ctype, b), Err(_) => send(404, "text/plain", "") } }
+fn file(path: &str, ctype: &str) -> Resp { match std::fs::File::open(path) { Ok(f) => Resp { long: Long::File(f), ..send(200, ctype, "") }, Err(_) => send(404, "text/plain", "") } }
 // a picture that will not change: the taskbar may keep it (so it doesn't flicker)
 fn kept(path: &str, cache: &'static str) -> Resp { match std::fs::read(path) { Ok(b) => Resp { cache, ..send(200, "image/png", b) }, Err(_) => send(404, "text/plain", "") } }
+// What a kept program icon is filed under: its path, size and date, so a program that was updated or changed gets its new icon
+fn icon_key(path: &str) -> String {
+    let (len, at) = std::fs::metadata(path).map_or((0, 0), |m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())));
+    md5_10(format!("{}|{len}|{at}", path.to_lowercase()).as_bytes())
+}
 fn text_of(body: &[u8]) -> String { String::from_utf8_lossy(body).into_owned() }
-// the theme file being looked at before it is used (its text, its screenshot, what /theme/check said of it): /theme/check, /theme/use
-static PENDING: std::sync::Mutex<Option<(Vec<u8>, Vec<u8>, String)>> = std::sync::Mutex::new(None);
+// the theme file being looked at before it is used (its text, its screenshot, what /theme/check said of it; dropped, its file goes too): /theme/check, /theme/use
+static PENDING: std::sync::Mutex<Option<Waiting>> = std::sync::Mutex::new(None);
+pub const WAITING: &str = ".theme-waiting";
+struct Waiting { file: String, shot: Vec<u8>, what: String }   // (its text is a file in data\, under a name made here: up to 64 MB of RAM for as long as the question was open)
+impl Drop for Waiting { fn drop(&mut self) { let _ = std::fs::remove_file(&self.file); } }
 fn pages(settings: &J) -> J {
     J::Arr([["home", "Home"], ["media", "Music"], ["games", "Games"], ["custom", "Settings"], ["tweaks", "Tweaks"], ["system", "System"]].iter().filter(|p| p[0] != "tweaks" || settings.get("extras").has_str("tweaks")).map(|p| settings::strs(p)).collect())
 }
@@ -32,7 +40,7 @@ fn embed_pics(items: &J, pics: &mut J, room: &mut usize) -> bool {
     for f in items.arr().iter().filter(|d| d.get("t").str() == "pic").map(|d| d.get("file").str()) {
         if pics.has(f) || pics.obj().len() >= 20 { left |= !pics.has(f); continue; }
         match std::fs::read(join(&[&data("decor"), f])).ok().filter(|b| b.len() <= look::THEME_WALL_MAX && b.len() <= *room && look::decor_bytes_ok(f, b)) {
-            Some(b) => { *room -= b.len(); pics.put(f, obj(vec![("type", J::s(look::ext_type(f))), ("data", J::Str(b64(&b)))])); }
+            Some(b) => { *room -= b.len(); pics.put(f, obj(vec![("type", J::s(look::ext_type(f))), ("data", J::file(&join(&[&data("decor"), f])))])); }
             None => left = true } }
     left
 }
@@ -176,7 +184,7 @@ pub fn take_out(list: &str, id: &str) {
     if list == "files" && is_id80(id) { let _ = std::fs::remove_file(icon(id)); }   // (the icon only: the file on your PC is never touched)
 }
 
-pub fn handle(req: &Req) -> Resp {
+pub fn handle(req: &mut Req) -> Resp {
     let (url, get, post) = (req.url.as_str(), req.get, req.post);
     let path = url.split('?').next().unwrap_or("");
     // what a POST carries, if it is not over `limit` bytes
@@ -214,7 +222,7 @@ pub fn handle(req: &Req) -> Resp {
     // a game's cover: the picture you chose, else Steam's own art, else the Epic launcher's (with ?v=... after it to skip the cache)
     if let Some((id, _)) = url.strip_prefix("/cover/").and_then(|r| r.split_once(".jpg")).filter(|(id, tail)| get && is_id(id) && (tail.is_empty() || tail.strip_prefix("?v=").is_some_and(digits))) {
         let Some((run, name)) = game_of(&st(), id) else { return none() };
-        if let Ok(b) = std::fs::read(join(&[&data("covers"), id])) { if let Some(t) = games::pic_type(&b) { return send(200, t, b); } }
+        let own = join(&[&data("covers"), id]); if let Some(t) = games::pic_type(&top(&own)) { return file(&own, t); }
         if let Some(appid) = games::steam_link(&run) { return match games::steam_cover(&games::steam_path(), appid) { Some(f) => file(&f, "image/jpeg"), None => none() }; }
         return match games::epic_splash(&name) { Some(f) => file(&f, "image/bmp"), None => none() };
     }
@@ -469,7 +477,7 @@ pub fn handle(req: &Req) -> Resp {
     let pin_at = |n: &str| js_index(n).and_then(|i| st().pins.task.get(i).cloned());   // by position in our own list
     if let Some(n) = url.strip_prefix("/pinicon/").filter(|n| get && digits(n)) {
         let Some(pin) = pin_at(n) else { return none() };
-        let png = icon(&format!("t-{}", md5_10(pin.lnk.to_lowercase().as_bytes())));
+        let png = icon(&format!("t-{}", icon_key(&pin.lnk)));
         if !exists(&png) { make_icon(&pin.lnk, &png); }
         return kept(&png, "max-age=86400");
     }
@@ -523,7 +531,7 @@ pub fn handle(req: &Req) -> Resp {
             let pick = sizes.iter().find(|s| s.1 >= 64).or(sizes.last())?;
             Some(join(&[&folder, &pick.0]))
         })();   // not a Store app (no manifest), or no such pictures: the .exe's icon
-        let png = icon(&format!("{}{}", if logo.is_some() { "s-" } else { "x-" }, md5_10(exe.to_lowercase().as_bytes())));
+        let png = icon(&format!("{}{}", if logo.is_some() { "s-" } else { "x-" }, icon_key(exe)));
         if !exists(&png) { match logo { Some(l) => { let _ = std::fs::copy(l, &png); } None => make_icon(exe, &png) } }
         return kept(&png, "max-age=86400");
     }
@@ -648,25 +656,23 @@ pub fn handle(req: &Req) -> Resp {
         let mut layers = vec![];   // (the parallax layers' pictures go the same way)
         for f in s.get("wallLayers").arr().iter().map(|f| f.str()).filter(|f| look::decor_file(f)) {
             if !pics.has(f) { match std::fs::read(join(&[&data("decor"), f])).ok().filter(|b| pics.obj().len() < 20 && b.len() <= look::THEME_WALL_MAX && b.len() <= room && look::decor_bytes_ok(f, b)) {
-                Some(b) => { room -= b.len(); pics.put(f, obj(vec![("type", J::s(look::ext_type(f))), ("data", J::Str(b64(&b)))])); }
+                Some(b) => { room -= b.len(); pics.put(f, obj(vec![("type", J::s(look::ext_type(f))), ("data", J::file(&join(&[&data("decor"), f])))])); }
                 None => { left = true; continue } } }
             layers.push(J::s(f)); }
         if !layers.is_empty() { t.put("wallLayers", J::Arr(layers)); }
         if pics.obj().len() > 0 { t.put("pictures", pics); }
         let v = s.get("wallVideo").str();
         if !v.is_empty() { let ty = look::ext_type(&v.to_lowercase());
-            match std::fs::metadata(v).ok().filter(|m| (m.len() as usize) <= look::THEME_VIDEO_MAX.min(room) && matches!(ty, "video/mp4" | "image/gif")).and_then(|_| std::fs::read(v).ok()).filter(|b| look::media_ok(ty, b)) {
-                Some(b) => t.put("video", obj(vec![("type", J::s(ty)), ("data", J::Str(b64(&b)))])),
-                None => left = true } }
-        let big = s.get("wallpaper").truthy() && std::fs::metadata(data("wallpaper.img")).is_ok_and(|m| m.len() > look::THEME_WALL_MAX as u64);   // (its size first: a huge one is never read)
-        let wall = if s.get("wallpaper").truthy() && !big { std::fs::read(data("wallpaper.img")).ok().filter(|w| !w.is_empty()) } else { None };
-        match wall {
-            Some(w) if w.len() <= look::THEME_WALL_MAX => t.put("wallpaper", obj(vec![("type", s.get("wallpaper").clone()), ("data", J::Str(b64(&w)))])),
-            None if !big => if !s.get("wallpaper").truthy() && s.get("slideDir").str().is_empty() && (v.is_empty() || t.has("video")) { t.put("wallpaper", J::s("")); }   // (no picture is part of the look: said, or whoever loads it would keep their own under it. Not when yours was only left out)
+            if std::fs::metadata(v).is_ok_and(|m| (m.len() as usize) <= look::THEME_VIDEO_MAX.min(room)) && matches!(ty, "video/mp4" | "image/gif") && look::media_ok(ty, &top(v)) { t.put("video", obj(vec![("type", J::s(ty)), ("data", J::file(v))])); } else { left = true; } }
+        let size = if s.get("wallpaper").truthy() { std::fs::metadata(data("wallpaper.img")).map_or(0, |m| m.len()) } else { 0 };
+        match size as usize {
+            1..=look::THEME_WALL_MAX => t.put("wallpaper", obj(vec![("type", s.get("wallpaper").clone()), ("data", J::file(&data("wallpaper.img")))])),
+            0 => if !s.get("wallpaper").truthy() && s.get("slideDir").str().is_empty() && (v.is_empty() || t.has("video")) { t.put("wallpaper", J::s("")); }   // (no picture is part of the look: said, or whoever loads it would keep their own under it. Not when yours was only left out)
             _ => t.put("wallpaperNote", J::s("The wallpaper was left out: it is over 8 MB. Choose it again in Settings after loading this theme.")),
         }
         if left && !t.has("wallpaperNote") { t.put("wallpaperNote", J::s("Some pictures, the video or the slideshow were left out: a slideshow never goes in, the rest was too big (a video 30 MB at most, a picture 8 MB, 20 pictures), or not an MP4 or GIF.")); }
-        return json(t.pretty(2));
+        let shot = body!(2 << 20); if shot.starts_with(&[0xff, 0xd8, 0xff]) { t.put("shot", obj(vec![("type", J::s("image/jpeg")), ("data", J::Str(b64(shot)))])); }   // (how it looks, for whoever opens it: duskscape.exe made it)
+        return long(t, 2);
     }
     // what a file's text is: JSON (Notepad may start it with a BOM), or the reason it is not
     let parsed = |b: &[u8]| J::strict(String::from_utf8_lossy(b).trim_start_matches('\u{feff}')).ok_or_else(|| "it is not valid JSON (it could not be read)".to_string());
@@ -682,15 +688,17 @@ pub fn handle(req: &Req) -> Resp {
     if let Some(id) = path.strip_prefix("/theme/ready/").and_then(|r| r.strip_suffix(".jpg")).filter(|id| get && is_id80(id)) { return file(&ready(id, "screenshot.jpg"), "image/jpeg"); }
     let ours = path.strip_prefix("/theme/ready/").filter(|id| post && is_id80(id));
     if post && (url == "/theme/check" || url == "/theme/open" || ours.is_some()) {
-        let own = ours.map(|id| std::fs::read(ready(id, "theme.duskscapetheme")).unwrap_or_default());
-        if own.as_ref().is_some_and(|b| b.is_empty()) { return bad("its file is not in duskscape.'s folder".into()); }
-        let b = match &own { Some(b) => &b[..], None => body!(look::THEME_FILE_MAX) };
+        if ours.is_some_and(|id| !exists(&ready(id, "theme.duskscapetheme"))) { return bad("its file is not in duskscape.'s folder".into()); }
+        let _ = body!(look::THEME_FILE_MAX); let b = match ours { Some(id) => std::fs::read(ready(id, "theme.duskscapetheme")).unwrap_or_default(), None => std::mem::take(&mut req.body) };
         let fonts = st().settings.get("fonts").clone();
-        let (t, wall, media) = match parsed(b).and_then(|t| look::clean_theme(&t, &fonts).map(|r| (t, r.1, r.2))) { Ok(r) => r, Err(why) => return bad(why) };   // (a double-clicked file that is refused: "duskscape.exe --open-theme" says why, main.rs)
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let mut wait = Waiting { file: data(&format!("{}{WAITING}", N.fetch_add(1, Relaxed))), shot: vec![], what: String::new() };
+        let t = parsed(&b); if t.is_ok() && !write_safe_fast(&wait.file, &b) { return no_room(); } drop(b);   // (the text goes before its pictures and video are taken out: each is as big again)
+        let (t, wall, media) = match t.and_then(|t| look::clean_theme(&t, &fonts).map(|r| (t, r.1, r.2))) { Ok(r) => r, Err(why) => return bad(why) };   // (a double-clicked file that is refused: "duskscape.exe --open-theme" says why, main.rs)
         let shot = if let Some(id) = ours { std::fs::read(ready(id, "screenshot.jpg")).unwrap_or_default() } else if t.has("shot") { unb64(t.get("shot").get("data").str()) } else { vec![] };
         let txt = |k: &str| J::Str(js_slice(t.get(k).str(), 60));
         let what = obj(vec![("name", txt("name")), ("author", txt("author")), ("wallpaper", J::Bool(matches!(wall, look::Wall::Picture(..)))), ("video", J::Str(media.video.as_ref().map_or("", |v| if v.0 == "image/gif" { "gif" } else { "video" }).into())), ("pictures", J::Num(media.pics.len() as f64)), ("shot", J::Bool(!shot.is_empty()))]);
-        *PENDING.lock().unwrap() = Some((b.to_vec(), shot, what.js()));   // shortcut: held in memory until used or let go (up to 64 MB), so nothing typed becomes a path
+        (wait.shot, wait.what) = (shot, what.js()); *PENDING.lock().unwrap() = Some(wait);
         if url == "/theme/open" { tell("theme"); }
         return json(what.js());
     }
@@ -713,8 +721,8 @@ pub fn handle(req: &Req) -> Resp {
         let r = match &url[9..] { "off" => cursors::off(root()), id if cursors::PACKS.iter().any(|p| p.0 == id) => cursors::pack(root(), id), "own" => { let p = J::strict(&text_of(body!(5000))).map(|j| j.get("p").str().to_string()).unwrap_or_default(); if on_drive(&p) { cursors::own(root(), &p) } else { Err("that folder is not on this PC".into()) } } _ => return none() };
         return json(obj(vec![("on", J::Str(cursors::now(root()))), ("bad", J::Str(r.err().unwrap_or_default()))]).js());
     }
-    if get && path == "/theme/pending" { return match PENDING.lock().unwrap().as_ref() { Some(p) => json(p.2.clone()), None => bad("no theme is waiting".into()) }; }
-    if get && path == "/theme/shot" { let p = PENDING.lock().unwrap(); return match p.as_ref().filter(|p| !p.1.is_empty()) { Some(p) => send(200, look::ext_type(if p.1.starts_with(&[0x89]) { "x.png" } else { "x.jpg" }), p.1.clone()), None => none() }; }
+    if get && path == "/theme/pending" { return match PENDING.lock().unwrap().as_ref() { Some(p) => json(p.what.clone()), None => bad("no theme is waiting".into()) }; }
+    if get && path == "/theme/shot" { let p = PENDING.lock().unwrap(); return match p.as_ref().filter(|p| !p.shot.is_empty()) { Some(p) => send(200, look::ext_type(if p.shot.starts_with(&[0x89]) { "x.png" } else { "x.jpg" }), p.shot.clone()), None => none() }; }
     if post && url == "/theme/cancel" { *PENDING.lock().unwrap() = None; return json("{}"); }
     if get && path == "/theme/undo" {   // (days: how long ago it was kept, so the page can say a kept look is an old one)
         let days = std::fs::metadata(data("theme-undo.json")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(0, |a| a.as_secs() / 86400);
@@ -783,21 +791,23 @@ pub fn handle(req: &Req) -> Resp {
         if left || decor.arr().is_empty() { return bad("its pictures are too big, or some are missing".into()); }
         let mut t = obj(vec![("duskscapeWidget", J::Num(1.0)), ("name", q.get("name").clone()), ("items", decor)]);
         if !pics.obj().is_empty() { t.put("pictures", pics); }
-        return json(t.pretty(2));
+        return long(t, 2);
     }
     if post && url == "/widget/add" {   // a .duskscapewidget file's text: checked by look::clean_widget, then kept with your own widgets
-        let b = body!(look::THEME_FILE_MAX).to_vec();
+        let _ = body!(look::THEME_FILE_MAX); let b = std::mem::take(&mut req.body);
         let fonts = st().settings.get("fonts").clone();
-        let (w, pics) = match parsed(&b).and_then(|t| look::clean_widget(&t, &fonts)) { Ok(r) => r, Err(why) => return bad(why) };
+        let j = parsed(&b); drop(b);
+        let (w, pics) = match j.and_then(|t| look::clean_widget(&t, &fonts)) { Ok(r) => r, Err(why) => return bad(why) };
         if st().settings.get("myWidgets").arr().len() >= 30 { return bad("you have 30 widgets: remove one first".into()); }
         let Some(renamed) = save_pics(&pics) else { return send(500, "text/plain", "could not save") };
         { let mut h = st(); let items = point_at(w.get("items"), &renamed); let l = J::Arr(h.settings.get("myWidgets").arr().iter().cloned().chain(std::iter::once(w.set("items", items))).collect()); h.settings.put("myWidgets", l); }
         return settings::send_settings();
     }
     if post && url == "/theme/use" {   // the theme being looked at: checked again by look::clean_theme, then only the look is saved
-        let Some((b, ..)) = PENDING.lock().unwrap().take() else { return bad("that theme is no longer waiting: open it again".into()) };
+        let Some(b) = PENDING.lock().unwrap().take().and_then(|p| std::fs::read(&p.file).ok()) else { return bad("that theme is no longer waiting: open it again".into()) };
         let fonts = st().settings.get("fonts").clone();
-        let (mut set, wall, media) = match parsed(&b).and_then(|t| look::clean_theme(&t, &fonts)) { Ok(r) => r, Err(why) => return bad(why) };
+        let t = parsed(&b); drop(b);
+        let (mut set, wall, media) = match t.and_then(|t| look::clean_theme(&t, &fonts)) { Ok(r) => r, Err(why) => return bad(why) };
         if !keep_look() { return not_kept(); }
         // Edit look's pictures: saved in data\decor under names made from their bytes (as an upload is), the theme's items pointed at them
         let Some(renamed) = save_pics(&media.pics) else { return no_room() };
@@ -899,12 +909,13 @@ pub fn handle(req: &Req) -> Resp {
     }
 
     // ---- backup: everything that is yours as one .duskscapebackup file, and putting one back (backup.rs) (was routes\backup.js) ----
-    if get && url == "/backup" { let snap = backup::snap(&st()); return match backup::make_from(&snap) { Some(b) => json(b.js()), None => send(500, "text/plain", "could not read") }; }   // (the lock is let go before the slow reads)   // the file's text; duskscape.exe saves it where the person chose
+    if get && url == "/backup" { let snap = backup::snap(&st()); return match backup::make_from(&snap) { Some(b) => long(b, 0), None => send(500, "text/plain", "could not read") }; }   // (the lock is let go before the slow reads)   // the file's text; duskscape.exe saves it where the person chose
     if post && url == "/backup/restore" {   // a backup file's text: every part checked, what you have now kept aside, then replaced
-        let b = body!(backup::BACKUP_MAX);
+        let _ = body!(backup::BACKUP_MAX); let b = std::mem::take(&mut req.body);
         let apps = st().start_apps.clone();
-        return match parsed(b).and_then(|j| backup::clean(&j, &apps)) {
-            Ok(c) => { let skipped = c.skipped; let snap = backup::snap(&st()); let (keep, prev) = (data("backup-before-restore.duskscapebackup"), data("backup-before-restore.prev.duskscapebackup")); if exists(&keep) { let _ = std::fs::remove_file(&prev); let _ = std::fs::rename(&keep, &prev); } if !backup::make_from(&snap).is_some_and(|b| write_safe(&keep, b.js())) { return bad("a copy of what you have now could not be saved first, so nothing was changed (is the disk full?)".into()); }
+        let j = parsed(&b); drop(b);   // (the text goes before the pictures are taken out of it)
+        return match j.and_then(|j| backup::clean(&j, &apps)) {
+            Ok(c) => { let skipped = c.skipped; let snap = backup::snap(&st()); let (keep, prev) = (data("backup-before-restore.duskscapebackup"), data("backup-before-restore.prev.duskscapebackup")); if exists(&keep) { let _ = std::fs::remove_file(&prev); let _ = std::fs::rename(&keep, &prev); } if !backup::make_from(&snap).is_some_and(|b| write_safe_by(&keep, true, |f| b.write_to(f, 0).is_ok())) { return bad("a copy of what you have now could not be saved first, so nothing was changed (is the disk full?)".into()); }
                 let Some(whole) = backup::apply(&mut st(), c) else { return bad("its tiles could not be written, so nothing was changed (is the disk full?)".into()) };
                 json(obj(vec![("ok", J::Bool(true)), ("partial", J::Bool(!whole)), ("skipped", J::Num(skipped as f64))]).js()) }
             Err(why) => bad(why),
@@ -1045,6 +1056,15 @@ fn new_folder(dir: &str) -> Option<String> {
     None
 }
 #[cfg(test)]
+#[test]
+fn a_changed_program_gets_a_new_icon() {
+    let f = std::env::temp_dir().join(format!("duskscape-iconkey-{}", std::process::id()));
+    let p = f.to_str().unwrap();
+    std::fs::write(&f, "a").unwrap(); let one = icon_key(p);
+    std::fs::write(&f, "ab").unwrap(); let two = icon_key(p);
+    let _ = std::fs::remove_file(&f);
+    assert_ne!(one, two);
+}
 #[test]
 fn new_folder_never_reuses_one() {
     let d = std::env::temp_dir().join(format!("duskscape-nf-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();

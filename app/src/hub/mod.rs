@@ -233,6 +233,7 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
     let cfg = load_cfg(&config_file(), &util::join(&[self::root(), "config", "apps.bad.json"]));
     let _ = HUB.set(Mutex::new(new_hub(cfg)));
     let _ = std::fs::remove_file(data("quit.flag"));
+    for f in util::names(&data("")).unwrap_or_default().iter().filter(|f| f.contains(routes::WAITING)) { let _ = std::fs::remove_file(data(f)); }   // (a theme still being looked at when duskscape. ended)
     // a crash's reason goes in data\hub-crash.log (one request failing does not end duskscape.: only its own thread)
     std::panic::set_hook(Box::new(|why| log_crash(&why.to_string())));
     std::thread::spawn(move || for conn in listener.incoming().flatten() { std::thread::spawn(move || { unsafe { com() }; answer(conn); }); });
@@ -302,8 +303,20 @@ pub fn quit() {
 
 // ---- the web server: one request per connection, each on its own short thread ----
 pub struct Req { pub get: bool, pub post: bool, pub url: String, pub ctype: String, pub body: Vec<u8> }
-pub struct Resp { pub code: u16, pub ctype: String, pub body: Vec<u8>, pub cache: &'static str }
-pub fn send(code: u16, ctype: &str, body: impl Into<Vec<u8>>) -> Resp { Resp { code, ctype: ctype.into(), body: body.into(), cache: "no-store" } }
+pub struct Resp { pub code: u16, pub ctype: String, pub body: Vec<u8>, pub cache: &'static str, pub long: Long }
+// A long answer is made while it is sent, never whole in memory: a file as it is, or a text with files inside (json.rs, J::File) and its indent
+pub enum Long { No, File(std::fs::File), Text(J, usize) }
+pub fn long(t: J, indent: usize) -> Resp { Resp { long: Long::Text(t, indent), ..json("") } }
+impl Resp {
+    fn write_to(&mut self, to: &mut impl Write) -> std::io::Result<()> { match &mut self.long { Long::No => to.write_all(&self.body), Long::File(f) => std::io::copy(f, to).map(|_| ()), Long::Text(t, indent) => t.write_to(to, *indent) } }
+    // how long it will be: a text is written once to nowhere and counted (the other side must be able to tell that all of it came)
+    fn len(&mut self) -> std::io::Result<u64> {
+        struct Count(u64); impl Write for Count { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0 += b.len() as u64; Ok(b.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+        if let Long::File(f) = &self.long { return Ok(f.metadata()?.len()); }
+        let mut n = Count(0); self.write_to(&mut n)?; Ok(n.0)
+    }
+}
+pub fn send(code: u16, ctype: &str, body: impl Into<Vec<u8>>) -> Resp { Resp { code, ctype: ctype.into(), body: body.into(), cache: "no-store", long: Long::No } }
 pub fn json(body: impl Into<Vec<u8>>) -> Resp { send(200, "application/json", body) }
 pub fn hang_up() -> Resp { send(0, "", "") } // too much was sent: the line is closed without an answer, as the old hub did
 const MOST: usize = (96 << 20) + 1024; // the biggest thing a request may carry: a backup file
@@ -357,7 +370,7 @@ mod tests {
         use super::{routes::handle, st, Req};
         const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
         let (_one, d) = super::test_root(); let _ = super::HUB.set(std::sync::Mutex::new(super::new_hub(load_cfg("", ""))));
-        let post = |url: &str, body: String| handle(&Req { get: false, post: true, url: url.into(), ctype: String::new(), body: body.into_bytes() }).body.starts_with(b"{\"bad\"");   // (true: refused)
+        let post = |url: &str, body: String| handle(&mut Req { get: false, post: true, url: url.into(), ctype: String::new(), body: body.into_bytes() }).body.starts_with(b"{\"bad\"");   // (true: refused)
         let theme = |b: String| post("/theme/check", b) || post("/theme/use", String::new());   // (looked at, then used, as the windows do)
         let now = |k: &str| st().settings.get(k).clone();
         let (accent, decor) = (now("accent"), now("decor"));
@@ -366,7 +379,7 @@ mod tests {
         assert!(!theme(r##"{"duskscapeTheme":1,"accent":"#00ff00","decor":[]}"##.into()));
         assert_eq!((now("accent").str(), now("decor").arr().len()), ("#00ff00", 0));   // the first theme's picture is gone
         assert!(!post("/theme/undo", String::new()));
-        assert!(now("accent") == accent && now("decor") == decor && super::routes::handle(&Req { get: true, post: false, url: "/theme/undo".into(), ctype: String::new(), body: vec![] }).body.starts_with(b"{\"on\":false"));
+        assert!(now("accent") == accent && now("decor") == decor && super::routes::handle(&mut Req { get: true, post: false, url: "/theme/undo".into(), ctype: String::new(), body: vec![] }).body.starts_with(b"{\"on\":false"));
         assert!(!theme(r##"{"duskscapeTheme":1,"accent":"#0000ff"}"##.into()));
         assert!(!post("/theme/forget", String::new()));
         assert!(post("/theme/undo", String::new()) && now("accent").str() == "#0000ff");   // forgotten: nothing to go back to, the look on screen stays
@@ -396,7 +409,7 @@ mod tests {
         assert!(!theme(r#"{"duskscapeTheme":1,"wallpaper":""}"#.into()) && now("wallpaper").str().is_empty());
         assert!(!post("/theme/undo", String::new())); assert_eq!(look(), before);
         // a preset: saved with its picture, still there after a reset and other themes, all of it back when used, gone only when deleted
-        let ask = |get: bool, url: &str, body: &[u8]| super::J::parse(&String::from_utf8_lossy(&handle(&Req { get, post: !get, url: url.into(), ctype: String::new(), body: body.to_vec() }).body));
+        let ask = |get: bool, url: &str, body: &[u8]| super::J::parse(&String::from_utf8_lossy(&handle(&mut Req { get, post: !get, url: url.into(), ctype: String::new(), body: body.to_vec() }).body));
         std::fs::write(super::data("wallpaper.img"), b"my picture").unwrap(); st().settings.put("wallpaper", super::J::s("image/png"));
         st().settings.put("wallVideo", super::J::s("")); st().settings.put("shuffle", super::J::s("")); st().settings.put("beta", super::J::parse(r#"["flyin","big","vinyl"]"#));
         let mine = look(); let l = ask(false, "/preset/save", b""); st().settings.put("beta", super::J::parse(r#"["flyin","big","visualizer"]"#)); /* (the record, not the bars, when it is used) */ let id = l.get("presets").at(0).get("id").str().to_string();
@@ -418,7 +431,8 @@ mod tests {
         assert!(!post("/theme/forget", String::new())); st().settings.put("wallpaper", super::J::s(""));
         let l = ask(false, "/preset/save", b""); let n = l.get("presets").arr().last().unwrap().get("id").str().to_string(); ask(false, &format!("/preset/{n}/delete"), b""); assert!(!super::util::exists(&own));
         // an exported look says when it has no picture behind it, but not when one was only left out; layout Empty takes its parts along
-        let export = || super::J::parse(&String::from_utf8_lossy(&handle(&Req { get: false, post: true, url: "/theme/export".into(), ctype: String::new(), body: vec![] }).body));
+        let whole = |mut r: super::Resp| { let mut b = vec![]; r.write_to(&mut b).unwrap(); assert_eq!(r.len().unwrap(), b.len() as u64); b };
+        let export = || super::J::parse(&String::from_utf8_lossy(&whole(handle(&mut Req { get: false, post: true, url: "/theme/export".into(), ctype: String::new(), body: vec![] }))));
         for (video, slides, has, note) in [("", "", true, false), ("", "C:\\pics", false, true), ("C:\\not-here.mp4", "", false, true)] {
             { let mut h = st(); h.settings.put("wallVideo", super::J::s(video)); h.settings.put("slideDir", super::J::s(slides)); h.settings.put("decor", j("[]")); h.settings.put("wallLayers", j("[]")); }
             let t = export(); assert_eq!((t.has("wallpaper"), t.has("wallpaperNote")), (has, note), "{video} {slides}");
@@ -426,7 +440,7 @@ mod tests {
         }
         st().settings.put("layout", super::J::s("split")); assert!(!export().has("blankParts"));
         // "Skip for now" before the setup's search is done counts; picks from lists it never sent do not
-        let code = |url: &str, body: String| handle(&Req { get: false, post: true, url: url.into(), ctype: String::new(), body: body.into_bytes() }).code;
+        let code = |url: &str, body: String| handle(&mut Req { get: false, post: true, url: url.into(), ctype: String::new(), body: body.into_bytes() }).code;
         assert_eq!((code("/setup", r#"{"apps":[],"games":[0],"folders":[]}"#.into()), now("setupDone").js().as_str()), (409, "false"));
         assert_eq!((code("/setup", r#"{"apps":[],"games":[],"folders":[]}"#.into()), now("setupDone").js().as_str()), (200, "true"));
         // the setup's taskbar line puts duskscape.'s taskbar on (once) or off, and leaves the other extras alone
@@ -475,7 +489,7 @@ mod tests {
 }
 fn answer(mut conn: std::net::TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = conn.set_write_timeout(Some(Duration::from_secs(30)));   // (a backup goes straight on to where it is saved: a USB stick can stop for a while)
     let _ = conn.set_nodelay(true);
     let (mut all, mut buf) = (Vec::new(), [0u8; 16384]);
     let started = Instant::now();
@@ -490,22 +504,24 @@ fn answer(mut conn: std::net::TcpStream) {
     // Only duskscape.exe (on this PC) may talk to the hub, so a website can't make it launch things.
     let here = format!("127.0.0.1:{}", port());
     // a browser always adds Origin / Sec-Fetch-Site: if either is there it must be ours (duskscape.exe and curl send neither, or only our Origin)
-    let resp = if !allowed(h.host.as_deref(), h.origin.as_deref(), h.site.as_deref(), method == "POST", &here) { send(403, "text/plain", "no") }
+    let mut resp = if !allowed(h.host.as_deref(), h.origin.as_deref(), h.site.as_deref(), method == "POST", &here) { send(403, "text/plain", "no") }
         else if length > h.cap { hang_up() }
         else {
             let limit = Duration::from_secs(if target.starts_with("/backup/restore") { 120 } else { 60 }); // (a slow trickle can't hold a thread for ever)
+            body.reserve_exact(length.saturating_sub(body.len()));   // (a buffer that doubles as it fills takes up to three times a picture's size)
             while body.len() < length { if started.elapsed() > limit { return; } match conn.read(&mut buf) { Ok(n) if n > 0 => body.extend_from_slice(&buf[..n]), _ => return } }
             body.truncate(length);
             // the queue cover's ?k= holds a song name that may carry %26 / %23 / %2B: the route decodes it itself, after splitting
             match if target.starts_with("/queue/cover/") { Some(target.to_string()) } else { util::decode(target) } {
-                Some(url) => routes::handle(&Req { get: method == "GET", post: method == "POST", url, ctype: h.ctype.clone(), body }),
+                Some(url) => routes::handle(&mut Req { get: method == "GET", post: method == "POST", url, ctype: h.ctype.clone(), body }),
                 None => send(400, "text/plain", "bad"),
             }
         };
     if resp.code == 0 { return; }
+    let len = resp.len().unwrap_or_else(|_| { resp = send(500, "text/plain", "could not read"); resp.body.len() as u64 });   // (a file in it is gone or locked)
     let reason = match resp.code { 200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict", 410 => "Gone", 413 => "Payload Too Large", 500 => "Internal Server Error", 415 => "Unsupported Media Type", 503 => "Service Unavailable", _ => "" };
-    let head = format!("HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nCache-Control: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", resp.code, resp.ctype, resp.cache, resp.body.len());
-    if conn.write_all(head.as_bytes()).and_then(|_| conn.write_all(&resp.body)).is_err() { return; }
+    let head = format!("HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nCache-Control: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", resp.code, resp.ctype, resp.cache, len);
+    if conn.write_all(head.as_bytes()).and_then(|_| resp.write_to(&mut conn)).is_err() { return; }
     // let the other side read it all before the line closes (an unread request body would cut the answer short)
     let _ = conn.shutdown(std::net::Shutdown::Write);
     let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));

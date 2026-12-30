@@ -45,6 +45,8 @@ snake_case twin there.
   (sends Ctrl+Esc, or a Windows tap, marked as injected so the hook lets it through).
   Windows gives the hook nothing while an administrator's window (Task Manager) is in front: Windows' own search then opens, and the tick
   (`start_took`, main.rs) puts duskscape.'s in its place, and holds the front for 1.5s (`start_chase`: Windows' search takes it back as it finishes opening), unless Start was asked for on purpose (`START_ASKED`) or a key-off game runs.
+- **Graphics memory, what misleads:** IDXGIFactory1::IsCurrent false does not mean another graphics card (Windows says it a few seconds after sign-in too): compare the adapter before throwing the connection away. A shared picture opened on a
+  second connection stays in Task Manager's "dedicated" number after it is freed: the "local" counter is what is really held. A test with hidden windows shows less than the real program: Windows' own copy of each shown window (8 MB at 1920x1080) is counted in ours too.
 - **Video background memory** (`nwall.rs`): Media Foundation takes about 70 MB of RAM just by being open, and more with its stock of frames
   (`MF_LOW_LATENCY` stops that). A short calm loop is kept as JPEGs (`Loop`, 12 MB at most) and the player closed.
 - **Search on the mouse's monitor**: on a backdrop monitor, `main.rs` raises that backdrop (`RAISED`) and the backdrop

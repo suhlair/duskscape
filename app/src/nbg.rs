@@ -240,7 +240,7 @@ impl Backdrop {
         if self.decor.has(&self.s, "mon", "") && (self.seen != crate::npieces::share(|s| s.v) || self.minute != crate::nhome::local_time().minute) { self.seen = crate::npieces::share(|s| s.v); self.minute = crate::nhome::local_time().minute; self.window.request_redraw(); } // (a new reading, song, task or minute)
         if self.wall.tick(&self.s, true, &self.proxy, self.id, self.hwnd) && (!self.behind || self.search.open) { self.window.request_redraw(); } } // (covered: a moving background asked for a frame on every turn, none was drawn, and that was the next turn; main.rs has it drawn once uncovered) // (the background: a new slide, or its next frame while it moves) // (a hover or a crossfade on its way: its next frame)
 
-    pub fn rest(&mut self) { self.search.rest(); if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(); } } // (covered: gfx.rs `rest`)
+    pub fn rest(&mut self) { self.search.rest(); if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(&self.s, true); } } // (covered: gfx.rs `rest`)
     pub fn paint(&mut self) {
         let (wpx, hpx) = self.size_px;
         let k = self.window.scale_factor() as f32;
@@ -267,22 +267,24 @@ impl Backdrop {
         // the background, as bg.html's body (its top layer listed first there, drawn last here)
         let all = rect(0.0, 0.0, w, h);
         let acc = gfx::accent(&self.s);
+        let tall = if crate::nwall::bar_sees(&self.s, true) { fh } else { h }; // (the taskbar carries it on)
+        let px = (self.size_px.0, (tall * k).round() as u32); let there = self.wall.ready(rt, w, tall, fh, &self.s, px, true, true);
+        if there { unsafe { rt.PushAxisAlignedClip(&rect(0.0, 0.0, 0.0, 0.0), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); } } // (as Home: its background is there already)
         gfx::fill(rt, all, 0.0, gfx::back(&self.s));
         // (Neon: stars and two shards, as Home; over the height duskscape.'s taskbar draws them at, nbar.rs, or the lower shard broke where the two meet)
         if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, w, if self.s.get("extras").has_str("taskbar") { h.max(fh - 1.0 / k) } else { h }, 0.0, gfx::second(&self.s)); }
-        let tall = if crate::nwall::bar_sees(&self.s, true) { fh } else { h }; // (the taskbar carries it on)
-        let walled = self.wall.under(rt, w, tall, &self.s, (self.size_px.0, (tall * k).round() as u32), true, self.hwnd, self.monitor); // (nwall.rs: the picture, slideshow or video you chose)
+        let walled = self.wall.under(rt, w, tall, &self.s, px, true, self.hwnd, self.monitor); // (nwall.rs: the picture, slideshow or video you chose)
         if self.s != J::Null && !gfx::solid(&self.s) { // (Solid: the flat colour alone, as Home)
             if crate::nwall::tinted(&self.s, true) { gfx::radial(rt, all, 0.82 * w, 0.52 * fh, 0.6 * w, 0.75 * fh, D2D1_COLOR_F { a: 0.42, ..acc }, 0.7); }
             // the album glow and the dark layer over it, exactly as Home (looks.css)
             if !walled { // (a background you chose: no album glow over it)
             if self.glow.is_none() && !self.art_bytes.is_empty() { // softGlow(cover, the Music-page look), as nhome.rs
-                self.glow = gfx::decode(&self.art_bytes, None, None).map(|p| gfx::album_glow(&p, self.s.get("beta").has_str("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num())).and_then(|g| gfx::bitmap(rt, &g, 1.0));
+                self.glow = gfx::decode_small(&self.art_bytes).map(|p| gfx::album_glow(&p, self.s.get("beta").has_str("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num())).and_then(|g| gfx::bitmap(rt, &g, 1.0));
             }
                 if let Some(gl) = &self.glow { gfx::draw_smooth(rt, gl, rect(0.0, 0.0, w, fh), 1.0); } gfx::fill(rt, all, 0.0, hex("#0710137a", 1.0));
             }
         }
-        self.wall.over(rt, w, tall, &self.s); self.wall.rain(rt, w, fh, &self.s); // (rain: the whole screen, as the taskbar draws it, or drops were cut off at the bar)
+        self.wall.over(rt, w, tall, &self.s); if there { unsafe { rt.PopAxisAlignedClip(); } } self.wall.rain(rt, w, fh, &self.s, true); // (rain: the whole screen, as the taskbar draws it, or drops were cut off at the bar)
         gfx::vivid(rt, rect(0.0, 0.0, w, tall), crate::nwall::vivid(&self.s, "home", false), crate::nhome::home_light(&self.s, "home")); // (the two sliders are for every monitor)
         self.wall.front(rt, w, tall);
         let piece_acts = self.pieces(rt, acc);

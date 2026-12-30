@@ -222,7 +222,7 @@ impl Bar {
                 if v == self.cover_v { return; } // (the main screen handed it over meanwhile: showing it again started the fade over)
                 if v == self.want_art_v() { self.show_cover(v, body, vec![]); }
                 else if v == self.song.get("art").num().to_string() {
-                    let glows = gfx::decode(&body, None, None).map(|p| self.glow_looks().into_iter().map(|l| (l, gfx::album_glow(&p, self.beta("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num()))).collect()).unwrap_or_default();
+                    let glows = gfx::decode_small(&body).map(|p| self.glow_looks().into_iter().map(|l| (l, gfx::album_glow(&p, self.beta("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num()))).collect()).unwrap_or_default();
                     self.next_cover = Some((v, body, glows));
                 } // (the main screen hasn't switched yet: kept ready for when it does)
             }
@@ -913,7 +913,7 @@ impl Bar {
                     if let Some(i) = self.glow_px.iter().position(|(l, _)| *l == look) { // (blurred while the cover waited)
                         let (_, g) = self.glow_px.swap_remove(i);
                         if let Some(b) = gfx::bitmap(rt, &g, 1.0) { self.glows.insert(look, b); }
-                    } else if let Some(p) = gfx::decode(&self.cover_raw, None, None) { // the whole cover, only while making the glow
+                    } else if let Some(p) = gfx::decode_small(&self.cover_raw) {
                         let g = gfx::album_glow(&p, self.beta("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num());
                         if let Some(b) = gfx::bitmap(rt, &g, 1.0) { self.glows.insert(look, b); }
                     }
@@ -978,9 +978,9 @@ impl Bar {
         // the Music page's big blurred cover goes on under the bar (below): the rain is over it, else under the glass
         let covered = !bare && self.clear() && !gfx::solid(&self.s) && look != "solid" && self.live().get("page").str() == "media" && self.beta("nowplaying") && !rings && !crate::nwall::sky(&self.s, self.other()) && self.song.get("title").truthy(); // (nothing playing: the page above shows its background, so the bar does too)
         self.rain_at.set(0); self.ascii_at.set(0);
-        let rain = || { if crate::nascii::on(&self.s) && (self.live().get("page").str() != "media" || crate::nascii::on_music(&self.s)) { self.ascii_at.set(crate::nascii::turn(&self.s)); self.ascii.borrow_mut().draw(rt, all, (at.0 / z, at.1 / z), &self.s, z); } else { *self.ascii.borrow_mut() = Default::default(); } if crate::nrain::on(&self.s) { // (the same moment as the screen above it)
+        let rain = || { let mut room = None; if crate::nascii::on(&self.s) && (self.live().get("page").str() != "media" || crate::nascii::on_music(&self.s)) { self.ascii_at.set(crate::nascii::turn(&self.s)); self.ascii.borrow_mut().draw(rt, all, (at.0 / z, at.1 / z), &self.s, z, &mut room); } else { *self.ascii.borrow_mut() = Default::default(); } if crate::nrain::on(&self.s) { // (the same moment as the screen above it)
             let said = crate::nrain::said(self.monitor); self.rain_at.set(said.map_or(u64::MAX, |s| s.0));
-            if let Some((_, say)) = said { self.rain.borrow_mut().draw(rt, all, (at.0 / z, at.1 / z), (fw, fh), say); }
+            if let Some((_, say)) = said { self.rain.borrow_mut().draw(rt, all, (at.0 / z, at.1 / z), (fw, fh), say, &mut room); }
         } else { *self.rain.borrow_mut() = Default::default(); } }; // (off: its program let go)
         let lit = || { let l = self.live(); let page = if self.other() { "home" } else { l.get("page").str() }; gfx::vivid(rt, all, crate::nwall::vivid(&self.s, page, covered), crate::nhome::home_light(&self.s, page)); }; // (as Home above it)
         if bare { glass(); }

@@ -144,7 +144,7 @@ fn rgb(hex: &str) -> Option<[u8; 3]> {
 // What the keys show, before the brightness: "glow" = a strip of the album background; "colour" (and glow with no cover) =
 // the cover's strongest colour everywhere (the same sum as "Follow the album cover"), or the accent for no or a grey cover.
 fn keys_for(mode: &str, cover: &[u8], accent: [u8; 3], detail: f32, cover_bright: f64, rows: usize, cols: usize) -> Vec<[u8; 3]> {
-    if mode == "glow" { if let Some(p) = gfx::decode(cover, None, None) { return sample(&gfx::album_glow(&p, false, detail, cover_bright), rows, cols); } }
+    if mode == "glow" { if let Some(p) = gfx::decode_small(cover) { return sample(&gfx::album_glow(&p, false, detail, cover_bright), rows, cols); } }
     vec![gfx::decode(cover, Some((32, 32)), None).and_then(|p| gfx::cover_colour(&p)).and_then(|h| rgb(&h)).unwrap_or(accent); rows * cols]
 }
 

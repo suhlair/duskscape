@@ -130,7 +130,8 @@ impl Home {
             "u:done" => { if self.setup.first && !body.is_empty() && !std::env::args().any(|a| a.starts_with("--snapshot")) { self.tour.start(0); } self.on_net("settings", body.clone()); let a = self.setup.on_net("done", body); self.run_search(a); } // (the setup finished: the hub answers with the settings)
             w if w.starts_with("p:ready:") || w.starts_with("u:pic:") => { // a ready-made look's picture: unpacked on a helper thread (14 of them here, 10ms each, froze Settings just as it slid in), then "readypx:" shows it
                 let (proxy, what) = (self.proxy.clone(), w.replacen("p:ready:", "readypx:", 1).replacen("u:pic:", "u:px:", 1));
-                std::thread::spawn(move || { if let Some(p) = gfx::decode(&body, Some(crate::npages::READY_PX), None) { let _ = proxy.send_event(Msg::Net(ID, what, p.px)); } });
+                static LANES: [std::sync::Mutex<()>; 4] = [const { std::sync::Mutex::new(()) }; 4]; let lane = w.bytes().map(|b| b as usize).sum::<usize>() % 4; // (four at a time: all 25 at once held 13 MB unpacked before the first was drawn)
+                std::thread::spawn(move || { let _turn = LANES[lane].lock(); if let Some(p) = gfx::decode(&body, Some(crate::npages::READY_PX), None) { let _ = proxy.send_event(Msg::Net(ID, what, p.px)); } });
             }
             "u:used" => { if j().get("bad").str().is_empty() { self.editor.forget_steps(); self.on_net("settings", body.clone()); } let a = self.setup.on_net("used", body); self.run_search(a); } // (a look picked in the setup is on: the same)
             w if w.starts_with("u:") => { let a = self.setup.on_net(&w[2..], body); self.run_search(a); }
@@ -160,7 +161,7 @@ impl Home {
                 let m = j(); if m == J::Null { return; }
                 let v = m.get("art").num().to_string();
                 if m.get("art").truthy() && v != self.cover_v { self.ask(&format!("art:{v}"), format!("/art?v={v}")); }
-                if !m.get("art").truthy() { if m.get("title").str().is_empty() { crate::nrings::set_cover(""); } /* (a skip has no cover for a moment: the rings keep their colour) */ self.cover_raw.clear(); self.cover_px = None; self.cover = None; self.media_cover = None; self.dock_cover = None; self.dock_glow = None; self.glow = None; self.cover_v.clear(); }
+                if !m.get("art").truthy() { if m.get("title").str().is_empty() { crate::nrings::set_cover(""); } /* (a skip has no cover for a moment: the rings keep their colour) */ self.cover_raw.clear(); self.cover = None; self.media_cover = None; self.dock_cover = None; self.dock_glow = None; self.glow = None; self.cover_v.clear(); }
                 let new_song = m.get("title").str() != self.song.get("title").str();
                 if new_song { crate::anim::set("song.in", 0.0); self.seek_mine = None; } // (a seek aimed at the old song must not hold the new one's bar)
                 if new_song || m.get("art").truthy() != self.song.get("art").truthy() { self.song_fade(0.5); } // (the song's name and cover crossfade)
@@ -250,16 +251,16 @@ impl Home {
                 let (np, sg, br) = (self.beta("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num());
                 let (proxy, v) = (self.proxy.clone(), w[4..].to_string());
                 std::thread::spawn(move || {
-                    let full = gfx::decode(&body, None, None);
+                    let small = gfx::decode_small(&body); let (glow, dock_glow) = (small.as_ref().map(|p| gfx::album_glow(p, np, sg, br)), small.as_ref().map(|p| gfx::soft_glow(p, 2.0, 1.1))); drop(small);
                     let colour = gfx::decode(&body, Some((32, 32)), None).and_then(|p| gfx::cover_colour(&p)).unwrap_or_else(|| "c8c8d0".into()); // (the music rings' colour; a grey cover: silver)
-                    let px = ArtPx { covers: sizes.map(|n| gfx::decode_cover(&body, n, n).map(|p| (n, p))), glow: full.as_ref().map(|p| gfx::album_glow(p, np, sg, br)), dock_glow: full.as_ref().map(|p| gfx::soft_glow(p, 2.0, 1.1)), full };
+                    let px = ArtPx { covers: sizes.map(|n| gfx::decode_cover(&body, n, n).map(|p| (n, p))), glow, dock_glow };
                     if let Ok(mut s) = ART_PX.lock() { *s = Some((v.clone(), px)); }
                     let _ = proxy.send_event(Msg::Net(ID, format!("artready:{v}:{colour}"), body));
                 });
             }
             w if w.starts_with("artready:") => { let (v, colour) = w[9..].split_once(':').unwrap_or((&w[9..], "")); let px = ART_PX.lock().ok().and_then(|mut s| s.take_if(|p| p.0 == v)).map(|p| p.1); /* (the pictures, if no other cover took their place) */
                 if v != self.song.get("art").num().to_string() { return; } // (skipped meanwhile: an older song's cover must not replace this one's)
-                self.art_px = px; crate::nrings::set_cover(colour); self.song_fade(0.5); crate::anim::set("cover.in", 0.0); self.cover_raw = body; self.cover_px = None; self.cover = None; self.media_cover = None; self.dock_cover = None; self.dock_glow = None; self.glow = None; self.cover_v = v.to_string(); self.send_live(); if !self.window.is_visible() { let _ = self.proxy.send_event(crate::Msg::LiveArt(self.cover_v.clone(), vec![], None)); } } // (told at once; the taskbars are told by prepare, on the frame this window draws it, or now if it draws nothing)
+                self.art_px = px; crate::nrings::set_cover(colour); self.song_fade(0.5); crate::anim::set("cover.in", 0.0); self.cover_raw = body; self.cover = None; self.media_cover = None; self.dock_cover = None; self.dock_glow = None; self.glow = None; self.cover_v = v.to_string(); self.send_live(); if !self.window.is_visible() { let _ = self.proxy.send_event(crate::Msg::LiveArt(self.cover_v.clone(), vec![], None)); } } // (told at once; the taskbars are told by prepare, on the frame this window draws it, or now if it draws nothing)
             "stats" => { let s = j(); if s != J::Null { crate::npieces::stats_in(&s); self.stats = s; } }
             w if w.starts_with("light:") || w.starts_with("vivid:") => { // the background menu's sliders: seen at once, saved a few times a second and when let go ("save", then "done")
                 let mut p = w[6..].split(':'); let Some(n) = p.next().and_then(|n| n.parse::<f64>().ok()) else { return }; let how = p.next().unwrap_or(""); let key = if w.starts_with("vivid:") { crate::nwall::vivid_key(&self.s) } else { "homeLight" };
@@ -434,13 +435,13 @@ impl Home {
                 let (g, pad) = gfx::drop_shadow(&p, blur * k, D2D1_COLOR_F { a: *a, ..acc }); gfx::bitmap(rt, &g, k).map(|b| (b, pad as f32 / k)) }).collect()).unwrap_or_default();
             self.hover_glows.insert(id, glows);
         }
+        let small = std::cell::OnceCell::new(); if let Some((_, p)) = self.cover_small.take().filter(|c| c.0 == self.cover_v) { let _ = small.set(Some(p)); } // (the cover for both glows, when a helper thread did not make them)
         if !self.cover_raw.is_empty() {
             if self.cover.is_none() { let n = (self.np_cover * kz).round() as u32; self.cover = self.art_take(0, n).or_else(|| gfx::decode_cover(&self.cover_raw, n, n)).and_then(|p| gfx::bitmap(rt, &p, kz)); }
             if self.glow.is_none() { // --cover: softGlow(cover, the Music-page look) stretched over the screen
                 // (the cover itself, lightly blurred, so the background looks like the album; was soft_glow's colour wash)
-                if self.cover_px.is_none() { self.cover_px = self.art_px.as_mut().and_then(|a| a.full.take()).or_else(|| gfx::decode(&self.cover_raw, None, None)); } // the full picture, decoded once per song and shared by both glows
                 let (np, sg, br) = (self.beta("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num());
-                let g = self.art_px.as_mut().and_then(|a| a.glow.take()).or_else(|| self.cover_px.as_ref().map(|p| gfx::album_glow(p, np, sg, br)));
+                let g = self.art_px.as_mut().and_then(|a| a.glow.take()).or_else(|| small.get_or_init(|| gfx::decode_small(&self.cover_raw)).as_ref().map(|p| gfx::album_glow(p, np, sg, br)));
                 self.glow = g.as_ref().and_then(|g| gfx::bitmap(rt, g, 1.0));
                 if let (Some(g), false, true) = (g, self.cover_v.is_empty(), self.window.is_visible()) { let _ = self.proxy.send_event(crate::Msg::LiveArt(self.cover_v.clone(), self.cover_raw.clone(), Some((g.w, g.h, g.px)))); } // the taskbars switch on this very frame, with these very pixels (they used to fetch and blur their own, a few frames late). Not from a snapshot's hidden window: each message woke its loop into drawing again, and it never quit
             }
@@ -541,7 +542,7 @@ impl Home {
             if !self.cover_raw.is_empty() {
                 let n = (44.0 * k).round() as u32;
                 if self.dock_cover.is_none() { self.dock_cover = self.art_take(1, n).or_else(|| gfx::decode_cover(&self.cover_raw, n, n)).and_then(|p| gfx::bitmap(rt, &p, k)); }
-                if self.dock_glow.is_none() { let ready = self.art_px.as_mut().and_then(|a| a.dock_glow.take()); if ready.is_none() && self.cover_px.is_none() { self.cover_px = gfx::decode(&self.cover_raw, None, None); } self.dock_glow = ready.or_else(|| self.cover_px.as_ref().map(|p| gfx::soft_glow(p, 2.0, 1.1))).and_then(|g| gfx::bitmap(rt, &g, 1.0)); }
+                if self.dock_glow.is_none() { let ready = self.art_px.as_mut().and_then(|a| a.dock_glow.take()); self.dock_glow = ready.or_else(|| small.get_or_init(|| gfx::decode_small(&self.cover_raw)).as_ref().map(|p| gfx::soft_glow(p, 2.0, 1.1))).and_then(|g| gfx::bitmap(rt, &g, 1.0)); }
             }
             let w = self.css(k).0;
             let dw = ((w - 40.0).min(900.0) * k).round() as u32;
@@ -553,6 +554,8 @@ impl Home {
             let (w, h) = self.css(k); let n = (self.media_side(w, h) * k).round() as u32;
             if self.media_n != n { self.media_n = n; self.media_cover = None; self.media_shadow = None; } // (another layout or screen: another size)
             if self.media_cover.is_none() && !self.cover_raw.is_empty() { self.media_cover = self.art_take(2, n).or_else(|| gfx::decode_cover(&self.cover_raw, n, n)).and_then(|p| gfx::bitmap(rt, &p, k)); }
+            if self.pages.dragged().is_some() { self.cover_small = small.into_inner().flatten().map(|p| (self.cover_v.clone(), p)); } // (Brightness or Detail held: the next step makes the glow again)
+            self.art_px = None; // (every size of the cover is a bitmap by now)
             if self.media_shadow.is_none() {
                 let (blur, a) = if self.beta("nowplaying") { (90.0, 0.7) } else { (30.0, 0.6) };
                 self.media_shadow = gfx::soft_shadow(rt, n, n, 22.0 * k, blur * k, rgba(0, 0, 0, a), k);
@@ -571,6 +574,6 @@ impl Home {
 }
 
 // A new cover's pictures, made on a helper thread (art: above) and used once by prepare where their size still fits
-pub(super) struct ArtPx { pub covers: [Option<(u32, gfx::Px)>; 3], pub full: Option<gfx::Px>, pub glow: Option<gfx::Px>, pub dock_glow: Option<gfx::Px> } // covers: Home's, the music bar's, the Music page's
+pub(super) struct ArtPx { pub covers: [Option<(u32, gfx::Px)>; 3], pub glow: Option<gfx::Px>, pub dock_glow: Option<gfx::Px> } // covers: Home's, the music bar's, the Music page's
 pub(super) static ART_PX: std::sync::Mutex<Option<(String, ArtPx)>> = std::sync::Mutex::new(None);
 impl Home { fn art_take(&mut self, i: usize, n: u32) -> Option<gfx::Px> { self.art_px.as_mut().and_then(|a| a.covers[i].take()).filter(|(m, _)| *m == n).map(|p| p.1) } }

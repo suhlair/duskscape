@@ -2,6 +2,26 @@
 
 What changed in duskscape., newest first. One plain line per change.
 
+## 1.1.2 (2026-12-30)
+
+- **Much less graphics memory with a video background:** up to 40% less on two 1920x1080 screens with a video, letters and rain. The picture is the same. What makes it up:
+  - duskscape. now tells the graphics card itself how to unpack a plain H.264 video (its own smaller copies are that kind), with the two pictures it needs and not six. It first checks on your graphics card, with two tiny clips, that every pixel comes out right; if not, or with any other video, Windows does it as before.
+  - The video uses the same connection to the graphics card as the windows, not one of its own.
+  - Letters, rain and stronger colours are worked out in a frame that is already there, not in copies of their own.
+  - A video is drawn in parts, so no full-size working picture is needed.
+  - A screen covered before its video started lets the picture shown until then go.
+- **Less RAM while duskscape. just sits there:** a plain MP4 background is read from the file one picture at a time, not megabytes ahead; lines of text from pages you closed are let go within seconds; and the song's cover is no longer fetched again every second.
+- **Two screens with the same video take about a third less of your graphics card:** the second one takes over the first one's finished background when both would be the same.
+- **The Music page takes less of your graphics card:** the background its cover hides is no longer drawn under it.
+- **A video could start out taking 35 MB or more too much and stay that way** when Windows wrongly said the graphics card had changed. That no longer happens.
+- **Letters without gaps:** at a few lines on the screen the background letters were a touch off in brightness. They are right now.
+- **Smaller jumps in memory:** a very big album cover, the Settings > Themes page, opening or exporting a theme and saving or restoring a backup no longer hold whole pictures and files in memory several times over.
+- **A damaged video no longer stops the background:** it is skipped, and the next one plays.
+- **A program's new icon shows on the taskbar:** an updated or changed program kept its old picture there; it is now made again when the program changes.
+- **Rain and ASCII letters take less of your graphics card:** rain about half as much and letters about a sixth less. What is the same for a whole drop or letter is worked out once instead of for every pixel. It looks exactly the same.
+- **Less graphics memory while a video plays:** about 6 MB less at 1920x1080, because Windows' video decoder keeps two pictures fewer. Every frame is the same.
+- **Graphics memory left over after a song or page change goes back within seconds,** about 8 MB for each 1920x1080 screen. It could stay for up to a minute.
+
 ## 1.1.1 (2026-12-30)
 
 ### New

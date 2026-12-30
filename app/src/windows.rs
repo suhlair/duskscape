@@ -123,6 +123,18 @@ fn a_spike_is_trimmed_once() {
     let got: Vec<bool> = [50, 90, 85, 88, 90, 130, 90, 50, 70].map(|mb| spike(mb, &mut usual, &mut trimmed)).into();
     assert_eq!(got, [false, true, false, false, false, true, false, false, true]);
 }
+// The same every 5s for graphics memory: 4 MB over the usual, what is unused goes back. Twice at most (at the first look it can be too fresh to go): what is still there then is in use, and is the new usual
+pub fn grown(mb: f64, usual: &mut f64, tries: &mut u8) -> bool {
+    if mb <= *usual + 4.0 { *usual = usual.min(mb); *tries = 0; return false; }
+    if *tries < 2 { *tries += 1; return true; }
+    *usual = mb; *tries = 0; false
+}
+#[test]
+fn grown_graphics_memory_goes_back_twice_at_most() {
+    let (mut usual, mut tries) = (100.0, 0);
+    let got: Vec<bool> = [101.0, 108.0, 108.0, 100.0, 120.0, 120.0, 120.0, 120.0, 128.0, 120.0, 90.0, 98.0].map(|mb| grown(mb, &mut usual, &mut tries)).into();
+    assert_eq!(got, [false, true, true, false, true, true, false, false, true, false, false, true]);
+}
 // Hands memory back when duskscape. is using more than `mb` MB of RAM right now (0: whatever it uses); gives how many MB it was
 pub fn trim_over(mb: usize) -> usize {
     #[link(name = "kernel32")]

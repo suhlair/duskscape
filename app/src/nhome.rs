@@ -118,7 +118,7 @@ pub struct Home {
     s: J, home: J, song: J, stats: J, out_name: String, mic_name: String,
     // pictures: app/game icons by id (made at their drawn size), their shadows, the cover and its glow
     icon_bytes: HashMap<String, Vec<u8>>, icons: HashMap<String, Option<(ID2D1Bitmap, Option<(ID2D1Bitmap, f32)>)>>,
-    cover_v: String, cover_raw: Vec<u8>, cover_px: Option<gfx::Px>, wheeled: bool, cover: Option<ID2D1Bitmap>, glow: Option<ID2D1Bitmap>, cover_shadow: Option<(ID2D1Bitmap, f32)>, cover_glow: Option<(ID2D1Bitmap, f32)>, grain: Option<ID2D1Bitmap>,
+    cover_v: String, cover_raw: Vec<u8>, cover_small: Option<(String, gfx::Px)>, wheeled: bool, cover: Option<ID2D1Bitmap>, glow: Option<ID2D1Bitmap>, cover_shadow: Option<(ID2D1Bitmap, f32)>, cover_glow: Option<(ID2D1Bitmap, f32)>, grain: Option<ID2D1Bitmap>,
     hover_glows: HashMap<String, Vec<(ID2D1Bitmap, f32)>>, // an icon's accent glow while hovered (.app:hover img)
     vol_track: (f32, f32), // the volume slider's left edge and width, for dragging it
     was_moving: bool, // (the last frame left something on its way)
@@ -196,7 +196,7 @@ impl Home {
     pub fn new(target: &EventLoopWindowTarget<Msg>, r: crate::Rect, proxy: EventLoopProxy<Msg>, show: bool) -> Home {
         let (window, hwnd) = crate::nbar::native_window(target, "duskscape.", r, crate::Kind::Main, show);
         let h = Home { window, hwnd, proxy, size_px: ((r.r - r.l) as u32, (r.b - r.t) as u32), s: J::Null, home: J::Null, song: J::Null, stats: J::Null,
-            out_name: String::new(), mic_name: String::new(), icon_bytes: HashMap::new(), icons: HashMap::new(), cover_v: String::new(), cover_raw: vec![], cover_px: None, wheeled: false,
+            out_name: String::new(), mic_name: String::new(), icon_bytes: HashMap::new(), icons: HashMap::new(), cover_v: String::new(), cover_raw: vec![], cover_small: None, wheeled: false,
             cover: None, glow: None, cover_shadow: None, cover_glow: None, grain: None, hover_glows: HashMap::new(), vol_track: (0.0, 90.0), fonts: None, look_key: String::new(), look_tint: String::new(), was_moving: false, owed: false, behind: false, wall: Default::default(), game: false, pads: [0.0; 3], bottom_pad: 0.0,
             art_px: None, rt: None, hits: vec![], mouse: None, hover: None, down: None, vol_drag: None, vol_mine: None, seek_drag: false, seek_mine: None, toast: None,
             song_at: Instant::now(), next_stats: Instant::now() + Duration::from_secs(3), drawn_minute: 99, drawn_at: Instant::now(), drawn_sec: 0, fit_z: 1.0, fit_for: Default::default(), spun: std::cell::Cell::new((0.0, Instant::now())), label: Default::default(), active_at: Instant::now(), resting: false,
@@ -211,6 +211,7 @@ impl Home {
         h
     }
     fn ask(&self, what: &str, path: String) { net::ask(&self.proxy, ID, what, path, false, 0); }
+    pub fn get_ready(&self) { crate::nwall::get_ready(&self.s); }
     // has what it draws (so it never shows up half empty): settings, the tiles and their icons, the song
     pub fn ready(&self) -> bool {
         self.s != J::Null && self.home != J::Null && self.song != J::Null
@@ -430,13 +431,15 @@ impl Home {
         // background (body background: the top layer listed first in the CSS, drawn last here)
         gfx::BASE.set((0.0, 0.0)); shift(0.0, 0.0);
         let all = rect(0.0, 0.0, fw, fh0);
-        gfx::fill(rt, all, 0.0, gfx::back(&self.s));
-        if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, fw, fh0, 68.0 + oy, gfx::second(&self.s)); } // (Neon: stars and two shards on the flat colour)
         self.wall.plain = self.page == "media" && !crate::nascii::on_music(&self.s);
         let covered = crate::nwall::cover_page(&self.s, false, &self.page) && self.song.get("title").truthy(); // (the Music page with Beta "nowplaying": its cover all over the background)
         self.wall.hide(&self.s, covered);
         let tall = self.wall_h(k, fh0);
-        let walled = self.wall.under(rt, fw, tall, &self.s, ((fw * k).round() as u32, (tall * k).round() as u32), false, self.hwnd, crate::main_monitor(&self.s)); // (nwall.rs: the picture, slideshow or video you chose)
+        let (px, bare) = (((fw * k).round() as u32, (tall * k).round() as u32), !covered && !dims(&self.s, &self.page)); let there = self.wall.ready(rt, fw, tall, tall, &self.s, px, false, bare);
+        if there { unsafe { rt.PushAxisAlignedClip(&rect(0.0, 0.0, 0.0, 0.0), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); } } // (another monitor's window has just drawn this very background: it is in the frame already)
+        gfx::fill(rt, all, 0.0, gfx::back(&self.s));
+        if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, fw, fh0, 68.0 + oy, gfx::second(&self.s)); } // (Neon: stars and two shards on the flat colour)
+        let walled = self.wall.under(rt, fw, tall, &self.s, px, false, self.hwnd, crate::main_monitor(&self.s)); // (nwall.rs: the picture, slideshow or video you chose)
         if !gfx::solid(&self.s) { // (Solid: the flat colour alone)
         let fh = crate::to_screen_end(self.hwnd, k, fh0); // (the screen below Home too: the taskbar carries the same glow on)
         if crate::nwall::tinted(&self.s, false) { gfx::radial(rt, all, 0.82 * fw, 0.52 * fh, 0.6 * fw, 0.75 * fh, D2D1_COLOR_F { a: 0.42, ..acc }, 0.7); } // (the music rings carry the colour themselves: under it their dark parts went grey)
@@ -450,7 +453,8 @@ impl Home {
             if walled { gfx::fill(rt, all, 0.0, gfx::back(&self.s)); } // (the cover is a little see-through, and a skipped song has none for a moment: a chosen background showed)
             if let Some(g) = &self.glow { gfx::draw_smooth(rt, g, rect(ox - 0.12 * w, oy - 0.12 * ph, 1.24 * w, 1.24 * ph), 0.95); }
         }
-        self.wall.rain(rt, fw, tall, &self.s);
+        if there { unsafe { rt.PopAxisAlignedClip(); } }
+        self.wall.rain(rt, fw, tall, &self.s, bare);
         gfx::vivid(rt, rect(0.0, 0.0, fw, tall), crate::nwall::vivid(&self.s, &self.page, covered), home_light(&self.s, &self.page));
         self.wall.front(rt, fw, tall); // (the circle of bars)
         gfx::BASE.set((ox, oy)); shift(0.0, 0.0); // (from here on everything is placed inside the taskbar's side)
@@ -891,7 +895,7 @@ impl Home {
     // main.rs also calls this just before taking the page's window away, so the native Home is fully drawn the moment it
     // is seen. Its size is read from the window itself, as it may have just been moved or resized.
     // Covered: its frame goes back (gfx.rs `rest`) and the rings' picture. With a full-screen game its icons and covers too: making those again takes up to 80 ms, a hitch each time any other window is moved off it
-    pub fn rest(&mut self) { self.search.rest(); if self.glow.is_some() && self.dock_glow.is_some() { self.cover_px = None; self.art_px = None; } /* (the whole cover, unpacked: only needed to make those) */ if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(); if self.game && !self.editor.on { self.drop_pictures(); } } }
+    pub fn rest(&mut self) { self.search.rest(); if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(&self.s, false); if self.game && !self.editor.on { self.drop_pictures(); } } }
     // Nothing on it moved for 10s: the frame kept for it goes until the next one is drawn (gfx.rs `rest_seen`)
     fn rest_still(&self) { if let Some((t, _)) = self.rt.as_ref().filter(|_| !self.behind && self.drawn_at.elapsed() > Duration::from_secs(10)) { t.rest_seen(); } }
     pub fn paint_now(&mut self) {
@@ -1044,7 +1048,7 @@ impl Home {
         let quiet = self.boxes() && !self.was_moving && !crate::anim::active(crate::anim::HOME) && self.toast.is_none() && self.menu.is_none() && !self.search.open && !self.editor.on && self.sheet.open.is_none() && !self.scan.open && !self.setup.open && !crate::nwall::live();
         let (Some((hrt, _)), true) = (self.rt.clone(), quiet) else { return false };
         let boxes = VIZ.with(|v| v.borrow().clone());
-        if boxes.is_empty() || hrt.resting() { return false; } // (rested: the next frame is a whole one)
+        if boxes.is_empty() || hrt.resting() || gfx::away(&hrt.rt()) { return false; } // (rested: the next frame is a whole one)
         let (rt, _p) = (hrt.rt(), crate::Prof("home: visualizer box only", Instant::now()));
         unsafe { rt.BeginDraw(); }
         for (v, under, d) in &boxes {

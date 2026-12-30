@@ -309,4 +309,22 @@ mod tests {
         s.to(1, 0.0, 1.0, t0); s.to(1, 1.0, 1.0, t0);
         assert!((s.to(1, 1.0, 1.0, t0 + ms(700)) - 0.763).abs() < 0.01 && s.to(1, 1.0, 1.0, t0 + ms(1000)) < 1.0 && s.to(1, 1.0, 1.0, t0 + ms(1400)) == 1.0); // 1.4x as long
     }
+    // what a crossfade over a moving background leaves on the graphics card, and that it goes with nothing else gone: cargo test --release what_a_crossfade_leaves -- --ignored --nocapture
+    #[test] #[ignore]
+    fn what_a_crossfade_leaves() {
+        use crate::gfx::{self, rect, rgba};
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        let h = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 1920, 1080, 0, 0, 0, std::ptr::null()) }; let x = gfx::surface(h, 1920, 1080, 1.0).unwrap(); let all = rect(0.0, 0.0, 1920.0, 1080.0);
+        let mut f = Fade::default();
+        let frames = |secs: f32, tidy: bool, f: &mut Fade| { let (t, mut at, mut n, mut sum, mut worst, mut took) = (Instant::now(), Instant::now(), 0, 0f64, 0f64, 0f64); let ms = |a: Instant| a.elapsed().as_secs_f64() * 1000.0;
+            while t.elapsed().as_secs_f32() < secs {
+                let (a, rt) = (Instant::now(), x.rt()); unsafe { rt.BeginDraw(); } begin(77, 0, false); f.begin(&rt, "t.live", false);
+                gfx::fill(&rt, all, 0.0, rgba((n % 200) as u8, 40, 90, 1.0)); gfx::layer(&rt, all, 0.9, || gfx::fill(&rt, rect(50.0, 50.0, 900.0, 900.0), 20.0, rgba(200, 200, 200, 0.5))); gfx::vivid(&rt, all, 1.5, 0.8);
+                f.end(&rt, "t.live", all); gfx::end(&rt); sum += ms(a); worst = worst.max(ms(a)); n += 1;
+                if tidy && at.elapsed().as_secs_f32() > 1.0 { at = Instant::now(); gfx::give_back_old(); took = took.max(ms(at)); }
+                std::thread::sleep(Duration::from_millis(6)); }
+            println!("{:.1} MB, {:.2} ms a frame, worst {worst:.1}, handing back took {took:.2} ms at most", gfx::used(), sum / n as f64); gfx::used() };
+        let calm = frames(2.0, false, &mut f); f.ask(0.5); let after = frames(4.0, false, &mut f); let gone = frames(6.0, true, &mut f);
+        assert!(!f.holds() && after > calm + 6.0 && gone < calm + 1.0, "{calm:.1} {after:.1} {gone:.1}");
+    }
 }
