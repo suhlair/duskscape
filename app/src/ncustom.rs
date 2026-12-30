@@ -62,7 +62,7 @@ pub fn speed_at(v: f64) -> String { let x = 2f64.powf(4.0 * (v - 0.5)); let x = 
 fn speed_help(v: &str) -> &'static str { match v.parse::<f32>().unwrap_or(1.0) { x if x < 0.99 => "Slower than it was made", x if x > 1.01 => "Faster than it was made", _ => "The middle is its own speed" } }
 #[test]
 fn the_speed_slider() { assert_eq!([0.0, 0.25, 0.5, 0.51, 0.75, 1.0].map(speed_at), ["0.25", "0.5", "1", "1", "2", "4"]); for i in 0..=100 { assert!(crate::hub::speed_ok(&speed_at(i as f64 / 100.0))); } }
-const ALSO: [(&str, &str); 68] = [("Quick tour", "tutorial help how to onboarding guide learn"), ("Previous page", "keyboard shortcut hotkey bind keybind rebind change key"), ("Next page", "keyboard shortcut hotkey bind keybind rebind change key"), ("Bring over my old desktop", "import transfer old desktop icons undo remove"), ("Only as wide as its apps", "glass taskbar dock short width narrow shrink"), ("Live wallpapers", "animated moving background abstract waves glow halo strand ribbon molten petal nacre"), ("Speeds up with the music", "beat react audio live wallpaper"), ("Animation speed", "faster slower slow motion transitions"), ("Mouse cursor", "pointer arrow pack cyberpunk neon scheme"), ("Ready-made cursors", "mouse pointer arrow pack cyberpunk neon minimal dark pixel art glass scheme"), ("Never show it", "page switcher remove dots words tabs navigation completely off"), ("Hide the page switcher", "remove dots words tabs navigation number keys clean"), ("Scroll to change the volume", "sound louder quieter mouse wheel taskbar"), ("Video and GIF speed", "faster slower slow motion playback"), ("ASCII letters", "text characters matrix terminal code cyberpunk flicker"), ("Particles", "rain snow dust bokeh stars drops"), ("Lyrics", "karaoke words sing song text microphone"), ("Cover glitches on big beats", "effect distort beat"), ("Side of the screen", "taskbar position move top left right bottom vertical edge"), ("Moving ink", "live wallpaper animated background liquid fluid water bubbles silver gold marble"), ("Pulse to the music", "beat flash bass react audio"), ("Rings", "visualizer music audio waves beat circle round sound bars spectrum equalizer"), ("Visualizer", "sound bars audio equalizer spectrum"), ("Vinyl record", "cover disc spin spinning turntable"),
+const ALSO: [(&str, &str); 70] = [("Search key", "keyboard shortcut hotkey bind keybind mod super alt space broken windows key"), ("Search button", "taskbar magnifying glass find icon"), ("Quick tour", "tutorial help how to onboarding guide learn"), ("Previous page", "keyboard shortcut hotkey bind keybind rebind change key"), ("Next page", "keyboard shortcut hotkey bind keybind rebind change key"), ("Bring over my old desktop", "import transfer old desktop icons undo remove"), ("Only as wide as its apps", "glass taskbar dock short width narrow shrink"), ("Live wallpapers", "animated moving background abstract waves glow halo strand ribbon molten petal nacre"), ("Speeds up with the music", "beat react audio live wallpaper"), ("Animation speed", "faster slower slow motion transitions"), ("Mouse cursor", "pointer arrow pack cyberpunk neon scheme"), ("Ready-made cursors", "mouse pointer arrow pack cyberpunk neon minimal dark pixel art glass scheme"), ("Never show it", "page switcher remove dots words tabs navigation completely off"), ("Hide the page switcher", "remove dots words tabs navigation number keys clean"), ("Scroll to change the volume", "sound louder quieter mouse wheel taskbar"), ("Video and GIF speed", "faster slower slow motion playback"), ("ASCII letters", "text characters matrix terminal code cyberpunk flicker"), ("Particles", "rain snow dust bokeh stars drops"), ("Lyrics and karaoke", "karaoke words sing song text microphone"), ("Cover glitches on big beats", "effect distort beat"), ("Side of the screen", "taskbar position move top left right bottom vertical edge"), ("Moving ink", "live wallpaper animated background liquid fluid water bubbles silver gold marble"), ("Pulse to the music", "beat flash bass react audio"), ("Rings", "visualizer music audio waves beat circle round sound bars spectrum equalizer"), ("Visualizer", "sound bars audio equalizer spectrum"), ("Vinyl record", "cover disc spin spinning turntable"),
     ("Accent colour", "theme"), ("Picture", "wallpaper image photo"), ("Video or GIF", "wallpaper live moving animated"), ("Darkness", "dim bright brightness"), ("Animations", "motion transitions smooth speed"), ("Make everything bigger", "font text tiles scale zoom large"),
     ("High contrast", "accessibility"), ("Taskbar look", "transparent see-through glass blur floating rounded pill white icons start button"), ("Page switcher", "tabs navigation dots words"), ("Keyboard lights", "wooting rgb"), ("Hide names until hovered", "labels text"), ("Follow the album cover", "auto song music"),
     ("Rest when idle", "sleep screensaver afk"), ("Frames per second", "fps performance lag frame rate smooth"), ("Video size", "performance memory resolution"), ("Layout", "arrange position"), ("Shuffle favourites", "random"), ("Move or change anything", "resize font customize customise edit"),
@@ -137,6 +137,7 @@ impl Pages {
         if key == "Escape" { self.catch = None; return vec![Action::Redraw]; }
         let (Some(n), Some(c)) = (self.catch, combo) else { return vec![] };
         self.catch = None;
+        if n == SEARCH_KEY { return vec![save(&[("searchKey", J::Str(c))]), Action::Redraw]; }
         let mut k = if s.get("pageKeys").is_obj() { s.get("pageKeys").clone() } else { J::Obj(vec![]) };
         for (id, _) in crate::ncontrols::PAGE_KEYS { if crate::ncontrols::key_of(s, id) == c { k.put(id, J::s("")); } }
         k.put(crate::ncontrols::PAGE_KEYS[n].0, J::Str(c));
@@ -146,6 +147,7 @@ impl Pages {
     pub(super) fn custom_btn(&mut self, b: &'static str, n: usize, s: &J) -> Vec<Action> {
         match b {
             "pkey" => { self.catch = Some(n); vec![Action::Redraw] }
+            "skeyoff" => { self.catch = None; vec![save(&[("searchKey", J::s(""))]), Action::Redraw] }
             "pkeyoff" => { use crate::ncontrols::{key_of, PAGE_KEYS}; let id = PAGE_KEYS[n].0; let mut k = J::Obj(s.get("pageKeys").obj().iter().filter(|k| k.0 != id).map(|(k, v)| (k.to_string(), v.clone())).collect()); let def = key_of(&J::Null, id).to_string();
                 if !def.is_empty() { for p in PAGE_KEYS { if p.0 != id && key_of(s, p.0) == def { k.put(p.0, J::s("")); } } } // (another line took its key meanwhile: that one lets go)
                 vec![save(&[("pageKeys", k)])] }
@@ -182,6 +184,13 @@ impl Pages {
         let v = self.fps.value.trim().parse::<u32>();
         self.fps.set("");
         if let Ok(v) = v { self.later.push(save(&[("wallFps", J::Str(v.clamp(crate::hub::FPS.0, crate::hub::FPS.1).to_string()))])); }
+    }
+
+    // a preset's name typed: saved when the box is left or Enter pressed; nothing typed, or the same: as it was
+    pub(super) fn name_done(&mut self) {
+        let Some(id) = self.naming.take() else { return }; let v = self.name_box.value.trim().to_string();
+        let Some(p) = self.presets.iter_mut().find(|p| p.0 == id).filter(|p| !v.is_empty() && p.1 != v) else { return };
+        p.1 = v.clone(); self.later.push(Action::Send("p:presets".into(), format!("/preset/{id}/name"), J::Obj(vec![("name".into(), J::Str(v))]).js()));
     }
 
     // the rows whose words have every word typed: (the page, the row). `names`: by name, page and ALSO only, not by the line about it
@@ -248,7 +257,7 @@ impl Pages {
                 // (Keep this one: the look on screen becomes the one to keep; the age warns of a kept look that is an old one)
                 let kept = match self.undo_days { 0 => "From before you tried themes today", 1..=6 => "From before you tried themes, a few days ago", _ => "From before you tried themes, over a week ago" };
                 if self.undo_ok { g.push(("", false, vec![row("Your old look", kept, Ctl::Btns(vec![btn(if sure("tundo") { "Click again" } else { "Go back to it" }, "tundo", true), ask("Keep this one", "tforget")]))])); }
-                let mut own = vec![row("Save this look as a preset", "Stays here until you delete it, whatever you reset or try", one(match self.saving { None => "Save as preset", Some((_, false)) => "Saving\u{2026}", _ => "Saved" }, "psave"))];
+                let mut own = vec![row("Save this look as a preset", "Stays here until you delete it, whatever you reset or try. Click its name to rename it", one(match self.saving { None => "Save as preset", Some((_, false)) => "Saving\u{2026}", _ => "Saved" }, "psave"))];
                 if !self.presets.is_empty() { own.push(row("", "", Ctl::Mine(self.presets.len()))); }
                 g.push(("Your presets", false, own));
                 g.push(("Ready-made themes", false, vec![row("", "", Ctl::Ready)]));
@@ -334,7 +343,7 @@ impl Pages {
             "widgets" => vec![("", false, vec![part("Widgets", "widgets")])],
             "music" => {
                 let vis = beta("visualizer");
-                vec![("", false, vec![ext("Lyrics", "Looked up online by song name, on LRCLIB. Adds a microphone by the music buttons, for karaoke", "lyrics")]), ("", false, vec![block(block(flip("Cover glitches on big beats", "", "glitch"), crate::nhome::panels(s), "Not in the Edge and Picture layouts."), no_anim || vis || beta("vinyl") || gfx::neon_style(s), if vis { "Turn off the Visualizer first." } else if beta("vinyl") { "Turn off Vinyl record first." } else if no_anim { BY_NO_ANIM } else { "Not in Style Neon." }), block(block(block(flip("Visualizer", "Sound bars instead of the album cover", "visualizer"), beta("vinyl"), "Turn off Vinyl record first."), any_rings, "Turn off Music rings first."), no_anim, BY_NO_ANIM),
+                vec![("", false, vec![ext("Lyrics and karaoke", "Click the microphone by the music buttons on Home. The words are looked up online by song name, on LRCLIB", "lyrics"), sub(flip("Hide \"No lyrics for this song\"", "Karaoke then shows only the cover for songs without words", "nonowords"), !extra("lyrics"), "Needs Lyrics and karaoke turned on.")]), ("", false, vec![block(block(flip("Cover glitches on big beats", "", "glitch"), crate::nhome::panels(s), "Not in the Edge and Picture layouts."), no_anim || vis || beta("vinyl") || gfx::neon_style(s), if vis { "Turn off the Visualizer first." } else if beta("vinyl") { "Turn off Vinyl record first." } else if no_anim { BY_NO_ANIM } else { "Not in Style Neon." }), block(block(block(flip("Visualizer", "Sound bars instead of the album cover", "visualizer"), beta("vinyl"), "Turn off Vinyl record first."), any_rings, "Turn off Music rings first."), no_anim, BY_NO_ANIM),
                         sub(flip("Without the dark box", "", "barsbare"), !vis, "Needs the Visualizer turned on."),
                         block(block(block(flip("Vinyl record", "The album cover as a spinning record", "vinyl"), circle && beta("barsvinyl") && !beta("barsmid"), "The record is already inside the Music rings."), any_rings && beta("nocover"), "Turn off Hide the album cover first (in Music rings)."), vis, "Turn off the Visualizer first."),
                         block(block(block(flip("Full screen Music page", "The album cover's colours fill the whole page", "nowplaying"), rings, by), set_("wallDust") && cur("wallDust", "") == "stars" && !own_wall, "Turn off the Stars first (in Effects)."), solid, BY_SOLID)]),
@@ -378,10 +387,12 @@ impl Pages {
                 vec![("", false, main), ("", false, on(vec![go("barparts", ""), go("pins", "")])), ("", true, on(more))]
             }
             "barparts" => { let no_clock = s.get("barOff").has_str("clock"); const NEEDS_CLOCK: &str = "Needs the Clock turned on.";
-                vec![("", false, vec![block(row("duskscape. name", "", Ctl::Switch(!extra("nobrand"), Hit::Flip("extras", "nobrand"))), s.get("barLook").str() == "glass", "The Glass taskbar has a start button there."), bar("Music controls", "", "music"), bar("Clock", "", "clock"), block(sub(bar("Date under the clock", "", "date"), no_clock, NEEDS_CLOCK), matches!(s.get("barSide").str(), "left" | "right") || matches!(s.get("barSize").str(), "xs" | "s"), "Only fits on a Large taskbar at the top or bottom."), sub(bar("Notification dot", "", "dot"), no_clock, NEEDS_CLOCK),
+                vec![("", false, vec![block(row("duskscape. name", "", Ctl::Switch(!extra("nobrand"), Hit::Flip("extras", "nobrand"))), s.get("barLook").str() == "glass", "The Glass taskbar has a start button there."), ext("Search button", "A magnifying glass that opens search", "barfind"), bar("Music controls", "", "music"), bar("Clock", "", "clock"), block(sub(bar("Date under the clock", "", "date"), no_clock, NEEDS_CLOCK), matches!(s.get("barSide").str(), "left" | "right") || matches!(s.get("barSize").str(), "xs" | "s"), "Only fits on a Large taskbar at the top or bottom."), sub(bar("Notification dot", "", "dot"), no_clock, NEEDS_CLOCK),
                     bar("Hidden icons button", "The small arrow with sound and background apps", "tray"), bar("No internet icon", "", "wifi"), bar("Lines under open apps", "", "rundots")].into_iter().map(|r| block(r, !extra("taskbar"), NEEDS_BAR)).collect())] }
             "pins" => vec![("", false, vec![block(part("Pinned apps", "pins"), !extra("taskbar"), NEEDS_BAR)])],
-            "search" => vec![("", false, vec![ext("Windows key opens search", "", "winkey"), block(ext("Number keys switch pages", "", "numkeys"), extra("nonav"), "Always on while the page switcher is hidden."), ext("Clipboard history in search", "Your last 25 copied texts, never saved to disk", "cliptools"), ext("Screenshot button", "", "screenshot")]), ("", false, vec![go("pagekeys", "")])],
+            "search" => vec![("", false, vec![ext("Windows key opens search", "", "winkey"), {
+                let k = s.get("searchKey").str(); let on = self.catch == Some(SEARCH_KEY); let mut b = vec![(if on { "Press a key\u{2026}".to_string() } else { crate::ncontrols::key_label(k) }, Hit::Btn("pkey", SEARCH_KEY), on)]; if !k.is_empty() { b.push(("Off".into(), Hit::Btn("skeyoff", 0), false)); }
+                row("Search key", if on { "F1 to F11, or Alt, Ctrl + Alt or Ctrl + Shift with a letter, a number or Space. Esc stops" } else if !k.is_empty() && crate::HOTKEY_TAKEN.load(std::sync::atomic::Ordering::Relaxed) { "Another program already uses this key. Pick a different one" } else { "Another key that opens search, from any program" }, Ctl::Btns(b)) }, block(ext("Number keys switch pages", "", "numkeys"), extra("nonav"), "Always on while the page switcher is hidden."), ext("Clipboard history in search", "Your last 25 copied texts, never saved to disk", "cliptools"), ext("Screenshot button", "", "screenshot")]), ("", false, vec![go("pagekeys", "")])],
             "pagekeys" => { use crate::ncontrols::{key_label, key_of, PAGE_KEYS};
                 let line = |n: usize| { let (id, name) = PAGE_KEYS[n]; let mut b = vec![(if self.catch == Some(n) { "Press a key\u{2026}".to_string() } else { key_label(key_of(s, id)) }, Hit::Btn("pkey", n), self.catch == Some(n))]; if s.get("pageKeys").has(id) { b.push(("Reset".into(), Hit::Btn("pkeyoff", n), false)); }
                     row(name, if n == 0 { "Click a button, then press the key you want, also with Ctrl or Shift. Esc stops" } else { "" }, Ctl::Btns(b)) };
@@ -660,8 +671,19 @@ impl Pages {
                     gfx::border(rt, p, 10.0, if over { rgba(255, 255, 255, 0.6) } else { hex("#ffffff24", 1.0) });
                     let sure = |b: &'static str| self.sure.as_ref().is_some_and(|(h, _)| *h == Hit::Btn(b, n));
                     let (using, going) = (mine && sure("puse"), mine && sure("pdel"));
+                    if mine && self.naming.is_some() && self.presets.get(n).is_some_and(|p| Some(&p.0) == self.naming.as_ref()) { // its name being typed, over the whole line under its picture
+                        let b = rect(p.left, p.bottom + 1.0, tw, 24.0); gfx::fill(rt, b, 7.0, pill.0); gfx::border(rt, b, 7.0, acc); let caret = Some(self.name_box.blink());
+                        self.name_box.draw_text(rt, rect(b.left + 8.0, b.top, tw - 16.0, 24.0), &f.small, acc, caret);
+                        self.spots.push((vis(b, view), Hit::Name)); self.spots.push((vis(all, view), Hit::Btn("puse", n))); continue;
+                    }
                     let words = if using { "Click again to use it" } else if going { "" } else { name.as_str() };
-                    if let Some(l) = gfx::line(&f.small, words, tw, lu(16.8), 0.0) { gfx::text(rt, &l, p.left + 2.0, p.bottom + 4.0, if over { gfx::c_text() } else { gfx::c_dim() }); }
+                    let room = if mine && !using { tw - gfx::width(&f.small, "Delete", 0.0) - 30.0 } else { tw }; // (beside Delete, with the pencil between)
+                    if mine && !using && !going { // the name and its pencil: click to rename
+                        let nw = gfx::width(&f.small, name, 0.0).min(room); let b = rect(p.left, p.bottom, nw + 22.0, 24.0); let on = self.hover_at(&b, view);
+                        gfx::svg_stroke(rt, "M4 20l1-5L16 4l4 4L9 19zM13 7l4 4", p.left + nw + 7.0, p.bottom + 6.0, 12.0, 2.0, if on { gfx::c_text() } else { gfx::c_dim() });
+                        self.spots.push((vis(b, view), Hit::Btn("pname", n)));
+                    }
+                    if let Some(l) = gfx::line(&f.small, words, room, lu(16.8), 0.0) { gfx::text(rt, &l, p.left + 2.0, p.bottom + 4.0, if over { gfx::c_text() } else { gfx::c_dim() }); }
                     if mine && !using {
                         let words = if going { "Click again to delete" } else { "Delete" }; let lw = gfx::width(&f.small, words, 0.0);
                         let d = rect(p.right - lw - 8.0, p.bottom, lw + 8.0, 24.0);

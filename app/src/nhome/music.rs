@@ -37,7 +37,7 @@ impl Home {
         let (st_mp, mp_r) = ed("music", "#p-media", "Music player", rect(mx, my, mw, row_h));
         let sc_mp = begin(rt, &st_mp, mp_r); st_mp.decor_r(rt, mp_r, 22.0);
         let p_cov = part("cover", "#p-media .np-art", "Album cover", rect(mx, cy, side, side), 22.0);
-        let cr = sn(rect(mx, cy, side, side));
+        let cr = { let g = side * 0.03 * crate::anim::enter("cover.in", 0.5, 1.0).1; sn(rect(mx + g, cy + g, side - 2.0 * g, side - 2.0 * g)) }; // (a new song's cover grows the last 3%, as on Home)
         self.rings_at((p_cov.vis.left + p_cov.vis.right) / 2.0, (p_cov.vis.top + p_cov.vis.bottom) / 2.0, p_cov.vis.right - p_cov.vis.left, w, h, false);
         if self.beta("visualizer") || self.no_cover() { self.bars(rt, cr, p_cov.st.rad(22.0), acc); self.mid_vinyl(rt, cr, none, k, acc); } // (look switch "visualizer": bars instead of the cover)
         else if self.beta("vinyl") { gfx::vinyl(rt, if none { None } else { self.label(rt, side * 0.72, k) }.as_ref(), cr, self.spin(), if gfx::neon() { acc } else { hex("#ffffff1f", 1.0) }); } // (look switch "vinyl": a record, the cover its label)

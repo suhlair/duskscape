@@ -481,7 +481,7 @@ impl Home {
                 (true, "volume") => sizes.push((px + pw0 - 30.0 - if head { 220.0 } else { 0.0 }, 30.0, QUEUE, Hit::Queue)),
                 _ => {}
             }
-            if self.has("lyrics") { sizes.push((mid_x - 26.0 - 10.0 - 40.0 - 10.0 - 32.0, 32.0, lyrics::MICRO, Hit::Sing)); }
+            sizes.push((mid_x - 26.0 - 10.0 - 40.0 - 10.0 - 32.0, 32.0, lyrics::MICRO, Hit::Sing)); // (always there, so karaoke is easy to find; lyrics still off: a click asks)
             let plain = self.queue_style() != "round"; // (the icon on its own: no circle until hovered)
             for (i, (x, d, icon, hit)) in sizes.iter().enumerate() {
                 let (x, d) = (*x, *d);
@@ -494,7 +494,7 @@ impl Home {
                 // hovered: a faint glow in the album colour round it (music.css .ctl button:hover)
                 if on { let (cx, cy, g) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, d / 2.0 + 14.0); gfx::radial(rt, rect(cx - g, cy - g, 2.0 * g, 2.0 * g), cx, cy, g, g, D2D1_COLOR_F { a: if i == 1 { 0.55 } else { 0.4 }, ..acc }, 1.0); }
                 // play/pause: the album colour with a dark 2px rim (music.css); the others: faint glass circles, lighter when hovered
-                if *hit == Hit::Queue && plain || *hit == Hit::Sing {
+                if *hit == Hit::Queue && plain {
                     if on { gfx::fill(rt, r, d / 2.0, hex("#ffffff12", 1.0)); }
                     st.decor_r(rt, r, d / 2.0);
                     gfx::svg(rt, icon, x + (d - 18.0) / 2.0, ry + (52.0 - 18.0) / 2.0, 18.0, D2D1_COLOR_F { a: if on { 1.0 } else { 0.65 }, ..st.col(rgba(255, 255, 255, 1.0)) });

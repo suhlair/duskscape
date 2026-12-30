@@ -71,7 +71,7 @@ unsafe extern "system" fn key_hook(code: i32, w: usize, l: isize) -> isize {
                     WinAct::Key(v, s, f) => keybd_event(v, s, f, 0),
                     WinAct::Peek => { if let Some(p) = KEY_PROXY.get() { if let Ok(p) = p.lock() { let _ = p.send_event(Msg::Peek); } } }
                     WinAct::Lock => { LockWorkStation(); }
-                    WinAct::Search => { if let Some(p) = KEY_PROXY.get() { if let Ok(p) = p.lock() { let _ = p.send_event(Msg::Search); } } }
+                    WinAct::Search => { if let Some(p) = KEY_PROXY.get() { if let Ok(p) = p.lock() { let _ = p.send_event(Msg::WinKey); } } }
                 }
             }
             if swallow { return 1; }
@@ -138,7 +138,16 @@ fn key_thread() {
         let mut hook: isize = 0;
         let mut since = Instant::now();
         let mut msg = [0usize; 6];
+        let (mut hot, mut tried) = (0, Instant::now()); // the search key as it was last asked for (Windows itself listens for it: nothing runs until it is pressed)
+        let tell = |m: Msg| if let Some(p) = KEY_PROXY.get() { if let Ok(p) = p.lock() { let _ = p.send_event(m); } };
         loop {
+            let key = HOTKEY_WANTED.load(Relaxed);
+            if key != hot || key != 0 && HOTKEY_TAKEN.load(Relaxed) && tried.elapsed() > Duration::from_secs(5) { // (another program had it: asked again, it may have closed)
+                if hot != 0 { UnregisterHotKey(0, 1); }
+                (hot, tried) = (key, Instant::now());
+                let taken = key != 0 && RegisterHotKey(0, 1, 0x4000 | key >> 16, key & 0xFFFF) == 0; // 0x4000 = no repeats
+                if HOTKEY_TAKEN.swap(taken, Relaxed) != taken { tell(Msg::Repaint); } // (Settings says so under the row)
+            }
             let want = HOOK_WANTED.load(Relaxed);
             if want && (hook == 0 || HOOK_RENEW.swap(false, Relaxed) || since.elapsed() > Duration::from_secs(5)) {
                 let new = SetWindowsHookExW(13, key_hook, GetModuleHandleW(std::ptr::null()), 0); // 13 = low-level keyboard
@@ -152,7 +161,7 @@ fn key_thread() {
             }
             // the listener only runs while this thread is handling its messages: wait for some (or 100ms), then handle them
             MsgWaitForMultipleObjects(0, std::ptr::null(), 0, if hook == 0 && !want { 1000 } else { 100 }, 0x04FF); // 0x04FF = any input or message
-            while PeekMessageW(&mut msg, 0, 0, 0, 1) != 0 { DispatchMessageW(&msg); }
+            while PeekMessageW(&mut msg, 0, 0, 0, 1) != 0 { if msg[1] as u32 == 0x0312 { tell(Msg::Search); } else { DispatchMessageW(&msg); } } // 0x0312 = the search key
         }
     });
 }

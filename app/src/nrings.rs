@@ -225,6 +225,16 @@ impl Gpu {
         self.pic.GetBitmap().ok()
     }
 }
+// ...or with no picture between: the program drawn straight into the window's own frame, from its corner, pixel for pixel (nglow.rs). fx: the effect, kept for the next frame, and its kind
+pub unsafe fn straight(rt: &ID2D1RenderTarget, fx: &mut Option<(usize, ID2D1Effect)>, kind: usize, c: &Consts) -> Option<()> {
+    known(kind)?; let dc: ID2D1DeviceContext = rt.cast().ok()?;
+    if fx.as_ref().is_none_or(|f| f.0 != kind) { *fx = Some((kind, dc.CreateEffect(&EFFECTS[kind]).ok()?)); }
+    let fx = &fx.as_ref()?.1; fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes()).ok()?; let out = fx.GetOutput().ok()?;
+    let (unit, mut m) = (dc.GetUnitMode(), crate::gfx::Matrix3x2::identity()); dc.GetTransform(&mut m);
+    dc.SetTransform(&crate::gfx::Matrix3x2::identity()); dc.SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+    dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    dc.SetUnitMode(unit); dc.SetTransform(&m); Some(())
+}
 // the same frame's `at`, for another window (the taskbar)
 pub fn rows(gpu: &mut Option<Gpu>, rt: &ID2D1RenderTarget, c: &Consts, at: crate::nwall::Band) -> Option<ID2D1Bitmap> {
     let (size, kind) = ((c.size[0] as u32, c.size[1] as u32), if c.chrome > 11.5 { 3 } else if c.chrome > 5.5 { 2 } else { (c.chrome > 2.5) as usize });

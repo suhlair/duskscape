@@ -753,6 +753,11 @@ pub fn handle(req: &Req) -> Resp {
     if let Some((id, what)) = path.strip_prefix("/preset/").and_then(|r| r.split_once(['/', '.'])).filter(|r| is_id80(r.0)) {
         if get && what == "jpg" { return file(&preset_file(id, "jpg"), "image/jpeg"); }
         if post && what == "shot" { let b = body!(2 << 20); if exists(&preset_file(id, "json")) && b.starts_with(&[0xff, 0xd8, 0xff]) && !write_safe(&preset_file(id, "jpg"), b) { return bad("its picture could not be saved".into()); } return preset_list(); } // a small JPEG of how it looks
+        if post && what == "name" { // {"name":"..."}: only its name changes
+            let q = J::strict(&text_of(body!(2000))).unwrap_or(J::Null); let Some(n) = look::short_name(q.get("name")) else { return bad("a preset needs a name".into()) };
+            let Some((_, p)) = presets().into_iter().find(|p| p.0 == id) else { return bad("that preset is gone".into()) };
+            if !write_safe(&preset_file(id, "json"), p.set("name", J::Str(n)).js()) { return bad("the name could not be saved (is the disk full?)".into()); } return preset_list();
+        }
         if post && what == "delete" { let _ = std::fs::remove_file(preset_file(id, "json")); if !exists(&preset_file(id, "json")) { for e in ["img", "jpg"] { let _ = std::fs::remove_file(preset_file(id, e)); } sweep_videos(); } return preset_list(); }
         if post && what == "use" {
             let Some((_, p)) = presets().into_iter().find(|p| p.0 == id) else { return bad("that preset is gone".into()) };

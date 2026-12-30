@@ -422,9 +422,29 @@ pub fn key_of<'a>(s: &'a J, what: &str) -> &'a str { let k = s.get("pageKeys"); 
 pub fn page_key(s: &J, combo: &str) -> Option<&'static str> { PAGE_KEYS.iter().map(|p| p.0).find(|p| key_of(s, p) == combo) }
 // ...and as it is shown: "Ctrl + ←"
 pub fn key_label(c: &str) -> String {
-    let (ctrl, r) = c.strip_prefix("ctrl+").map_or((false, c), |r| (true, r)); let (shift, r) = r.strip_prefix("shift+").map_or((false, r), |r| (true, r));
+    let (alt, c) = c.strip_prefix("alt+").map_or((false, c), |r| (true, r)); let (ctrl, r) = c.strip_prefix("ctrl+").map_or((false, c), |r| (true, r)); let (shift, r) = r.strip_prefix("shift+").map_or((false, r), |r| (true, r));
     let n = match r { "" => return "None".into(), "arrowleft" => "\u{2190}".into(), "arrowright" => "\u{2192}".into(), "arrowup" => "\u{2191}".into(), "arrowdown" => "\u{2193}".into(), "pageup" => "Page Up".into(), "pagedown" => "Page Down".into(), _ => { let mut c = r.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) } };
-    format!("{}{}{n}", if ctrl { "Ctrl + " } else { "" }, if shift { "Shift + " } else { "" })
+    format!("{}{}{}{n}", if alt { "Alt + " } else { "" }, if ctrl { "Ctrl + " } else { "" }, if shift { "Shift + " } else { "" })
+}
+// ---- the key that opens search from anywhere (Settings > Search & keys > Search key): settings.searchKey, "alt+space" ----
+pub fn search_combo(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<String> { combo(key, ctrl, shift, false).map(|c| if alt { format!("alt+{c}") } else { c }).filter(|c| hot_key(c).is_some()) }
+// ...as Windows wants it: (what is held: 1 Alt, 2 Ctrl, 4 Shift; the key). It is taken from every program, so None for what they need themselves: plain letters, Ctrl+C and the like, Alt+F4, F12 (kept for debuggers)
+pub fn hot_key(c: &str) -> Option<(u32, u32)> {
+    let (mut held, mut r) = (0, c);
+    for (name, bit) in [("alt+", 1), ("ctrl+", 2), ("shift+", 4)] { if let Some(k) = r.strip_prefix(name) { held |= bit; r = k; } }
+    if let Some(n) = r.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) { return ((1..=24).contains(&n) && n != 12 && !(n == 4 && held & 1 != 0)).then_some((held, 0x6F + n)); }
+    match (r.as_bytes(), r) {
+        (_, "space") if held & 3 != 0 => Some((held, 0x20)),
+        ([k], _) if k.is_ascii_alphanumeric() && (held & 1 != 0 || held == 6) => Some((held, k.to_ascii_uppercase() as u32)),
+        _ => None,
+    }
+}
+#[test]
+fn the_search_key() {
+    assert_eq!((search_combo(" ", false, false, true).as_deref(), search_combo("F8", false, false, false).as_deref(), search_combo("k", true, true, false).as_deref()), (Some("alt+space"), Some("f8"), Some("ctrl+shift+k")));
+    assert_eq!((hot_key("alt+space"), hot_key("f8"), hot_key("ctrl+shift+k"), hot_key("alt+ctrl+k")), (Some((1, 0x20)), Some((0, 0x77)), Some((6, 0x4B)), Some((3, 0x4B))));
+    for c in ["", "a", "space", "shift+space", "shift+a", "ctrl+c", "alt+f4", "f12", "f25", "f0", "escape", "enter", "alt+tab", "alt+\u{e9}"] { assert_eq!(hot_key(c), None, "{c}"); }
+    assert_eq!((key_label("alt+space"), key_label("alt+ctrl+k")), ("Alt + Space".into(), "Alt + Ctrl + K".into()));
 }
 #[test]
 fn page_keys() {

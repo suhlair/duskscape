@@ -30,6 +30,8 @@ extern "system" {
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
     fn GetForegroundWindow() -> isize;
+    fn GetFocus() -> isize;
+    fn SetFocus(hwnd: isize) -> isize;
     fn IsZoomed(hwnd: isize) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
@@ -44,6 +46,7 @@ extern "system" {
     fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
     fn LockWorkStation() -> i32;
     fn RegisterHotKey(hwnd: isize, id: i32, mods: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
     fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;

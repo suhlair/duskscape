@@ -27,8 +27,8 @@ pub fn us() -> u64 { START.get_or_init(Instant::now).elapsed().as_micros() as u6
 fn secs() -> f32 { START.get_or_init(Instant::now).elapsed().as_secs_f32() }
 
 // ---------- the video, on its own thread ----------
-// (card: the frame is on the graphics card instead: the shared picture's number, and how the windows' connection opens it)
-struct Frame { seq: u64, w: u32, h: u32, px: Vec<u8>, card: Option<(u64, usize)> }
+// (card: the frame is on the graphics card instead: the shared picture's number, how the windows' connection opens it, and `OnCard::space`)
+struct Frame { seq: u64, w: u32, h: u32, px: Vec<u8>, card: Option<(u64, usize, i32)> }
 type Want = (String, u32, u32, u32); // the file, the size to decode it to (pixels), at most this many frames a second (0: all)
 // two videos can play at once, each with its own thread: slot 0 is the main screen's (also the other monitors' while wallOther is "Same"), slot 1 the other monitors' own
 struct Slot {
@@ -39,9 +39,10 @@ struct Slot {
     bad: Mutex<String>,   // a video that would not open or play: not tried again until another file is chosen
     at: Mutex<(String, i64)>, // the file whose frame was shown last and that frame's time in it (100ns): opened again, it goes on from there
     refused: AtomicBool,  // the windows could not open the shared picture (another graphics card, a snapshot): frames go through memory until a video is opened again
+    rgb: AtomicBool,      // its frames are to be turned into RGB before they are drawn: pixel art's hard edges, or a graphics card that can't draw them as they were decoded
     single: AtomicBool,   // a GIF of one frame is shown: no other frame will come
 }
-impl Slot { const fn new() -> Slot { Slot { frame: Mutex::new(Frame { seq: 0, w: 0, h: 0, px: Vec::new(), card: None }), want: Mutex::new(None), wanted_at: AtomicU64::new(0), running: AtomicBool::new(false), posted: AtomicBool::new(false), bad: Mutex::new(String::new()), at: Mutex::new((String::new(), 0)), refused: AtomicBool::new(false), single: AtomicBool::new(false) } } }
+impl Slot { const fn new() -> Slot { Slot { frame: Mutex::new(Frame { seq: 0, w: 0, h: 0, px: Vec::new(), card: None }), want: Mutex::new(None), wanted_at: AtomicU64::new(0), running: AtomicBool::new(false), posted: AtomicBool::new(false), bad: Mutex::new(String::new()), at: Mutex::new((String::new(), 0)), refused: AtomicBool::new(false), rgb: AtomicBool::new(false), single: AtomicBool::new(false) } } }
 static SLOTS: [Slot; 2] = [Slot::new(), Slot::new()];
 static PROXY: Mutex<Option<EventLoopProxy<Msg>>> = Mutex::new(None);
 const SCREENS: usize = 16; // (by the monitor's number; more than these share the last place)
@@ -135,12 +136,12 @@ fn want(slot: usize, path: &str, w: u32, h: u32, fps: u32, part: u32, main: bool
         break;
     }); }
 }
-struct Reader { r: IMFSourceReader, w: u32, h: u32, _dev: Option<IMFDXGIDeviceManager> }
+struct Reader { r: IMFSourceReader, w: u32, h: u32, _dev: Option<IMFDXGIDeviceManager>, raw: Option<Raw> }
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 fn play(slot: usize) {
     let sl = &SLOTS[slot];
     unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-    let mut mf = false;
+    let mut mf = false; let mut plain = false; // (plain: this video's frames can't be turned into a picture here, Windows does it)
     let (mut tape, mut taping, mut gap) = (None::<Loop>, true, 0i64); // the loop being kept, whether this video may be, and the time between its last two frames shown
     let mut cur: Option<(Src, Want)> = None;
     let mut idle: Option<Instant> = None;
@@ -163,11 +164,11 @@ fn play(slot: usize) {
         if idle.take().is_some() { ts0 = -1; } // (its clock starts again from the frame it stopped on)
         if cur.as_ref().map_or(true, |c| c.1 != want) {
             if *sl.bad.lock().unwrap() == want.0 { std::thread::sleep(Duration::from_millis(500)); continue; }
-            crate::ncopy::stop(slot, &want.0); from = 0; drop(cur.take()); card = None; sl.frame.lock().unwrap().card = None; sl.refused.store(false, Relaxed); (tape, taping, gap) = (None, true, 0); let speed = SPEED.load(Relaxed).clamp(25, 400) as u64;
+            if cur.is_some() { plain = false; } crate::ncopy::stop(slot, &want.0); from = 0; drop(cur.take()); card = None; sl.frame.lock().unwrap().card = None; sl.refused.store(false, Relaxed); (tape, taping, gap) = (None, true, 0); let speed = SPEED.load(Relaxed).clamp(25, 400) as u64;
             let kept = LOOPS[slot].lock().unwrap().take().filter(|l| l.want == want && (l.thin == 0 || l.thin == speed) && l.file == stamp(&want.0));
             if kept.is_none() && !mf && !is_gif(&want.0) { mf = unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.is_ok(); } // (without it a video fails to open and is said so once)
             cur = if let (Some(l), Some(wic)) = (kept, unsafe { pictures() }) { *LOOPS[slot].lock().unwrap() = Some(l.clone()); spoke = speed; Some(Src::Loop(l, 0, wic)) } else if is_gif(&want.0) { unsafe { Gif::open(&want.0) }.map(Src::Gif) } else {
-                file = crate::ncopy::pick(&want.0, want.1, want.2); let mut r = unsafe { open(&(file.clone(), want.1, want.2, want.3), true) };
+                file = crate::ncopy::pick(&want.0, want.1, want.2); let it = (file.clone(), want.1, want.2, want.3); let mut r = if plain || sl.refused.load(Relaxed) { None } else { unsafe { open_raw(&it).filter(|r| !calm(r, want.3, speed)) } }; if r.is_none() { r = unsafe { open(&it, true) }; }
                 if r.is_none() && file != want.0 { file = want.0.clone(); r = unsafe { open(&want, true) }; if r.is_some() { crate::ncopy::bad(&want.0, want.1, want.2); } } // (neither opens: the graphics card, not the copy)
                 r.or_else(|| unsafe { open(&want, false) }).map(Src::Mf) }.map(|r| (r, want.clone())); ts0 = -1;
             sl.single.store(false, Relaxed);
@@ -203,12 +204,16 @@ fn play(slot: usize) {
         let Some((Src::Mf(rd), _)) = cur.as_mut() else { continue };
         let (mut flags, mut ts, mut sample) = (0u32, 0i64, None::<IMFSample>);
         if unsafe { rd.r.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)) }.is_err() { // (one failed read, as after sleep or a graphics reset: opened again where it was; failing there again, from its start; then given up)
+            if again && rd.raw.is_some() { (plain, again, card, tape, cur) = (true, false, None, None, None); continue; } // (twice: this card can't do it the short way; the other one before anything is blamed)
             cur = None; tape = None; if again && file != want.0 { crate::ncopy::bad(&want.0, want.1, want.2); again = false; sl.at.lock().unwrap().1 = 0; continue; } /* (the copy is broken, not the video: that one from its start) */ let mut at = sl.at.lock().unwrap(); let (last, stuck) = (at.1, (at.1 - broke).abs() < 10_000_000); broke = last;
             if std::mem::replace(&mut again, true) && last == 0 { fail(slot, &want.0); } else if stuck { at.1 = 0; }
             continue;
         }
         again = false;
-        if flags & (MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0) as u32 != 0 { if let Some((w, h)) = unsafe { frame_size(&rd.r) } { (rd.w, rd.h) = (w, h); } } // (joined clips: the picture's size changed partway)
+        if flags & (MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0) as u32 != 0 { if let Some((w, h)) = unsafe { frame_size(&rd.r) } { match &rd.raw {
+            Some(r) if (r.from.right..r.from.right + 16).contains(&(w as i32)) && (r.from.bottom..r.from.bottom + 16).contains(&(h as i32)) && unsafe { colours(&rd.r, r.from.bottom as u32) } == Some((r.hd, r.full)) => {} // (only its edge, which decoders round up)
+            Some(_) => { plain = true; cur = None; continue; }
+            None => (rd.w, rd.h) = (w, h) } } } // (joined clips: the picture's size changed partway)
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { // looped: the last frame has its time first (a one-frame video would be read flat out); one that can't go back to its start, or gave no frame, is given up
             rest(sl, &want, Instant::now() + if gap > 0 { Duration::from_nanos(gap.min(20_000_000) as u64 * 100 * 100 / speed) } else { Duration::from_millis(33) }); // (the last frame shows as long as the one before it did: it was gone at once, a hitch at every turn)
             if let (Some(mut l), Some(wic)) = (tape.take().filter(|l| shown && l.frames.len() > 1), unsafe { pictures() }) { // (all of it kept: the player is closed)
@@ -232,7 +237,10 @@ fn play(slot: usize) {
         let now = Instant::now();
         if at > now { if !rest(sl, &want, at) { tape = None; continue; } } else if now - at > Duration::from_millis(400) { t0 = now - real(ts); }
         let (w, h) = (rd.w, rd.h);
-        let kept = tape.is_none() && !sl.refused.load(Relaxed) && unsafe { keep_on_card(&sample, w, h, &mut card) }.is_some(); // (else, or while the loop is being kept: through memory)
+        let kept = if tape.is_none() && !sl.refused.load(Relaxed) { unsafe { keep_on_card(&sample, w, h, &mut card, rd.raw.as_mut(), !sl.rgb.load(Relaxed) && !NO_YUV.load(Relaxed)) } } else { None };
+        if kept == Some(false) { continue; } // (a window still had the picture: this frame is passed over)
+        let kept = kept.is_some(); // (else, or while the loop is being kept: through memory)
+        if !kept && rd.raw.is_some() { card = None; plain = true; cur = None; continue; } // (opened again where it was, the other way)
         if !kept { card = None; if !unsafe { copy_out(&sample, w, h, &mut back) } { tape = None; continue; } }
         drop(sample); // (its picture back to the player before the next one is read, or it makes another)
         { let last = std::mem::replace(&mut sl.at.lock().unwrap().1, ts); if shown && ts > last { gap = ts - last; } }
@@ -242,7 +250,7 @@ fn play(slot: usize) {
             let jpg = if calm && (w, h) == (l.w, l.h) { unsafe { pictures().and_then(|p| pack(&p, &back, w, h)) } } else { None };
             match jpg { Some(j) if l.frames.iter().map(|f| f.0.len()).sum::<usize>() + j.len() <= LOOP_BYTES => l.frames.push((j, ts, 0)), _ => { tape = None; taping = false; if file == want.0 { crate::ncopy::make(slot, &want.0, want.1, want.2); } } } // (too long or too quick: played as any video, from a copy at this size if it is much bigger)
         }
-        if let Some(c) = &card { back = Vec::new(); { let mut f = sl.frame.lock().unwrap(); f.px = Vec::new(); f.card = Some((c.id, c.end)); f.w = w; f.h = h; f.seq += 1; } tell(slot); } else { show(slot, &mut back, w, h); }
+        if let Some(c) = &card { back = Vec::new(); { let mut f = sl.frame.lock().unwrap(); f.px = Vec::new(); f.card = Some((c.id, c.end, c.space)); f.w = w; f.h = h; f.seq += 1; } tell(slot); } else { show(slot, &mut back, w, h); }
         shown = true;
     }
     drop(cur);
@@ -411,8 +419,45 @@ unsafe fn open(want: &Want, hw: bool) -> Option<Reader> {
     mt.SetUINT64(&MF_MT_FRAME_SIZE, ((ow as u64) << 32) | oh as u64).ok()?;
     r.SetCurrentMediaType(VIDEO, None, &mt).ok()?;
     let (w, h) = frame_size(&r)?;
-    Some(Reader { r, w, h, _dev: dev })
+    Some(Reader { r, w, h, _dev: dev, raw: None })
 }
+// The same file, its frames left as the graphics card decodes them and turned into the picture shown by `Raw`, straight into the one kept: Windows' own converter holds three more pictures as big as the screen
+// (17 MB at 1920x1080). Only for the plain kinds, whose colours are said in the file and come out the same (`it_turns_as_windows_does`); None: opened by `open`
+struct Raw { full: bool, hd: bool, from: windows::Win32::Foundation::RECT, turn: Option<Turn> }
+struct Turn { vd: windows::Win32::Graphics::Direct3D11::ID3D11VideoDevice, vc: windows::Win32::Graphics::Direct3D11::ID3D11VideoContext, kinds: windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorEnumerator, vp: windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessor, to: windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorOutputView, id: u64 }
+unsafe fn open_raw(want: &Want) -> Option<Reader> {
+    let dev = gpu()?; let mut at = None; MFCreateAttributes(&mut at, 3).ok()?; let at: IMFAttributes = at?;
+    at.SetUINT32(&MF_LOW_LATENCY, 1).ok()?; at.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &dev).ok()?; at.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).ok()?;
+    let path = crate::wide(&want.0); let r = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), &at).ok()?;
+    r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).ok()?; r.SetStreamSelection(VIDEO, true).ok()?;
+    let own = r.GetNativeMediaType(VIDEO, 0).ok()?; let has = |k, ok: &[u32]| own.GetUINT32(k).map_or(true, |v| ok.contains(&v));
+    if !has(&MF_MT_TRANSFER_FUNCTION, &[0, 4, 5, 6, 7]) || !has(&MF_MT_VIDEO_ROTATION, &[0]) || !has(&MF_MT_INTERLACE_MODE, &[0, 2, 7]) || own.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO).is_ok_and(|p| p >> 32 != p & 0xffff_ffff) { return None; }
+    let mt = MFCreateMediaType().ok()?; mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?; mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).ok()?; r.SetCurrentMediaType(VIDEO, None, &mt).ok()?;
+    let (hd, full) = colours(&r, own.GetUINT64(&MF_MT_FRAME_SIZE).ok()? as u32)?;
+    let sz = own.GetUINT64(&MF_MT_FRAME_SIZE).ok()?; let (vw, vh) = (((sz >> 32) as u32).max(2), (sz as u32).max(2));
+    let sc = (want.1 as f32 / vw as f32).max(want.2 as f32 / vh as f32).min(1.0); let (w, h) = (((vw as f32 * sc) as u32 & !1).max(2), ((vh as f32 * sc) as u32 & !1).max(2)); // (as `open`)
+    Some(Reader { r, w, h, _dev: Some(dev), raw: Some(Raw { full, hd, from: windows::Win32::Foundation::RECT { left: 0, top: 0, right: vw as i32, bottom: vh as i32 }, turn: None }) })
+}
+// how its frames say their colours are to be read (BT.709, 0..255); asked again when the decoder changes its mind at the first frame. None: a kind left to Windows' converter
+unsafe fn colours(r: &IMFSourceReader, tall: u32) -> Option<(bool, bool)> {
+    let got = r.GetCurrentMediaType(VIDEO).ok()?; let said = |k| got.GetUINT32(k).ok().filter(|v| *v != 0);
+    let (hd, full) = (said(&MF_MT_YUV_MATRIX).unwrap_or(if tall > 576 { 1 } else { 2 }), said(&MF_MT_VIDEO_NOMINAL_RANGE).unwrap_or(2)); // (not said in the file: as Windows guesses)
+    (matches!(hd, 1 | 2) && matches!(full, 1 | 2) && matches!(said(&MF_MT_TRANSFER_FUNCTION), None | Some(4..=7))).then_some((hd == 1, full == 1))
+}
+impl Raw { unsafe fn into(&mut self, t: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, sub: u32, c: &OnCard) -> Option<()> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    if self.turn.as_ref().map_or(true, |x| x.id != c.id) {
+        let dev = t.GetDevice().ok()?; let vd: ID3D11VideoDevice = dev.cast().ok()?; let vc: ID3D11VideoContext = dev.GetImmediateContext().ok()?.cast().ok()?; let one = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
+        let kinds = vd.CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC { InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, InputFrameRate: one, InputWidth: self.from.right as u32, InputHeight: self.from.bottom as u32, OutputFrameRate: one, OutputWidth: c.w, OutputHeight: c.h, Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL }).ok()?;
+        let vp = vd.CreateVideoProcessor(&kinds, 0).ok()?; let mut to = None; vd.CreateVideoProcessorOutputView(&c.pic, &kinds, &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D, ..Default::default() }, Some(&mut to)).ok()?;
+        vc.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false); vc.VideoProcessorSetStreamFrameFormat(&vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE); vc.VideoProcessorSetStreamSourceRect(&vp, 0, true, Some(&self.from));
+        vc.VideoProcessorSetStreamColorSpace(&vp, 0, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (self.hd as u32) << 2 | if self.full { 2 } else { 1 } << 4 }); vc.VideoProcessorSetOutputColorSpace(&vp, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 }); // (what the frames are; out: 0..255 RGB)
+        self.turn = Some(Turn { vd, vc, kinds, vp, to: to?, id: c.id });
+    }
+    let x = self.turn.as_ref()?; let mut view = None; let mut d = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() }; d.Anonymous.Texture2D.ArraySlice = sub;
+    x.vd.CreateVideoProcessorInputView(t, &x.kinds, &d, Some(&mut view)).ok()?;
+    let mut s = D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: std::mem::ManuallyDrop::new(view), ..Default::default() }; let done = x.vc.VideoProcessorBlt(&x.vp, &x.to, 0, std::slice::from_ref(&s)); std::mem::ManuallyDrop::drop(&mut s.pInputSurface); done.ok()
+} }
 // the graphics card, for decoding: a Direct3D 11 device handed to Media Foundation
 unsafe fn gpu() -> Option<IMFDXGIDeviceManager> {
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -454,23 +499,29 @@ unsafe fn copy_out(s: &IMFSample, w: u32, h: u32, out: &mut Vec<u8>) -> bool {
 // The decoder has a connection to the graphics card of its own. Its frames are copied, on the card, into one picture the windows' connection (gfx.rs) opened too, and drawn from
 // there. The picture has a lock, held only while it is filled or drawn from, so no half-written frame is ever seen. (Through memory each frame was copied down, over and up
 // again, 8 MB each time at 1920x1080, and two stayed in RAM. Only one: a picture two connections have open counts twice in the graphics memory Windows shows.)
-struct OnCard { id: u64, w: u32, h: u32, format: DXGI_FORMAT, pic: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, key: IDXGIKeyedMutex, end: usize }
-unsafe fn lock(m: &IDXGIKeyedMutex) -> bool { (Interface::vtable(m).AcquireSync)(m.as_raw(), 0, 100).0 == 0 } // (asked by hand: "waited too long" counts as fine in the ready-made call)
-unsafe fn keep_on_card(s: &IMFSample, w: u32, h: u32, card: &mut Option<OnCard>) -> Option<()> {
+// space: the frame is kept as it was decoded, NV12 (3 MB, not 8), and Direct2D works out its colours as it draws, read like this (DXGI_COLOR_SPACE_TYPE); 0: an RGB picture.
+// Only a frame already as big as it is shown: a bigger one is made smaller on its way in, by `Raw::into`
+static NO_YUV: AtomicBool = AtomicBool::new(false); // (this graphics card can't draw those)
+struct OnCard { space: i32, id: u64, w: u32, h: u32, format: DXGI_FORMAT, pic: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, key: IDXGIKeyedMutex, end: usize }
+pub unsafe fn lock(m: &IDXGIKeyedMutex) -> i32 { (Interface::vtable(m).AcquireSync)(m.as_raw(), 0, 100).0 } // 0: held; 0x102: waited too long // (asked by hand: "waited too long" counts as fine in the ready-made call)
+unsafe fn keep_on_card(s: &IMFSample, w: u32, h: u32, card: &mut Option<OnCard>, raw: Option<&mut Raw>, yuv: bool) -> Option<bool> { // (Some(false): the picture was in use a moment too long, only this frame is lost)
     use windows::Win32::Graphics::Direct3D11::*;
     if s.GetBufferCount().ok()? != 1 { return None; }
     let b: IMFDXGIBuffer = s.GetBufferByIndex(0).ok()?.cast().ok()?; let (mut t, mut d) = (None::<ID3D11Texture2D>, D3D11_TEXTURE2D_DESC::default());
     b.GetResource(&ID3D11Texture2D::IID, &mut t as *mut _ as _).ok()?; let (t, sub) = (t?, b.GetSubresourceIndex().ok()?); t.GetDesc(&mut d);
-    if d.Width < w || d.Height < h || !matches!(d.Format, DXGI_FORMAT_B8G8R8X8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM) { return None; }
+    if let Some(r) = &raw { if d.Format != DXGI_FORMAT_NV12 || (d.Width as i32) < r.from.right || (d.Height as i32) < r.from.bottom || s.GetUINT32(&MFSampleExtension_Interlaced).is_ok_and(|v| v != 0) { return None; } /* (interlaced: Windows' converter smooths its lines) */ if !yuv { d.Format = DXGI_FORMAT_B8G8R8X8_UNORM; } }
+    else if d.Width < w || d.Height < h || !matches!(d.Format, DXGI_FORMAT_B8G8R8X8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM) { return None; }
+    let mut raw = raw; let mut space = 0; if let Some(r) = raw.as_mut().filter(|r| yuv && (r.from.right, r.from.bottom) == (w as i32, h as i32)) { r.turn = None; space = match (r.hd, r.full) { (true, false) => 8, (true, true) => 9, (false, false) => 6, _ => 7 }; } else if raw.is_some() { d.Format = DXGI_FORMAT_B8G8R8X8_UNORM; }
     let dev = t.GetDevice().ok()?;
-    if card.as_ref().map_or(true, |c| (c.w, c.h, c.format) != (w, h, d.Format)) {
-        let of = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: d.Format, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32 };
-        let mut pic = None; dev.CreateTexture2D(&of, None, Some(&mut pic)).ok()?; let pic: ID3D11Texture2D = pic?;
-        *card = Some(OnCard { id: FRAMES.fetch_add(1, Relaxed) + 1, w, h, format: d.Format, key: pic.cast().ok()?, end: pic.cast::<IDXGIResource>().ok()?.GetSharedHandle().ok()?.0 as usize, pic });
+    if card.as_ref().map_or(true, |c| (c.w, c.h, c.format, c.space) != (w, h, d.Format, space)) {
+        let of = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: d.Format, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | if space == 0 { D3D11_BIND_RENDER_TARGET.0 } else { 0 }) as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32 };
+        let mut pic = None; if dev.CreateTexture2D(&of, None, Some(&mut pic)).is_err() && space != 0 { NO_YUV.store(true, Relaxed); return Some(false); } let pic: ID3D11Texture2D = pic?; // (the next frame the other way)
+        *card = Some(OnCard { space, id: FRAMES.fetch_add(1, Relaxed) + 1, w, h, format: d.Format, key: pic.cast().ok()?, end: pic.cast::<IDXGIResource>().ok()?.GetSharedHandle().ok()?.0 as usize, pic });
     }
-    let c = card.as_ref()?; if !lock(&c.key) { return None; }
+    let c = card.as_ref()?; match lock(&c.key) { 0 => {} 0x102 if raw.is_some() => return Some(false), _ => return None }
+    if let Some(r) = raw.filter(|_| space == 0) { let done = r.into(&t, sub, c); let _ = c.key.ReleaseSync(0); return done.map(|_| true); }
     dev.GetImmediateContext().ok()?.CopySubresourceRegion(&c.pic, 0, 0, 0, 0, &t, sub, Some(&D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 }));
-    c.key.ReleaseSync(0).ok()
+    c.key.ReleaseSync(0).ok().map(|_| true)
 }
 // a video and its copy (ncopy.rs) look the same as they would be shown here: of the first 48 frames every eighth has under 1 in 1000 pixels off by 16 of 255 or more
 // (not the 8 rows at the top and bottom: HEVC has a black edge there, softer in the copy, and the screen never shows it)
@@ -542,7 +593,7 @@ pub fn shown(monitor: usize) -> u64 { SHOWN.with(|m| m.borrow().get(&monitor).ma
 pub fn forget_video_shown() { SHOWN.with(|m| m.borrow_mut().retain(|_, s| !s.parts.iter().any(|p| p.0.one.is_some()))); }
 pub fn forget_shown() { SHOWN.with(|m| m.borrow_mut().clear()); } // (the monitors changed: one that is gone keeps nothing, the others fill it again as they draw)
 #[derive(Default)]
-pub struct Under { bits: Vec<(Rc<Cut>, ID2D1Bitmap)>, rings: Option<crate::nrings::Gpu>, stars: Option<ID2D1Bitmap>, pub seen: u64 } // the taskbar's own copies, and the frame they are of
+pub struct Under { bits: Vec<(Rc<Cut>, Shot)>, rings: Option<crate::nrings::Gpu>, stars: Option<ID2D1Bitmap>, pub seen: u64 } // the taskbar's own copies, and the frame they are of
 impl Under {
     // the background of a screen `w` wide, as seen by a window that starts at `at` on it; false: that screen has shown nothing yet
     pub fn draw(&mut self, rt: &ID2D1RenderTarget, w: f32, at: (f32, f32), s: &J, other: bool, monitor: usize) -> bool { SHOWN.with(|m| {
@@ -559,20 +610,20 @@ impl Under {
                 if let Some(o) = &c.one { if i < self.bits.len() { self.bits[i] = (c.clone(), o.bmp.clone()); } else { self.bits.push((c.clone(), o.bmp.clone())); } }
                 else if let Some(r) = &c.rings {
                     let Some(b) = crate::nrings::rows(&mut self.rings, rt, r, c.at) else { self.bits.truncate(i); break };
-                    if i < self.bits.len() { self.bits[i] = (c.clone(), b); } else { self.bits.push((c.clone(), b)); }
+                    if i < self.bits.len() { self.bits[i] = (c.clone(), Shot::Pic(b)); } else { self.bits.push((c.clone(), Shot::Pic(b))); }
                 }
-                else if fits && unsafe { self.bits[i].1.CopyFromMemory(None, c.px.as_ptr() as _, c.at.2 * 4) }.is_ok() { self.bits[i].0 = c.clone(); }
+                else if fits && matches!(&self.bits[i].1, Shot::Pic(b) if unsafe { b.CopyFromMemory(None, c.px.as_ptr() as _, c.at.2 * 4) }.is_ok()) { self.bits[i].0 = c.clone(); }
                 else {
                     let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: if c.solid { D2D1_ALPHA_MODE_IGNORE } else { D2D1_ALPHA_MODE_PREMULTIPLIED } }, dpiX: 96.0, dpiY: 96.0 };
                     let Ok(b) = (unsafe { rt.CreateBitmap(D2D_SIZE_U { width: c.at.2, height: c.at.3 }, Some(c.px.as_ptr() as _), c.at.2 * 4, &props) }) else { self.bits.truncate(i); break };
-                    if i < self.bits.len() { self.bits[i] = (c.clone(), b); } else { self.bits.push((c.clone(), b)); }
+                    if i < self.bits.len() { self.bits[i] = (c.clone(), Shot::Pic(b)); } else { self.bits.push((c.clone(), Shot::Pic(b))); }
                 }
             }
             shift(*sc, *dx, *dy);
             let (zx, zy) = ((to.right - to.left) / c.w as f32, (to.bottom - to.top) / c.of as f32);
             let r = rect(to.left + c.at.0 as f32 * zx, to.top + c.at.1 as f32 * zy, c.at.2 as f32 * zx, c.at.3 as f32 * zy);
             let mode = if i == 0 && c.rings.is_none() && s.get("wallFit").str() == "pixel" && (video(s, other).is_some() || Wall::wanted(s, other).is_some()) { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR }; // (pixel art: as hard-edged as above it)
-            let b = &self.bits[i].1; if let Some(o) = &c.one { let from = rect(c.at.0 as f32, c.at.1 as f32, c.at.2 as f32, c.at.3 as f32); o.drawn(rt, || unsafe { rt.DrawBitmap(b, Some(&r), 1.0, mode, Some(&from)); }); } else { unsafe { rt.DrawBitmap(b, Some(&r), 1.0, mode, None); } } // (one: the whole frame is there, only the bar's part of it)
+            let b = &self.bits[i].1; if let Some(o) = &c.one { let from = rect(c.at.0 as f32, c.at.1 as f32, c.at.2 as f32, c.at.3 as f32); o.drawn(rt, || b.draw(rt, &r, mode, &from)); } else if let Shot::Pic(b) = b { unsafe { rt.DrawBitmap(b, Some(&r), 1.0, mode, None); } } // (one: the whole frame is there, only the bar's part of it)
         }
         shift(1.0, 0.0, 0.0);
         gfx::fill(rt, all, 0.0, rgba(0, 0, 0, s.get("wallDim").num() as f32 / 100.0));
@@ -587,22 +638,33 @@ impl Under {
 // One copy on the graphics card for every monitor that shows the same picture or video (a second one cost 8 MB at 1920x1080): its name, the bitmap,
 // and the video frame last put in it. Each window draws it through a bitmap of its own (CreateSharedBitmap); gone when the last window lets go.
 // (lock: the bitmap is a video's shared picture)
-struct One { key: String, bmp: ID2D1Bitmap, seq: std::cell::Cell<u64>, lock: Option<IDXGIKeyedMutex> }
+// A picture, or a video's frame as it was decoded (and the graphics connection it belongs to)
+#[derive(Clone)] enum Shot { Pic(ID2D1Bitmap), Yuv(ID2D1ImageSource, ID2D1Device) }
+impl Shot { fn draw(&self, rt: &ID2D1RenderTarget, to: &D2D_RECT_F, mode: D2D1_BITMAP_INTERPOLATION_MODE, from: &D2D_RECT_F) { unsafe { match self {
+    Shot::Pic(b) => rt.DrawBitmap(b, Some(to), 1.0, mode, Some(from)),
+    Shot::Yuv(b, _) => { let Ok(dc) = rt.cast::<ID2D1DeviceContext>() else { return }; let (x, y) = ((to.right - to.left) / (from.right - from.left), (to.bottom - to.top) / (from.bottom - from.top)); // (drawn whole, cut off at `to`: a part of it alone got soft edges)
+        let mut was = gfx::Matrix3x2::identity(); rt.GetTransform(&mut was); rt.PushAxisAlignedClip(to, D2D1_ANTIALIAS_MODE_ALIASED); let (dx, dy) = (to.left - from.left * x, to.top - from.top * y);
+        rt.SetTransform(&gfx::Matrix3x2 { M11: x * was.M11, M12: 0.0, M21: 0.0, M22: y * was.M22, M31: dx * was.M11 + was.M31, M32: dy * was.M22 + was.M32 });
+        dc.DrawImage(b, None, None, D2D1_INTERPOLATION_MODE(mode.0), D2D1_COMPOSITE_MODE_SOURCE_OVER); rt.SetTransform(&was); rt.PopAxisAlignedClip(); }
+} } } }
+struct One { key: String, bmp: Shot, seq: std::cell::Cell<u64>, lock: Option<IDXGIKeyedMutex> }
 impl One { fn drawn(&self, rt: &ID2D1RenderTarget, f: impl FnOnce()) { // (sent to the graphics card before the lock is let go: Direct2D only collects what it is told to draw)
-    let Some(m) = &self.lock else { return f() }; if unsafe { lock(m) } { f(); unsafe { let _ = rt.Flush(None, None); let _ = m.ReleaseSync(0); } }
+    let Some(m) = &self.lock else { return f() }; if unsafe { lock(m) == 0 } { f(); unsafe { let _ = rt.Flush(None, None); let _ = m.ReleaseSync(0); } }
 } }
 thread_local! { static ONES: RefCell<Vec<Weak<One>>> = const { RefCell::new(vec![]) }; }
-fn one(rt: &ID2D1RenderTarget, key: String, make: impl FnOnce() -> Option<ID2D1Bitmap>) -> Option<(ID2D1Bitmap, Rc<One>)> { one_of(rt, key, || make().map(|b| (b, None))) }
-fn one_of(rt: &ID2D1RenderTarget, key: String, make: impl FnOnce() -> Option<(ID2D1Bitmap, Option<IDXGIKeyedMutex>)>) -> Option<(ID2D1Bitmap, Rc<One>)> {
+fn one(rt: &ID2D1RenderTarget, key: String, make: impl FnOnce() -> Option<ID2D1Bitmap>) -> Option<(ID2D1Bitmap, Rc<One>)> { one_of(rt, key, || make().map(|b| (Shot::Pic(b), None))).and_then(|(b, x)| if let Shot::Pic(b) = b { Some((b, x)) } else { None }) }
+fn one_of(rt: &ID2D1RenderTarget, key: String, make: impl FnOnce() -> Option<(Shot, Option<IDXGIKeyedMutex>)>) -> Option<(Shot, Rc<One>)> {
     let had = ONES.with(|o| { let mut o = o.borrow_mut(); o.retain(|w| w.strong_count() > 0); o.iter().filter_map(Weak::upgrade).find(|x| x.key == key) });
-    if let Some(x) = had { let mut b = None; if unsafe { rt.CreateSharedBitmap(&ID2D1Bitmap::IID, x.bmp.as_raw() as *mut _, None, &mut b) }.is_ok() { if let Some(b) = b { return Some((b, x)); } } } // (refused, as on another graphics card: a copy of its own)
+    if let Some(x) = had { match &x.bmp {
+        Shot::Pic(p) => { let mut b = None; if unsafe { rt.CreateSharedBitmap(&ID2D1Bitmap::IID, p.as_raw() as *mut _, None, &mut b) }.is_ok() { if let Some(b) = b { return Some((Shot::Pic(b), x)); } } }
+        Shot::Yuv(_, d) => if rt.cast::<ID2D1DeviceContext>().ok().and_then(|c| unsafe { c.GetDevice() }.ok()).is_some_and(|c| c == *d) { return Some((x.bmp.clone(), x)); } } } // (refused, as on another graphics card: a copy of its own)
     let (bmp, lock) = make()?; let x = Rc::new(One { key, bmp: bmp.clone(), seq: Default::default(), lock });
     ONES.with(|o| o.borrow_mut().push(Rc::downgrade(&x))); Some((bmp, x))
 }
 #[derive(Default)]
 pub struct Wall {
     key: String, bytes: Vec<u8>, pic: Option<(ID2D1Bitmap, Rc<One>)>, // the picture (or slide) now: its name, its file, made at the screen's size
-    vid: Option<(ID2D1Bitmap, u64, u32, u32, Rc<One>)>, // the video's frame as last copied: the bitmap, the frame's number, its size, the copy the monitors share
+    vid: Option<(Shot, u64, u32, u32, Rc<One>)>, // the video's frame as last copied: the bitmap, the frame's number, its size, the copy the monitors share
     tilt: (f32, f32), beat: f32, drawn: Option<Instant>, monitor: usize, due: u64, hour: u16, // (monitor: the one it was last drawn on; due: when what moves may be drawn again, us())
     fit: String, // the wallFit the picture was made for (Fill: cropped to the screen; the others: whole)
     pub rings: crate::nrings::Rings, // the music rings (wallRings), instead of the picture or video; or the circle of bars on top of it
@@ -752,13 +814,14 @@ impl Wall {
         let ringing = rings.is_some() && !held && self.rings.moving(s, playing);
         let rings = if crate::nrings::circle(s) { self.circle = rings; None } else { self.circle = None; rings };
         let ink = crate::nink::on(s, other); if !ink { self.ink = Default::default(); } let live = crate::nglow::on(s, other); if !live { self.glow = Default::default(); }
-        let step = if held { 0.0 } else { dt }; let rings = if ink { self.ink.frame(rt, s, px, step, playing, bar) } else if live { self.glow.frame(rt, s, px, step, playing, bar) } else { rings }; let low = if ink { &self.ink.low } else if live { &self.glow.low } else { &self.rings.low };
-        let vid = if rings.is_some() { None } else { video(s, other) };
+        let step = if held { 0.0 } else { dt }; let straight = live && !ink && !held && sc == 1.0 && was == gfx::Matrix3x2::identity() && self.glow.straight(rt, s, px, step, playing, bar); // (nothing moved or zoomed: straight into the frame. Standing still on battery its picture is kept, not worked out again for each redraw)
+        let rings = if ink { self.ink.frame(rt, s, px, step, playing, bar) } else if live && !straight { self.glow.frame(rt, s, px, step, playing, bar) } else { rings }; let made = straight || rings.is_some(); let low = if ink { &self.ink.low } else if live { &self.glow.low } else { &self.rings.low };
+        let vid = if made { None } else { video(s, other) };
         let paced = vid.is_some() && self.paced(s, other); // (a video: its frames pace the drawing, `tick`)
         let slow = paced && gif(s, other);
-        let black = rings.is_none() && !fills(fit) && (vid.is_some() || !self.bytes.is_empty()); if black { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); } // (the bars round a whole picture: black, as Windows does)
+        let black = !made && !fills(fit) && (vid.is_some() || !self.bytes.is_empty()); if black { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 1.0)); } // (the bars round a whole picture: black, as Windows does)
         let mut parts = vec![]; let mut keep = |c: &Option<Rc<Cut>>, to: D2D_RECT_F, m: (f32, f32, f32)| if let (true, Some(c)) = (bar, c) { parts.push((c.clone(), to, m)); };
-        let drew = if let Some(b) = &rings { self.vid = None; gfx::draw(rt, b, all, 1.0); keep(low, all, (sc, dx, dy)); true } else if let Some((path, slot)) = vid {
+        let drew = if made { self.vid = None; if let Some(b) = &rings { gfx::draw(rt, b, all, 1.0); } keep(low, all, (sc, dx, dy)); true } else if let Some((path, slot)) = vid {
             let part = match s.get("wallSize").str() { "half" => 2, "quarter" => 1, _ => 4 }; // (full under the letters too: they take colour and edges from every pixel, and at half size faces went soft and flickered a third more) // (from the setting: worked out from the width, two monitors could differ and open it again and again)
             let (vw, vh) = (px.0 * part / 4, px.1 * part / 4);
             if !(held || self.hidden) || self.vid.is_none() { want(slot, &path, vw, vh, fps(s), part, !other); } // (paused with no frame yet, as when duskscape. starts on battery: one is fetched to stand still on)
@@ -780,7 +843,7 @@ impl Wall {
         SHOWN.with(|m| { let mut m = m.borrow_mut(); if bar {
             let same = |o: &&Shown| !drifts(s) && (o.h, o.sky, o.black, o.beat) == (h, sky, black, self.beat) && o.parts.len() == parts.len() && o.parts.iter().zip(&parts).all(|(a, b)| Rc::ptr_eq(&a.0, &b.0) && a.1 == b.1 && a.2 == b.2); // (a still background: the screen drawn again for something on it must not draw the taskbar again each time)
             let n = m.get(&monitor).filter(same).map_or_else(|| FRAMES.fetch_add(1, Relaxed) + 1, |o| o.n); m.insert(monitor, Shown { n, h, sky, black, beat: self.beat, parts }); } else { m.remove(&monitor); } });
-        if rings.is_some() || self.vid.is_some() { (self.pic, self.pic_low) = (None, None); } // (a video, the rings or the ink cover all of the picture chosen before: 8 MB on the graphics card nobody sees. Its file is kept, made again when they are switched off)
+        if made || self.vid.is_some() { (self.pic, self.pic_low) = (None, None); } // (a video, the rings or the ink cover all of the picture chosen before: 8 MB on the graphics card nobody sees. Its file is kept, made again when they are switched off)
         if drew { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, s.get("wallDim").num() as f32 / 100.0)); } // (Settings > Background > Darkness, 38% unless changed)
         let moving = !held && self.moves(s, other, beat_on, self.tilt != goal);
         let moving = moving && (!paced || slow) || ringing; let flick = !moving && (!paced || slow) && crate::nascii::moves(s) && !self.plain && !held; // (letters that swap over something still: about eight frames a second do)
@@ -816,17 +879,18 @@ impl Wall {
         }
         let b = &self.pic.as_ref()?.0;
         let sz = unsafe { b.GetSize() };
-        place(rt, b, sz.width, sz.height, all, &self.fit, k); Some(lands(sz.width, sz.height, all, &self.fit, k))
+        place(rt, &Shot::Pic(b.clone()), sz.width, sz.height, all, &self.fit, k); Some(lands(sz.width, sz.height, all, &self.fit, k))
     }
     // the newest decoded frame into the bitmap the monitors share (one copy per new frame)
     fn frame(&mut self, rt: &ID2D1RenderTarget, slot: usize, px: (u32, u32)) {
         let f = SLOTS[slot].frame.lock().unwrap();
-        if let Some((id, end)) = f.card { // (it is there already: opened once, then only the taskbar is told)
+        SLOTS[slot].rgb.store(self.fit == "pixel", Relaxed);
+        if let Some((id, end, space)) = f.card { // (it is there already: opened once, then only the taskbar is told)
             let key = format!("card {id}"); if self.vid.as_ref().is_some_and(|v| v.4.key != key) { self.vid = None; }
-            if self.vid.is_none() { self.vid = one_of(rt, key, || gfx::shared(rt, end).map(|(b, m)| (b, Some(m)))).map(|(b, x)| (b, 0, f.w, f.h, x)); }
+            if self.vid.is_none() { self.vid = one_of(rt, key, || if space != 0 { gfx::shared_yuv(rt, end, space).map(|(b, d, m)| (Shot::Yuv(b, d), Some(m))) } else { gfx::shared(rt, end).map(|(b, m)| (Shot::Pic(b), Some(m))) }).map(|(b, x)| (b, 0, f.w, f.h, x)); }
             match self.vid.as_mut() { Some(v) if v.1 != f.seq => { v.1 = f.seq; let x = v.4.clone();
                 self.vid_low = self.bar.map(|_| Rc::new(Cut { w: f.w, of: f.h, at: band(f.w, f.h, low_from(f.w, f.h, px, &self.fit)), px: vec![], solid: true, rings: None, one: Some(x) })); }
-              None => SLOTS[slot].refused.store(true, Relaxed), _ => {} }
+              None if space != 0 && gfx::ours(rt) => NO_YUV.store(true, Relaxed), None => SLOTS[slot].refused.store(true, Relaxed), _ => {} }
             return;
         }
         if f.w == 0 || f.px.len() < (f.w * f.h * 4) as usize { return; }
@@ -834,9 +898,9 @@ impl Wall {
         if self.vid.as_ref().is_some_and(|v| v.1 == f.seq) { return; }
         if self.vid.is_none() {
             let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0, dpiY: 96.0 };
-            self.vid = one(rt, key, || unsafe { rt.CreateBitmap(D2D_SIZE_U { width: f.w, height: f.h }, None, 0, &props) }.ok()).map(|(b, x)| (b, 0, f.w, f.h, x));
+            self.vid = one(rt, key, || unsafe { rt.CreateBitmap(D2D_SIZE_U { width: f.w, height: f.h }, None, 0, &props) }.ok()).map(|(b, x)| (Shot::Pic(b), 0, f.w, f.h, x));
         }
-        if let Some(v) = self.vid.as_mut() { if v.4.seq.get() == f.seq || unsafe { v.0.CopyFromMemory(None, f.px.as_ptr() as _, f.w * 4) }.is_ok() { v.1 = f.seq; v.4.seq.set(f.seq); // (another monitor may have put this frame in already)
+        if let Some(v) = self.vid.as_mut() { if v.4.seq.get() == f.seq || matches!(&v.0, Shot::Pic(b) if unsafe { b.CopyFromMemory(None, f.px.as_ptr() as _, f.w * 4) }.is_ok()) { v.1 = f.seq; v.4.seq.set(f.seq); // (another monitor may have put this frame in already)
             self.vid_low = self.bar.map(|_| Rc::new(Cut::of(&f.px, f.w as usize * 4, f.w, f.h, low_from(f.w, f.h, px, &self.fit)))); } }
     }
 }
@@ -887,16 +951,16 @@ fn low_from(w: u32, h: u32, px: (u32, u32), fit: &str) -> f32 {
 }
 fn fills(fit: &str) -> bool { matches!(fit, "fill" | "pixel") }
 // a frame of bw x bh pixels filling `to`, cropped from its middle (center/cover)
-fn cover(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, bw: f32, bh: f32, to: D2D_RECT_F, fit: &str) {
+fn cover(rt: &ID2D1RenderTarget, b: &Shot, bw: f32, bh: f32, to: D2D_RECT_F, fit: &str) {
     let (tw, th) = (to.right - to.left, to.bottom - to.top);
     let (sw, sh) = if bw / bh > tw / th { (bh * tw / th, bh) } else { (bw, bw * th / tw) };
     let src = rect((bw - sw) / 2.0, (bh - sh) / 2.0, sw, sh);
-    unsafe { rt.DrawBitmap(b, Some(&to), 1.0, if fit == "pixel" { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR }, Some(&src)); }
+    b.draw(rt, &to, if fit == "pixel" { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR }, &src);
 }
 // a frame of bw x bh bitmap units on `to` as Settings > Background > Fit says; k: screen pixels per bitmap unit's worth of DIP (Centre: shown at its own size)
-fn place(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, bw: f32, bh: f32, to: D2D_RECT_F, fit: &str, k: f32) {
+fn place(rt: &ID2D1RenderTarget, b: &Shot, bw: f32, bh: f32, to: D2D_RECT_F, fit: &str, k: f32) {
     if fills(fit) { return cover(rt, b, bw, bh, to, fit); }
-    unsafe { rt.DrawBitmap(b, Some(&lands(bw, bh, to, fit, k)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None); }
+    b.draw(rt, &lands(bw, bh, to, fit, k), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &rect(0.0, 0.0, bw, bh));
 }
 // ...and where the whole of it lands (Fill: past the edges of `to`)
 fn lands(bw: f32, bh: f32, to: D2D_RECT_F, fit: &str, k: f32) -> D2D_RECT_F {
@@ -1095,6 +1159,123 @@ mod tests {
         let mut huge = gif.clone(); let at = huge.windows(5).rposition(|w| w == [0x2C, 1, 0, 1, 0]).unwrap(); huge[at + 5..at + 9].copy_from_slice(&[0x20, 0x4E, 0x20, 0x4E]);
         assert!(gif_frames(&huge, 1 << 20).is_none());
     }
+    // how much of the graphics card's memory each background takes on two 1920x1080 screens, piece by piece (MB; DUSKSCAPE_GIF: a GIF to try): cargo test --release what_a_background_keeps -- --ignored --nocapture
+    #[test] #[ignore]
+    fn what_a_background_keeps() {
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let win = || { let h = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 1920, 1080, 0, 0, 0, std::ptr::null()) }; gfx::surface(h, 1920, 1080, 1.0).unwrap() };
+        let a = win(); println!("one screen {:.1}", gfx::used()); let b = win(); println!("two screens {:.1}", gfx::used()); let gif = std::env::var("DUSKSCAPE_GIF").unwrap_or_default().replace('\\', "/");
+        for set in ["{}".to_string(), r#"{"wallLive":"nacre"}"#.into(), r#"{"wallLive":"nacre","wallMotion":"drift"}"#.into(), r#"{"wallLive":"nacre","wallAscii":"still"}"#.into(), format!(r#"{{"wallVideo":"{gif}"}}"#), format!(r#"{{"wallVideo":"{gif}","wallVivid":140}}"#), format!(r#"{{"wallVideo":"{gif}","wallAscii":"still"}}"#)] {
+            let s = J::parse(&set); let mut walls = [Wall::default(), Wall::default()]; let mut most = 0.0f64;
+            for _ in 0..60 { for (i, x) in [&a, &b].into_iter().enumerate() { let rt = x.rt(); unsafe { rt.BeginDraw(); rt.Clear(None); } walls[i].under(&rt, 1920.0, 1080.0, &s, (1920, 1080), i == 1, 0, 90 + i); walls[i].rain(&rt, 1920.0, 1080.0, &s); gfx::vivid(&rt, gfx::rect(0.0, 0.0, 1920.0, 1080.0), vivid(&s, "home", false), 1.0); gfx::end(&rt); most = most.max(gfx::used()); } std::thread::sleep(Duration::from_millis(16)); }
+            let now = gfx::used(); gfx::give_back(); std::thread::sleep(Duration::from_millis(300)); println!("{set}: drawing {now:.1}, most {most:.1}, handed back {:.1}, video there {}", gfx::used(), walls[0].vid.is_some());
+        }
+    }
+    // DUSKSCAPE_VID: what each layer over a video adds on two 1920x1080 screens, as Task Manager counts it (and what is left after handing back)
+    #[test] #[ignore]
+    fn what_each_layer_takes() {
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        #[link(name = "kernel32")] extern "system" { fn GetCurrentProcessId() -> u32; }
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let told = || { let q = format!("(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Filter \"Name LIKE 'pid_{}%'\" | Measure-Object DedicatedUsage -Sum).Sum/1MB", unsafe { GetCurrentProcessId() }); String::from_utf8_lossy(&std::process::Command::new("powershell").args(["-NoProfile", "-Command", &q]).output().unwrap().stdout).trim().to_string() };
+        let win = || { let h = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 1920, 1080, 0, 0, 0, std::ptr::null()) }; gfx::surface(h, 1920, 1080, 1.0).unwrap() }; let wins = [win(), win()]; println!("two screens: {:.1}, told {}", gfx::used(), told());
+        let v = std::env::var("DUSKSCAPE_VID").unwrap().replace('\\', "/"); let mut walls = [Wall::default(), Wall::default()];
+        for (what, more, vivid) in [("video", "", 1.0), ("letters", r#","wallAscii":"still""#, 1.0), ("rain", r#","wallDust":"rain""#, 1.0), ("letters and rain", r#","wallAscii":"still","wallDust":"rain""#, 1.0), ("all with vivid", r#","wallAscii":"still","wallDust":"rain""#, 1.5)] {
+            let s = J::parse(&format!(r#"{{"wallVideo":"{v}","wallFps":"200"{more}}}"#)); let (t, mut n, mut ms) = (Instant::now(), 0, 0.0);
+            while t.elapsed().as_secs_f32() < 4.0 { for (i, x) in wins.iter().enumerate() { let rt = x.rt(); let all = rect(0.0, 0.0, 1920.0, 1080.0); let a = Instant::now(); unsafe { rt.BeginDraw(); rt.Clear(None); } walls[i].under(&rt, 1920.0, 1080.0, &s, (1920, 1080), i == 1, 0, 90 + i); walls[i].rain(&rt, 1920.0, 1080.0, &s); gfx::vivid(&rt, all, vivid, 0.8); gfx::end(&rt); ms += a.elapsed().as_secs_f64() * 1000.0; n += 1; } std::thread::sleep(Duration::from_millis(16)); }
+            let (u, g) = (gfx::used(), told()); gfx::give_back(); std::thread::sleep(Duration::from_millis(300)); println!("{what}: {u:.1}, told {g}; handed back {:.1}, told {}; {:.2} ms a frame", gfx::used(), told(), ms / n as f64);
+        }
+    }
+    // frames turned by `Raw` are those Windows' converter makes (DUSKSCAPE_VID: files, ";" between): cargo test --release it_turns_as_windows_does -- --ignored --nocapture
+    #[test] #[ignore]
+    fn it_turns_as_windows_does() { unsafe {
+        use windows::Win32::Graphics::Direct3D11::*;
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
+        for f in std::env::var("DUSKSCAPE_VID").unwrap().replace('\\', "/").split(';') {
+            let want = (f.to_string(), 1920, 1080, 0); let name = f.rsplit('/').next().unwrap(); let Some(mut b) = open_raw(&want) else { println!("{name}: left to Windows"); continue }; let a = open(&want, true).unwrap(); assert_eq!((a.w, a.h), (b.w, b.h));
+            let next = |r: &Reader| loop { let (mut fl, mut s) = (0u32, None::<IMFSample>); r.r.ReadSample(VIDEO, 0, None, Some(&mut fl), None, Some(&mut s)).unwrap(); if s.is_some() || fl & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { return s; } };
+            let (mut card, mut x, mut off, mut most, mut sum, mut n) = (None::<OnCard>, vec![], 0usize, 0u8, 0u64, 0usize);
+            for i in 0..40 { let (Some(s), Some(t)) = (next(&a), next(&b)) else { break }; let (w, h) = (b.w, b.h); keep_on_card(&t, w, h, &mut card, b.raw.as_mut(), false).expect("not turned"); if i % 8 != 0 { continue; }
+                assert!(copy_out(&s, w, h, &mut x)); let c = card.as_ref().unwrap(); let dev = c.pic.GetDevice().unwrap(); let cx = dev.GetImmediateContext().unwrap(); let mut d = D3D11_TEXTURE2D_DESC::default(); c.pic.GetDesc(&mut d); (d.Usage, d.BindFlags, d.CPUAccessFlags, d.MiscFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, 0);
+                let mut st = None; dev.CreateTexture2D(&d, None, Some(&mut st)).unwrap(); let st = st.unwrap(); assert_eq!(lock(&c.key), 0); cx.CopyResource(&st, &c.pic); c.key.ReleaseSync(0).unwrap(); let mut m = D3D11_MAPPED_SUBRESOURCE::default(); cx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+                for y in 0..h as usize { let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4); for (p, q) in row.chunks_exact(4).zip(x[y * w as usize * 4..].chunks_exact(4)) { let e = (0..3).map(|k| p[k].abs_diff(q[k])).max().unwrap(); if e > 2 { off += 1; } most = most.max(e); sum += e as u64; n += 1; } } cx.Unmap(&st, 0); }
+            println!("{name}: {}x{}, {n} pixels, off by over 2: {off}, most {most}, average {:.4}", b.w, b.h, sum as f64 / n as f64); assert!(n > 0 && off * 1000 < n);
+        } } }
+    // every live wallpaper in turn with letters on and the song's speed, other backgrounds between, again and again: nothing may grow (DUSKSCAPE_PICS: files to show too, ";" between): cargo test --release going_through_them_all -- --ignored --nocapture
+    #[test] #[ignore]
+    fn going_through_them_all() {
+        #[link(name = "kernel32")] extern "system" { fn GetCurrentProcess() -> isize; fn K32GetProcessMemoryInfo(p: isize, m: *mut [usize; 9], cb: u32) -> i32; fn GetProcessHandleCount(p: isize, n: *mut u32) -> i32; }
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; fn GetGuiResources(p: isize, k: u32) -> u32; }
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let win = |h: i32| { let w = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 1920, h, 0, 0, 0, std::ptr::null()) }; gfx::surface(w, 1920, h as u32, 1.0).unwrap() };
+        let now = || unsafe { let mut m = [0usize; 9]; K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, 72); let mut h = 0; GetProcessHandleCount(GetCurrentProcess(), &mut h); (gfx::used(), m[8] as f64 / 1048576.0, h, GetGuiResources(GetCurrentProcess(), 0)) };
+        let screens = [win(1080), win(1080)]; let bars = [win(48), win(48)]; let mut walls = [Wall::default(), Wall::default()]; let mut unders = [Under::default(), Under::default()]; PLAYING.store(true, Relaxed);
+        let pics: Vec<String> = std::env::var("DUSKSCAPE_PICS").unwrap_or_default().replace('\\', "/").split(';').filter(|p| !p.is_empty()).map(String::from).collect();
+        let mut draw = |s: &str, frames: usize, wait: u64| { let s = J::parse(s); for _ in 0..frames {
+            for (i, x) in screens.iter().enumerate() { let rt = x.rt(); unsafe { rt.BeginDraw(); rt.Clear(None); } walls[i].under(&rt, 1920.0, 1080.0, &s, (1920, 1080), i == 1, 0, 90 + i); walls[i].over(&rt, 1920.0, 1080.0, &s); walls[i].rain(&rt, 1920.0, 1080.0, &s); gfx::end(&rt);
+                let rt = bars[i].rt(); unsafe { rt.BeginDraw(); rt.Clear(None); } unders[i].draw(&rt, 1920.0, (0.0, 1032.0), &s, i == 1, 90 + i); gfx::end(&rt); } std::thread::sleep(Duration::from_millis(wait)); } };
+        let bar = r#""extras":["taskbar"],"barLook":"clear""#; let mut first = None;
+        for round in 1..=5 { let mut most = 0.0f64; let began = Instant::now();
+            for l in ["tide", "veil", "lantern", "dune", "mist", "orbit", "halo", "strand", "ribbon", "molten", "petal", "nacre"] { for a in ["", "still", "flicker"] { for beat in ["false", "true"] { draw(&format!(r#"{{{bar},"wallLive":"{l}","wallAscii":"{a}","wallLiveBeat":{beat},"wallLiveCols":"cover"}}"#), 3, 4); most = most.max(gfx::used()); } } }
+            for x in [r#""wallInk":"water""#, r#""wallInk":"bubble""#, r#""wallInk":"edge""#, r#""wallRings":"silk""#, r#""wallRings":"chrome""#, r#""wallRings":"bars""#, r#""wallDust":"rain""#, r#""wallDust":"stars""#] { draw(&format!("{{{bar},{x}}}"), 4, 4); most = most.max(gfx::used()); }
+            for p in &pics { draw(&format!(r#"{{{bar},"wallVideo":"{p}","wallAscii":"still","wallFps":"30"}}"#), 40, 25); most = most.max(gfx::used()); }
+            draw(&format!(r#"{{{bar},"wallLive":"veil","wallAscii":"still"}}"#), 5, 10); let a = now(); gfx::give_back(); std::thread::sleep(Duration::from_millis(200)); let b = now(); if round == 2 { first = Some(b); }
+            println!("round {round} ({} ms): graphics most {most:.1}, now {:.1}, handed back {:.1}; RAM kept {:.1} MB, handles {}, drawing objects {}", began.elapsed().as_millis(), a.0, b.0, b.1, b.2, b.3); }
+        println!("round 2 was {first:?}");
+    }
+    // what a video (DUSKSCAPE_VID) leaves on the graphics card and in memory once a live wallpaper is chosen after it: cargo test --release what_a_video_leaves -- --ignored --nocapture
+    // DUSKSCAPE_VID: a frame drawn as it was decoded lands on the very pixels an RGB picture of it does (made bigger or smaller its colours are a little finer: only the brightness is compared), at every size and Fit, in two windows at once, also a part of it as the taskbar draws
+    #[test] #[ignore]
+    fn a_decoded_frame_lands_as_a_picture_does() { unsafe {
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
+        let win = |w: u32, h: u32, k: f32| gfx::surface(CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, w as i32, h as i32, 0, 0, 0, std::ptr::null()), w, h, k).unwrap();
+        let mut r = open_raw(&(std::env::var("DUSKSCAPE_VID").unwrap(), 1920, 1080, 0)).unwrap(); let (mut card, mut n) = (None, 0);
+        while n < 60 { let (mut fl, mut s) = (0u32, None::<IMFSample>); r.r.ReadSample(VIDEO, 0, None, Some(&mut fl), None, Some(&mut s)).unwrap(); if let Some(s) = s { assert_eq!(keep_on_card(&s, r.w, r.h, &mut card, r.raw.as_mut(), true), Some(true)); n += 1; } }
+        let c = card.as_ref().unwrap(); assert!(c.space != 0, "not kept as decoded"); let (fw, fh) = (r.w as f32, r.h as f32);
+        let grab = |rt: &ID2D1RenderTarget, w: u32, h: u32| { let (dc, z) = (rt.cast::<ID2D1DeviceContext>().unwrap(), D2D_SIZE_U { width: w, height: h }); let f = rt.GetPixelFormat(); let b = rt.CreateBitmap(z, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: f, dpiX: 96.0, dpiY: 96.0 }).unwrap(); b.CopyFromRenderTarget(None, rt, None).unwrap();
+            let read = dc.CreateBitmap(z, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: f, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, colorContext: std::mem::ManuallyDrop::new(None) }).unwrap(); read.CopyFromBitmap(None, &b, None).unwrap(); let m = read.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+            let v: Vec<u8> = (0..h as usize).flat_map(|y| std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), w as usize * 4).to_vec()).collect(); read.Unmap().unwrap(); (b, v) };
+        let one = win(r.w, r.h, 1.0); let rt = one.rt(); let (img, d, m) = gfx::shared_yuv(&rt, c.end, c.space).unwrap(); let yuv = Rc::new(One { key: "t".into(), bmp: Shot::Yuv(img, d), seq: Default::default(), lock: Some(m) });
+        rt.BeginDraw(); yuv.drawn(&rt, || place(&rt, &yuv.bmp, fw, fh, rect(0.0, 0.0, fw, fh), "fill", 1.0)); let (pic, _) = grab(&rt, r.w, r.h); gfx::end(&rt); let mut bad = vec![];
+        for (w, h, k) in [(1920u32, 1080u32, 1.0f32), (1920, 1080, 1.25), (1366, 768, 1.0), (2560, 1440, 1.5), (1080, 1920, 1.0)] { let s = win(w, h, k); let rt = s.rt(); let all = rect(0.0, 0.0, w as f32 / k, h as f32 / k);
+            for fit in ["fill", "fit", "stretch", "centre", "moved", "bar"] { let mut out = vec![];
+                for shot in [&yuv.bmp, &Shot::Pic(pic.clone())] { rt.BeginDraw(); rt.Clear(None); if fit == "moved" { rt.SetTransform(&gfx::Matrix3x2 { M11: 1.08, M12: 0.0, M21: 0.0, M22: 1.08, M31: -20.3, M32: -11.7 }); }
+                    yuv.drawn(&rt, || if fit == "bar" { shot.draw(&rt, &rect(0.0, 0.0, all.right, 40.0), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &rect(0.0, fh - 44.0, fw, 44.0)) } else { place(&rt, shot, fw, fh, all, if fit == "moved" { "fill" } else { fit }, k) });
+                    rt.SetTransform(&gfx::Matrix3x2::identity()); out.push(grab(&rt, w, h).1); assert!(gfx::end(&rt)); }
+                let (mut off, mut most) = (0, 0u8); for (a, b) in out[0].chunks(4).zip(out[1].chunks(4)) { let l = |p: &[u8]| (p[0] as u32 * 7 + p[1] as u32 * 72 + p[2] as u32 * 21) / 100; let e = l(a).abs_diff(l(b)) as u8; most = most.max(e); if e > 6 { off += 1; } }
+                println!("{w}x{h} at {k} {fit}: brightness off by over 6: {off}, most {most}, lit {}", out[0].chunks(4).any(|p| p[0] > 60)); if off * 500 > w * h { bad.push(format!("{w}x{h} {k} {fit}: {off}")); } } }
+        assert!(bad.is_empty(), "{bad:?}");
+    } }
+    // DUSKSCAPE_VID: the graphics memory each step of playing a video takes, and how many pictures the decoder keeps
+    #[test] #[ignore]
+    fn what_a_video_takes() { unsafe {
+        use windows::Win32::Graphics::Direct3D11::*;
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); let _ = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+        let hwnd = CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 640, 360, 0, 0, 0, std::ptr::null()); let win = gfx::surface(hwnd, 64, 64, 1.0).unwrap(); let _rt = win.rt();
+        let say = |w: &str| { std::thread::sleep(Duration::from_millis(250)); println!("{w}: {:.1}", gfx::used()); };
+        for v in std::env::var("DUSKSCAPE_VID").unwrap().split(';') { let want: Want = (v.into(), 1920, 1080, 30);
+            say("start"); let d = gpu(); say("a second connection"); drop(d); say("...gone");
+            let mut r = open_raw(&want).unwrap(); say("opened"); let mut card = None;
+            for i in 0..90 { let (mut fl, mut s) = (0u32, None::<IMFSample>); r.r.ReadSample(VIDEO, 0, None, Some(&mut fl), None, Some(&mut s)).unwrap(); let Some(s) = s else { continue };
+                if i == 0 || i == 89 { say("a frame decoded"); let b: IMFDXGIBuffer = s.GetBufferByIndex(0).unwrap().cast().unwrap(); let mut t = None::<ID3D11Texture2D>; b.GetResource(&ID3D11Texture2D::IID, &mut t as *mut _ as _).unwrap(); let mut d = D3D11_TEXTURE2D_DESC::default(); t.unwrap().GetDesc(&mut d); println!("   the decoder keeps {} pictures of {}x{}", d.ArraySize, d.Width, d.Height); }
+                keep_on_card(&s, r.w, r.h, &mut card, r.raw.as_mut(), true).unwrap(); if i == 0 { say("turned and kept"); } }
+            say("90 frames on"); let c = card.as_ref().unwrap(); let seen = (gfx::shared_yuv(&_rt, c.end, c.space), c.space == 0 && gfx::shared(&_rt, c.end).is_some()); say("opened by the windows too"); drop(seen); drop(card); drop(r); say("closed"); }
+    } }
+    #[test] #[ignore]
+    fn what_a_video_leaves() {
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let win = || { let h = unsafe { CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 1920, 1080, 0, 0, 0, std::ptr::null()) }; gfx::surface(h, 1920, 1080, 1.0).unwrap() };
+        let (a, b) = (win(), win()); let vids: Vec<String> = std::env::var("DUSKSCAPE_VID").unwrap().replace('\\', "/").split(';').map(String::from).collect(); let mut walls = [Wall::default(), Wall::default()];
+        let live = J::parse(r#"{"wallLive":"veil","wallAscii":"still"}"#); let play = |v: &str| J::parse(&format!(r#"{{"wallVideo":"{v}","wallFps":"30","wallAscii":"still"}}"#));
+        let mut run = |what: &str, s: &J, secs: f32| { let t = Instant::now(); let mut most = 0.0f64;
+            while t.elapsed().as_secs_f32() < secs { for (i, x) in [&a, &b].into_iter().enumerate() { let rt = x.rt(); unsafe { rt.BeginDraw(); rt.Clear(None); } walls[i].under(&rt, 1920.0, 1080.0, s, (1920, 1080), i == 1, 0, 90 + i); walls[i].rain(&rt, 1920.0, 1080.0, s); gfx::end(&rt); most = most.max(gfx::used()); } std::thread::sleep(Duration::from_millis(33)); }
+            let now = gfx::used(); gfx::give_back(); std::thread::sleep(Duration::from_millis(300)); println!("{what}: most {most:.1}, now {now:.1}, handed back {:.1}, player going {}", gfx::used(), SLOTS[0].running.load(Relaxed)); };
+        run("live", &live, 2.0); for v in &vids { run(v.rsplit('/').next().unwrap(), &play(v), 4.0); } run("live, 1 s after", &live, 1.0); run("live, 24 s after", &live, 23.0); assert!(!SLOTS[0].running.load(Relaxed));
+    }
     // On the real graphics card, in a window never shown: every live wallpaper is the same picture beside the letters and the rain as without them, whichever came first, on the screen and on the taskbar; and they lie over it
     #[test] #[ignore]
     fn live_wallpapers_beside_letters_and_rain() {
@@ -1132,8 +1313,8 @@ mod tests {
         let r = open(&(p, 960, 540, 0), true).unwrap(); let (mut card, mut px, mut n) = (None, vec![], 0);
         let read = || { let (mut fl, mut ts, mut s) = (0u32, 0i64, None::<IMFSample>); r.r.ReadSample(VIDEO, 0, None, Some(&mut fl), Some(&mut ts), Some(&mut s)).unwrap(); s };
         while n < 60 { let Some(s) = read() else { continue }; n += 1;
-            assert!(copy_out(&s, r.w, r.h, &mut px)); keep_on_card(&s, r.w, r.h, &mut card).expect("kept"); drop(s); if n % 5 == 0 { read(); }
-            let mut t = None::<ID3D11Texture2D>; d.OpenSharedResource(windows::Win32::Foundation::HANDLE(card.as_ref().unwrap().end as _), &mut t).unwrap(); let t = t.unwrap(); let m: IDXGIKeyedMutex = t.cast().unwrap(); assert!(lock(&m), "frame {n}");
+            assert!(copy_out(&s, r.w, r.h, &mut px)); keep_on_card(&s, r.w, r.h, &mut card, None, false).expect("kept"); drop(s); if n % 5 == 0 { read(); }
+            let mut t = None::<ID3D11Texture2D>; d.OpenSharedResource(windows::Win32::Foundation::HANDLE(card.as_ref().unwrap().end as _), &mut t).unwrap(); let t = t.unwrap(); let m: IDXGIKeyedMutex = t.cast().unwrap(); assert!(lock(&m) == 0, "frame {n}");
             let mut c = D3D11_TEXTURE2D_DESC::default(); t.GetDesc(&mut c); (c.Usage, c.BindFlags, c.CPUAccessFlags, c.MiscFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, 0); let mut st = None; d.CreateTexture2D(&c, None, Some(&mut st)).unwrap(); let st = st.unwrap(); x.CopyResource(&st, &t); m.ReleaseSync(0).unwrap();
             let mut g = D3D11_MAPPED_SUBRESOURCE::default(); x.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut g)).unwrap(); let row = r.w as usize * 4;
             for y in 0..r.h as usize { assert!(std::slice::from_raw_parts((g.pData as *const u8).add(y * g.RowPitch as usize), row) == &px[y * row..(y + 1) * row], "frame {n}, row {y}"); } x.Unmap(&st, 0); }

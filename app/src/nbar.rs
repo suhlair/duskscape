@@ -29,7 +29,7 @@ impl Item {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Hit { Logo, Item(usize), Gap, Prev, Toggle, Next, Tray, Clock, Music, Net }
+enum Hit { Logo, Find, Item(usize), Gap, Prev, Toggle, Next, Tray, Clock, Music, Net }
 type Pick = (String, Box<dyn Fn(&Bar)>); // a menu line and what it does
 fn pick(label: &str, f: impl Fn(&Bar) + 'static) -> Pick { (label.to_string(), Box::new(f)) }
 
@@ -362,6 +362,7 @@ impl Bar {
         let right = net.map_or(tray.left, |n| n.left);
         let n = items.len() as f32;
         let start = if logo_line.is_some() { logo.right + 8.0 } else { 12.0 };
+        let (find, start) = if self.has("barfind") { (rect(start - 4.0, mid - 13.0, 26.0, 26.0), start + 30.0) } else { (rect(start, mid, 0.0, 0.0), start) };
         let mut music = None;
         let title = self.song.get("title").str().to_string();
         if !title.is_empty() && self.live().get("song").num() == 0.0 && !self.off("music") {   // duskscape's screen above already shows the song (Home or its music bar)
@@ -396,7 +397,7 @@ impl Bar {
         let ww = total.min(room);
         let left = if centred { 12.0 + (w - 24.0 - ww) / 2.0 } else { start };
         let cells = (0..items.len()).map(|i| rect(left + i as f32 * (iw + 4.0), mid - bh / 2.0, iw, bh)).collect();
-        Some(Lay { w, h, tall: false, short, bh, logo, logo_line, logo_size, cells, wins: rect(left, 0.0, ww, h), net, tray, clock, time, date, music, glass: None })
+        Some(Lay { w, h, tall: false, short, bh, logo, find, logo_line, logo_size, cells, wins: rect(left, 0.0, ww, h), net, tray, clock, time, date, music, glass: None })
     }
     fn white_icons(&self) -> bool { self.glassy() && !self.beta("glasscolor") }
     fn glassy(&self) -> bool { self.s.get("barLook").str() == "glass" }
@@ -418,6 +419,7 @@ impl Bar {
         let pill = r(10.0, len - 20.0, deep);
         let logo = r(10.0 + inset, b, b);
         let mut start = 10.0 + inset + b + 6.0;
+        let find = if self.has("barfind") { let f = r(start, b, b); start += b + 6.0; f } else { r(start, 0.0, 0.0) };
         // the far end, from its last part back
         let text = crate::nhome::clock_text(&crate::nhome::local_time(), self.s.get("clock24").truthy());
         let (t, half) = if tall { text.split_once(' ').unwrap_or((&text, "")) } else { (&text[..], "") };
@@ -456,7 +458,7 @@ impl Bar {
         let ww = (n * (iw + 4.0) - 4.0).clamp(0.0, room);
         let first = if centred { (len - ww) / 2.0 } else { start }; let need = start + (n * (iw + 4.0) - 4.0).max(0.0) + len - stop;
         let cells = (0..items.len()).map(|i| r(first + i as f32 * (iw + 4.0), iw, b)).collect();
-        (Lay { w, h, tall, short, bh: b, logo, logo_line: None, logo_size: 17.0, cells, wins: r(first, ww, thick), net, tray, clock, time, date, music, glass: Some((pill, right)) }, need)
+        (Lay { w, h, tall, short, bh: b, logo, find, logo_line: None, logo_size: 17.0, cells, wins: r(first, ww, thick), net, tray, clock, time, date, music, glass: Some((pill, right)) }, need)
     }
     // at the left or right of the screen: icons only, one under the other; at the lower end the music buttons, the arrow and a small time (AM / PM under it), no duskscape. name
     fn layout_side(&self, items: &[Item], w: f32, h: f32) -> Lay {
@@ -478,12 +480,13 @@ impl Bar {
             music = Some(MusicLay { area: rect(mid - 13.0, y, 26.0, 82.0), art: None, tx: 0.0, ty: 0.0, title: None, artist: None, btns: [b(y, 26.0), b(y + 28.0, 26.0), b(y + 56.0, 26.0)], playing: self.song.get("playing").truthy() });
         }
         // the icons as along the bottom: in the middle of the screen while the lower end leaves room for that, else from the top
-        let (n, room) = (items.len() as f32, (end - 16.0).max(0.0));
+        let (find, first) = if self.has("barfind") { (b(8.0, 26.0), 42.0) } else { (rect(mid, 0.0, 0.0, 0.0), 8.0) };
+        let (n, room) = (items.len() as f32, (end - 8.0 - first).max(0.0));
         let ih = if n > 0.0 { ((room + 4.0) / n - 4.0).clamp(30.0, if short { 36.0 } else { 40.0 }) } else { 40.0 };
         let hh = (n * (ih + 4.0) - 4.0).clamp(0.0, room);
-        let top = if self.off("centre") { 8.0 } else { ((h - hh) / 2.0).min(end - 8.0 - hh).max(8.0) };
+        let top = if self.off("centre") { first } else { ((h - hh) / 2.0).min(end - 8.0 - hh).max(first) };
         let cells = (0..items.len()).map(|i| rect(mid - bh / 2.0, top + i as f32 * (ih + 4.0), bh, ih)).collect();
-        Lay { w, h, tall: true, short, bh, logo: rect(mid, 0.0, 0.0, 0.0), logo_line: None, logo_size: 17.0, cells, wins: rect(0.0, top, w, hh), net, tray, clock, time, date, music, glass: None }
+        Lay { w, h, tall: true, short, bh, logo: rect(mid, 0.0, 0.0, 0.0), find, logo_line: None, logo_size: 17.0, cells, wins: rect(0.0, top, w, hh), net, tray, clock, time, date, music, glass: None }
     }
     fn ensure_fonts(&mut self) {
         // the logo's font as Edit look set it ("Taskbar duskscape. logo": font, text size, bold), else 17px Display, extra bold
@@ -521,6 +524,7 @@ impl Bar {
         let across = |r: &D2D_RECT_F| { let (a, b) = lay.ends(r); tall && p >= a && p < b };
         if self.beta("glassfit") && lay.glass.is_some_and(|g| !(lay.ends(&g.0).0..lay.ends(&g.0).1).contains(&p)) { return None; } // (beside a short glass bar: nothing there)
         if across(&lay.logo) || lay.glass.is_some() && tall && p < lay.ends(&lay.logo).1 { return Some(Hit::Logo); } // (Glass: the start button to the screen's corner, as the clock at the other end)
+        if across(&lay.find) || tall && lay.find.right > lay.find.left && lay.logo.right <= lay.logo.left && p < lay.ends(&lay.find).1 { return Some(Hit::Find); } // (first on the bar: to the corner too)
         // (the "^" and the clock too, and the last of them to the screen's corner: a mouse thrown there hits it)
         let (tray, clock) = (lay.tray.right > lay.tray.left, lay.clock.right > lay.clock.left);
         if clock && tall && p >= lay.ends(&lay.clock).0 { return Some(Hit::Clock); }
@@ -635,7 +639,7 @@ impl Bar {
     }
     fn click(&mut self, at: Option<Hit>, items: &[Item], lay: &Lay) {
         match at {
-            Some(Hit::Logo) => { let _ = self.proxy.send_event(Msg::Search); }
+            Some(Hit::Logo | Hit::Find) => { let _ = self.proxy.send_event(Msg::Search); }
             Some(Hit::Item(i)) => {
                 self.preview_at = None;
                 let it = &items[i];
@@ -681,6 +685,7 @@ impl Bar {
             }
             Some(Hit::Music | Hit::Prev | Hit::Toggle | Hit::Next) => Some(vec![hide("Hide music controls", "music")]),
             Some(Hit::Tray) => Some(vec![hide("Hide this button", "tray")]),
+            Some(Hit::Find) => Some(vec![pick("@close Hide this button", |b: &Bar| b.set_in("extras", "barfind", false))]),
             Some(Hit::Net) => Some(vec![hide("Hide the offline icon", "wifi")]),
             _ => None,
         };
@@ -1033,6 +1038,12 @@ impl Bar {
             if let Some(r) = right { boxed(r, 1.0); }
             if let Some(m) = &lay.music { boxed(m.area, 1.0); }
         }
+        // the search button (Settings > Taskbar)
+        if lay.find.right > lay.find.left {
+            let f = sn(lay.find); if lay.glass.is_some() { boxed(lay.find, 1.0); }
+            gfx::fill(rt, f, if lay.glass.is_some() { round(&f) } else { 7.0 }, D2D1_COLOR_F { a: HOVER.a * self.fade(Hit::Find), ..HOVER });
+            rim(TEXT, &|x, y, c| gfx::svg_stroke(rt, "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M20.5 20.5l-4.500-4.500", gfx::px((lay.find.left + lay.find.right) / 2.0 - 8.0, k) + x, gfx::px((lay.find.top + lay.find.bottom) / 2.0 - 8.0, k) + y, 16.0, 2.0, c));
+        }
         // the logo ("." in the accent colour); 75% see-through while hovered
         if let Some(l) = &lay.logo_line {
             let lg = self.part("barlogo");
@@ -1126,7 +1137,7 @@ impl Bar {
 }
 
 fn round(r: &D2D_RECT_F) -> f32 { (r.right - r.left).min(r.bottom - r.top) / 2.0 } // the corners of a box with fully round ends
-struct Lay { w: f32, h: f32, tall: bool, short: bool, bh: f32, logo: D2D_RECT_F, logo_line: Option<Line>, logo_size: f32, cells: Vec<D2D_RECT_F>, wins: D2D_RECT_F, net: Option<D2D_RECT_F>, tray: D2D_RECT_F, clock: D2D_RECT_F, time: Option<Line>, date: Option<Line>, music: Option<MusicLay>, glass: Option<(D2D_RECT_F, Option<D2D_RECT_F>)> } // (glass: the floating bar, and the box round the clock's end)
+struct Lay { w: f32, h: f32, tall: bool, short: bool, bh: f32, logo: D2D_RECT_F, find: D2D_RECT_F, logo_line: Option<Line>, logo_size: f32, cells: Vec<D2D_RECT_F>, wins: D2D_RECT_F, net: Option<D2D_RECT_F>, tray: D2D_RECT_F, clock: D2D_RECT_F, time: Option<Line>, date: Option<Line>, music: Option<MusicLay>, glass: Option<(D2D_RECT_F, Option<D2D_RECT_F>)> } // (glass: the floating bar, and the box round the clock's end)
 impl Lay {
     fn along(&self, x: f32, y: f32) -> f32 { if self.tall { y } else { x } } // a place along the bar (tall: at the left or right of the screen, its parts one under the other)
     fn ends(&self, r: &D2D_RECT_F) -> (f32, f32) { if self.tall { (r.top, r.bottom) } else { (r.left, r.right) } }

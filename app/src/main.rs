@@ -69,6 +69,7 @@ const BAR_HEIGHT: i32 = 48; // (at 100% zoom) only used if Windows has no taskba
 #[derive(Debug, Clone)]
 enum Msg {
     Search,
+    WinKey, // the Windows key tapped on its own
     Pin(bool), // true = sent by the main screen, false = by a backdrop showing the search
     Move(usize),
     Taskbar(bool),
@@ -134,6 +135,9 @@ static WIN_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 thread_local! { static PROXY: RefCell<Option<EventLoopProxy<Msg>>> = RefCell::new(None); }
 // The Windows-key listener lives on its own thread (see key_thread), so it reaches the window code through this.
 static KEY_PROXY: std::sync::OnceLock<std::sync::Mutex<EventLoopProxy<Msg>>> = std::sync::OnceLock::new();
+static HOTKEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // Settings > Search key: what is held << 16 | the key (0: none)
+static HOTKEY_WANTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // ...set by the tick: what Windows should be listening for right now
+static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false); // another program already has it
 static HOOK_WANTED: AtomicBool = AtomicBool::new(false); // set by the tick: should the listener be installed right now?
 static HOOK_RENEW: AtomicBool = AtomicBool::new(false); // a press got past the listener: install it again at once, not at its next half minute (every press until then went to Windows' own search)
 static HOOK_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // when the listener was last asked about any key, and how late at worst (ms): for the log when a press got past it
@@ -185,6 +189,16 @@ fn prof(name: &'static str, t0: Instant) {
 struct Prof(&'static str, Instant); // (times the block it lives in)
 impl Drop for Prof { fn drop(&mut self) { prof(self.0, self.1) } }
 // Windows' own Start menu or search, by its program
+// Windows' own Start or search has just come in front: what duskscape. does about it. asked: on purpose, a moment ago; kept: on purpose, and nothing else was used since;
+// chasing: duskscape. is already taking over from it; ours: duskscape.'s search was open in front, so this is the Windows key's second press, which the listener missed
+#[derive(Debug, PartialEq)]
+enum StartIs { Wanted, SecondPress, Chased, Unasked }
+fn start_is(asked: bool, kept: bool, chasing: bool, ours: bool) -> StartIs { if asked || kept { StartIs::Wanted } else if chasing { StartIs::Chased } else if ours { StartIs::SecondPress } else { StartIs::Unasked } }
+#[test] fn windows_search_asked_for_stays() {
+    assert_eq!(start_is(true, false, false, false), StartIs::Wanted); assert_eq!(start_is(false, true, false, false), StartIs::Wanted); // (it lost the front and came back later than a moment: still wanted)
+    assert_eq!(start_is(false, false, false, true), StartIs::SecondPress); assert_eq!(start_is(false, false, true, true), StartIs::Chased); // (taken from it once, not again at each look: that shut and opened duskscape.'s)
+    assert_eq!(start_is(false, false, false, false), StartIs::Unasked);
+}
 fn is_start(exe: &str) -> bool { let e = exe.to_lowercase(); e.ends_with("\\searchhost.exe") || e.ends_with("\\startmenuexperiencehost.exe") }
 // One line added to data\bar-log.txt (kept under 200 KB), with the time.
 fn bar_log(line: &str) {
@@ -370,6 +384,7 @@ fn main() {
         if bg { net::ask(&event_loop.create_proxy(), 1000 + n, "stats", "/stats".into(), false, 0); } // (what the main screen hands it when duskscape. runs)
         let start = Instant::now();
         event_loop.run(move |event, _, control_flow| {
+            if matches!(event, Event::LoopDestroyed) { unsafe { TerminateProcess(-1, 0); } } // (ended at once, as `leave` below: a normal exit crashed in Windows' software drawing, also behind "Save as preset")
             *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100));
             if let Event::UserEvent(Msg::Net(_, what, body)) = event {
                 if let Some(b) = back.as_mut() { if what == "stats" { npieces::stats_in(&json::J::parse(&String::from_utf8_lossy(&body))); } b.on_net(&what, body.clone()); }
@@ -430,6 +445,7 @@ fn main() {
         if frozen { nhome::FROZEN.store(true, Relaxed); home.on_net("media", br#"{"title":"Sample Song","artist":"Sample Artist","album":"","playing":false,"pos":83,"dur":214,"vol":60,"muted":false,"art":0}"#.to_vec()); }
         let start = Instant::now();
         event_loop.run(move |event, _, control_flow| {
+            if matches!(event, Event::LoopDestroyed) { unsafe { TerminateProcess(-1, 0); } } // (ended at once, as `leave` below: a normal exit crashed in Windows' software drawing, also behind "Save as preset")
             *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100));
             if let Event::UserEvent(Msg::Net(_, what, body)) = event {
                 let body = if frozen && what == "settings" { let s = String::from_utf8_lossy(&body); match s.find("\"liveAccent\":\"") { Some(i) => { let j = i + 14 + s[i + 14..].find('"').unwrap_or(0); format!("{}{}", &s[..i + 14], &s[j..]).into_bytes() } None => body } } else { body };
@@ -461,6 +477,7 @@ fn main() {
         bar.set_windows(open_windows().iter().map(|w| nbar::Win { h: w.hwnd, t: w.title.clone(), p: w.exe.clone(), a: w.hwnd == front, m: w.minimised }).collect());
         let (start, mut asked) = (Instant::now(), false);
         event_loop.run(move |event, _, control_flow| {
+            if matches!(event, Event::LoopDestroyed) { unsafe { TerminateProcess(-1, 0); } } // (ended at once, as `leave` below: a normal exit crashed in Windows' software drawing, also behind "Save as preset")
             *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100));
             if let Event::UserEvent(Msg::Net(_, what, body)) = event { bar.on_net(&what, body); }
             if !asked && start.elapsed() > Duration::from_millis(1500) { asked = true; bar.prefetch(); } // pins have arrived: now their icons
@@ -477,6 +494,9 @@ fn main() {
     ninstall::check(&args, &home_dir); // (the setup file, or "--uninstall": it does not come back)
     if let Ok(u) = std::env::var("USERPROFILE") { let _ = std::env::set_current_dir(u); } // (programs opened from duskscape. start where duskscape. is: one still open kept duskscape.'s folder from being removed)
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
+    // tao asks Windows for the raw keyboard while one of duskscape.'s windows is in front, and Windows then skips this program's own key listener (keys.rs): the Windows key's second press,
+    // with duskscape.'s search open, always went to Windows. Nothing here uses it.
+    event_loop.set_device_event_filter(tao::event_loop::DeviceEventFilter::Always);
     let proxy = event_loop.create_proxy();
     // The hub first (hub\mod.rs): it owns the settings and answers every window. Its port taken = duskscape. is running already.
     // What it has to say to the windows ("look", "song", "reveal", "quit") comes straight onto the event loop.
@@ -563,15 +583,18 @@ fn main() {
     let mut bar_under_full: std::collections::HashMap<isize, Option<Instant>> = std::collections::HashMap::new();
     let mut full_on: std::collections::HashMap<isize, isize> = std::collections::HashMap::new(); // per bar: the fullscreen window last in front on its monitor
     let mut prof_open = profiles::Open::default(); // what the games with a profile that are running at all (in front or not) ask for: Valorant, as shipped, no Windows-key listener the whole time
+    let mut keyless: (isize, Option<Instant>) = (0, None); // a window in front that can't use the keyboard (minimised, or another monitor's backdrop), and since when (None: Home has been given it)
     let mut game_back: Option<Instant> = None; // the search was opened over a game, and the game has been in front again since then
     let mut over_fg: isize = 0; // the game that was in front then
     let mut start_chase: Option<(Instant, Instant, u32, String)> = None; // duskscape.'s search taking over from Windows' own: since when, the next look, how many tries, what was in front at each (for the log)
     let (mut mem_usual, mut mem_trimmed) = (0usize, false); // the RAM it really needs now (MB), and whether the last minute's check handed some back (windows.rs spike)
+    let mut start_kept = false; // Windows' own search was asked for: it is left alone until another program's window is used or the Windows key is pressed again
     let (mut start_from, mut start_seen, mut start_took) = (0isize, false, None::<Instant>); // the last window in front that was not Windows' Start or search; whether that one is in front now, and when duskscape.'s search took over from it
     let mut over_game: Vec<isize> = vec![]; // the Windows key pressed in a fullscreen game: duskscape.'s windows lifted over it (topmost) until the search closes
     let mut wd_at = Instant::now(); // when the watchdog was last started (it needs a moment to make its mutex)
     let mut tint_for = (0isize, Rect::default()); // the front window, and where it was, when "Taskbar matches the window above" last looked
     let mut mon_front: isize = 0; // the front window when the monitors were last read
+    let (mut card_check, mut card_usual, mut card_given) = (Instant::now(), 0.0f64, false); // graphics memory: when it was last looked at, how much is usual (MB), and whether some was handed back at the last look (what is left then is the new usual)
     let (mut hidden_since, mut trimmed_hidden, mut mem_check): (Option<Instant>, bool, Instant) = (None, false, Instant::now().checked_sub(Duration::from_secs(55)).unwrap_or_else(Instant::now)); // memory handed back (trim_memory; the first check 5s after starting, past its peak)
     // the main screen in front of everything, with the keyboard (search, Settings, "Show duskscape.")
     macro_rules! front { () => {{
@@ -727,6 +750,9 @@ fn main() {
                 if matches!(event, WindowEvent::ScaleFactorChanged { .. }) { // (it keeps its size, window_rules, so Windows asks for no new drawing)
                     for w in bars.iter().map(|b| &b.window).chain(backdrops.iter().map(|b| &b.window)).chain(preview.iter().map(|p| &p.window)).chain(pop.iter().map(|p| &p.window)).chain([&home.window]).filter(|w| w.id() == window_id) { w.request_redraw(); }
                 }
+                if matches!(event, WindowEvent::MouseInput { state: tao::event::ElementState::Pressed, .. }) && (home.window.id() == window_id || !home.behind && backdrops.iter().any(|b| b.window.id() == window_id && !b.search.open)) { // a click on the background, on any monitor: the keys are Home's (the arrows did nothing until a few clicks later)
+                    unsafe { if GetForegroundWindow() != main_hwnd { SetForegroundWindow(main_hwnd); } if GetFocus() != main_hwnd { SetFocus(main_hwnd); } }
+                }
                 if let Some(p) = pop.as_mut().filter(|p| p.window.id() == window_id) { p.on_window_event(&event); }
                 if let Some(b) = bars.iter_mut().find(|b| b.window.id() == window_id) { b.on_window_event(&event); }
                 if let Some(b) = backdrops.iter_mut().find(|b| b.window.id() == window_id) { b.on_window_event(&event); }
@@ -767,6 +793,20 @@ fn main() {
                 unsafe { ShowWindow(main_hwnd, 4) }; // 4: shown, not taking focus
                 for b in &mut backdrops { b.behind = false; unsafe { ShowWindow(b.hwnd, 4) }; b.window.request_redraw(); } // (drawn at once, not at the next window check)
             }
+            // The Windows key: duskscape.'s search, and again while that is in front Windows' own, for what ours does not find (over a full-screen game it just closes)
+            Event::UserEvent(Msg::WinKey) => {
+                let fg = unsafe { GetForegroundWindow() }; let on_other = backdrops.iter().position(|b| b.search.open && b.hwnd == fg);
+                if over_game.is_empty() && (on_other.is_some() || home.search.open && fg == main_hwnd) {
+                    match on_other { Some(i) => backdrops[i].toggle_search(true), None => home.toggle_search() }
+                    start_kept = true; start_chase = None; bar_log("the Windows key again: Windows' own search asked for");
+                    START_ASKED.store(unsafe { GetTickCount64() }, Relaxed); unsafe { for (vk, f) in [(0x5B, 0), (0x53, 0), (0x53, 2), (0x5B, 2)] { keybd_event(vk, 0, f, 0); } } // (Win+S; marked as sent by a program, so the listener lets it through)
+                } else {
+                    start_kept = false; let mut pid = 0; unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+                    if over_game.is_empty() && exe_of(pid).is_some_and(|e| is_start(&e)) { start_took = Some(Instant::now()); start_chase = Some((Instant::now(), Instant::now() + Duration::from_millis(50), 0, String::new())); } // (a third press, over Windows' own: duskscape.'s, which it would take the front back from)
+                    let _ = proxy.send_event(Msg::Search);
+                }
+            }
+            Event::UserEvent(Msg::Search) if home.pages.catching() => { home.pages.blur(); home.window.request_redraw(); } // (Settings waits for a key and it is the search key itself: kept as it is)
             Event::UserEvent(Msg::Search) => {
                 // In a fullscreen game (Valorant never gets here: the key is not caught there) duskscape.'s search and taskbar can't
                 // come in front the usual way (Windows keeps the game in front), so they are lifted over it: always-on-top
@@ -1129,6 +1169,11 @@ fn main() {
                         unsafe { SetWindowPos(main_hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x0013) };
                     }
                 }
+                // A window just minimised can stay "in front", and so can another monitor's backdrop: the keyboard went to it, and the arrow keys did nothing on Home. Home gets it, once
+                if shown && !home.behind && PINNED.load(Relaxed) && over_game.is_empty() && start_chase.is_none() && revealing.is_none() && !pop.as_ref().is_some_and(|p| p.shown) && front != 0 && front != main_hwnd && (unsafe { IsIconic(front) } != 0 || backdrops.iter().any(|b| b.hwnd == front && !b.search.open)) {
+                    if keyless.0 != front { keyless = (front, Some(Instant::now())); }
+                    if keyless.1.is_some_and(|t| t.elapsed() > Duration::from_millis(300)) { keyless.1 = None; bring_to_front(main_hwnd); }
+                } else { keyless = (0, None); }
                 // The same for the search on another monitor: it shuts and its backdrop goes back behind, or it stayed over your windows there
                 // (or open behind them, redrawn for its cursor). Over a game: below.
                 if !backdrops.iter().any(|b| b.search.open) { back_was_front = false; }
@@ -1172,10 +1217,22 @@ fn main() {
                 // Windows gives no program the keys pressed while an administrator's window (Task Manager, some games) is in front: the Windows key then opens Windows' own
                 // Start or search. With duskscape.'s taskbar on nothing else opens those unasked, so duskscape.'s search comes instead. Never with Valorant running (key_off).
                 if front == 0 {} // (between two windows: Start handing over to search as you type is still the same Start)
-                else if !(class == "Windows.UI.Core.CoreWindow" && front_exe().is_some_and(|e| is_start(&e))) { start_from = front; start_seen = false; start_took = None; }
-                else if !std::mem::replace(&mut start_seen, true) && WINKEY.load(Relaxed) && bar_on && !duskscape_hidden && peek_until.is_none() && !prof_open.key_off && unsafe { GetTickCount64() }.saturating_sub(START_ASKED.load(Relaxed)) > 1500 {
-                    start_took = Some(Instant::now()); HOOK_RENEW.store(true, Relaxed); bar_log(&format!("Windows' own search opened by the Windows key: duskscape.'s instead (the listener last heard a key {} ms ago, at worst {} ms late)", unsafe { GetTickCount64() }.saturating_sub(HOOK_SEEN.load(Relaxed)), HOOK_LATE.swap(0, Relaxed))); let _ = proxy.send_event(Msg::Search);
-                    start_chase = Some((Instant::now(), Instant::now() + Duration::from_millis(50), 0, String::new()));
+                else if !(class == "Windows.UI.Core.CoreWindow" && front_exe().is_some_and(|e| is_start(&e))) {
+                    let mut pid = 0; unsafe { GetWindowThreadProcessId(front, &mut pid) }; if pid != unsafe { GetCurrentProcessId() } { start_kept = false; }
+                    start_from = front; start_seen = false; start_took = None;
+                }
+                else if !std::mem::replace(&mut start_seen, true) && WINKEY.load(Relaxed) && bar_on && !duskscape_hidden && peek_until.is_none() && !prof_open.key_off {
+                    let on_other = backdrops.iter().position(|b| b.search.open && b.hwnd == start_from);
+                    let ours = over_game.is_empty() && (on_other.is_some() || home.search.open && start_from == main_hwnd);
+                    match start_is(unsafe { GetTickCount64() }.saturating_sub(START_ASKED.load(Relaxed)) <= 1500, start_kept, start_chase.is_some(), ours) {
+                        StartIs::Wanted => start_kept = true,
+                        StartIs::Chased => {}
+                        StartIs::SecondPress => { start_kept = true; HOOK_RENEW.store(true, Relaxed); bar_log("Windows' own search opened over duskscape.'s: the Windows key again, left open"); match on_other { Some(i) => backdrops[i].toggle_search(true), None => home.toggle_search() } }
+                        StartIs::Unasked => {
+                            start_took = Some(Instant::now()); HOOK_RENEW.store(true, Relaxed); bar_log(&format!("Windows' own search opened by the Windows key: duskscape.'s instead (the listener last heard a key {} ms ago, at worst {} ms late)", unsafe { GetTickCount64() }.saturating_sub(HOOK_SEEN.load(Relaxed)), HOOK_LATE.swap(0, Relaxed))); let _ = proxy.send_event(Msg::Search);
+                            start_chase = Some((Instant::now(), Instant::now() + Duration::from_millis(50), 0, String::new()));
+                        }
+                    }
                 }
                 wooting::in_game(fullscreen && front_exe().is_some_and(|e| !is_player(&e)));
                 // A game whose profile (Settings > Game profiles, profiles.rs) has the Windows key "off" - Valorant as shipped: its
@@ -1232,6 +1289,8 @@ fn main() {
                 // spike (a page full of pictures) is trimmed; 120 let a 108 MB spike stay.
                 // (every 15s over 30 MB was too eager: while the song's time redraws each second, what was handed back was taken back at
                 // once, thousands of page faults a minute; now only a real rise, once a minute)
+                // (going through the live wallpapers leaves 40 MB in Direct2D's store of used pictures: grown by 24 MB, that goes once Home is left alone for 5s, not at the next minute)
+                if card_check.elapsed() > Duration::from_secs(5) && anim::wake().is_none() && (home.behind || home.settled()) { card_check = Instant::now(); let now = gfx::used(); if std::mem::take(&mut card_given) || now < card_usual { card_usual = now; } else if now > card_usual + 24f64.max(screens.iter().map(|s| (s.full.r - s.full.l) as f64 * (s.full.b - s.full.t) as f64 * 6.0 / 1048576.0).sum()) { gfx::give_back(); card_given = true; } }
                 if mem_check.elapsed() > Duration::from_secs(60) && anim::wake().is_none() && (home.behind || home.settled()) { mem_check = Instant::now(); home.rest(); for b in &mut backdrops { b.rest(); } if let Some(p) = &preview { p.rest(); } if let Some(p) = &pop { p.rest(); } gfx::give_back(); if spike(trim_over(usize::MAX), &mut mem_usual, &mut mem_trimmed) { trim_memory(); } } // (never in the middle of a page change, nor right before one: the frames after it had it all to fetch again)
                 // The Windows-key listener only exists while the extra is on AND no game whose profile says "off" is running.
                 // For such a game it is removed entirely, so there is nothing for an anti-cheat to see and the key behaves normally.
@@ -1244,6 +1303,7 @@ fn main() {
                 EVENTS_SLOW.store(game_on, Relaxed);
                 let want_hook = WINKEY.load(Relaxed) && !(careful || prof_open.key_off);
                 HOOK_WANTED.store(want_hook, Relaxed); // key_thread installs or removes it
+                HOTKEY_WANTED.store(if careful || prof_open.key_off { 0 } else { HOTKEY.load(Relaxed) }, Relaxed); // (such a game keeps the search key too)
 
                 // The taskbar that slides away (auto_hide). It only goes while duskscape. itself is what you see, comes back up
                 // when the mouse touches the screen's edge there, and goes again half a second after the mouse leaves it.

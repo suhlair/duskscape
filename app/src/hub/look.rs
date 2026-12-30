@@ -86,7 +86,9 @@ pub fn pics_unused(files: &[String], settings: &J, kept: &J, fresh: impl Fn(&str
     files.iter().filter(|f| !used.contains(f) && !fresh(f)).cloned().collect()
 }
 // Your own widgets (Edit look > Save as widget): a name, and its things as clean_decor keeps them
-fn widget_name(v: &J) -> String { let n = js_slice(&v.str().chars().filter(|c| *c as u32 >= 0x20).collect::<String>(), 40); if n.trim().is_empty() { "My widget".into() } else { n.trim().to_string() } }
+fn widget_name(v: &J) -> String { short_name(v).unwrap_or("My widget".into()) }
+// a name typed for a widget or a preset: one line, at most 40 letters; None: nothing in it
+pub fn short_name(v: &J) -> Option<String> { let n = js_slice(&v.str().chars().filter(|c| *c as u32 >= 0x20).collect::<String>(), 40); let n = n.trim(); (!n.is_empty()).then(|| n.to_string()) }
 pub fn clean_widgets(input: &J, fonts: &J) -> J {
     J::Arr(input.arr().iter().map(|w| J::Obj(vec![("name".into(), J::Str(widget_name(w.get("name")))), ("items".into(), clean_decor(w.get("items"), fonts))])).filter(|w| !w.get("items").arr().is_empty()).take(30).collect())
 }
@@ -254,7 +256,7 @@ mod tests {
     // a new setting must be put on one of the two lists, and what is part of the look must be something a theme file can say (the gallery's check too)
     #[test]
     fn the_lists_of_look_settings_agree() {
-        let not_look = ["homeLight", "wallAsciiMusic", "barSide", "barSize", "hidden", "order", "pinned", "folders", "files", "pageKeys", "animations", "animSpeed", "name", "wallpaperV", "wallpaper2", "wallpaper2V", "wallVideo2", "slideDir2", "wallOther", "wallBattery", "slideMins", "extras", "monitor", "games", "setupDone", "barPins", "barHidden", "barOrder", "barOff", "barAuto", "gameClose", "gameProfiles",
+        let not_look = ["homeLight", "wallAsciiMusic", "barSide", "barSize", "hidden", "order", "pinned", "folders", "files", "pageKeys", "searchKey", "animations", "animSpeed", "name", "wallpaperV", "wallpaper2", "wallpaper2V", "wallVideo2", "slideDir2", "wallOther", "wallBattery", "slideMins", "extras", "monitor", "games", "setupDone", "barPins", "barHidden", "barOrder", "barOff", "barAuto", "gameClose", "gameProfiles",
             "widgets", "statLines", "weatherCity", "weatherUnit", "kbMode", "kbBright", "myWidgets", "fonts", "favLayouts", "favStyles", "shuffleMins", "updateCheck", "updateSkip"];
         for (k, _) in crate::hub::settings::fresh().obj() { assert!(look_keys().any(|l| l == k) != not_look.contains(&k.as_str()), "{k}: in look_keys, or not part of the look?"); }
         for k in look_keys() { assert!(THEME_KNOWN.contains(&k) != ["wallVideo", "slideDir", "shuffle", "beta", "fontAll"].contains(&k), "{k}"); }   // (a path, a font that may be yours alone, or said in another way: "video", "looks")

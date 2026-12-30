@@ -125,6 +125,19 @@ pub fn shared(rt: &ID2D1RenderTarget, handle: usize) -> Option<(ID2D1Bitmap, IDX
     let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_UNKNOWN, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
     Some((dc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>().ok()?, Some(&props)).ok()?.cast().ok()?, t.cast().ok()?))
 } }
+// `rt` is drawn by our connection to the card (not a snapshot)
+pub fn ours(rt: &ID2D1RenderTarget) -> bool { let d = rt.cast::<ID2D1DeviceContext>().ok().and_then(|c| unsafe { c.GetDevice() }.ok()); d.is_some() && card().is_some_and(|c| d.as_ref() == Some(&c.d2)) }
+// The same for a video's frame as it was decoded (NV12: 1.5 bytes a pixel, not 4), its colours worked out as it is drawn. space: how they are to be read (DXGI_COLOR_SPACE_TYPE).
+// Tried on a tiny picture first: a card that can't would only say so at the end of a window's frame, and every frame after it would fail too
+pub fn shared_yuv(rt: &ID2D1RenderTarget, handle: usize, space: i32) -> Option<(ID2D1ImageSource, ID2D1Device, IDXGIKeyedMutex)> { unsafe {
+    let c = card()?; let dc = rt.cast::<ID2D1DeviceContext2>().ok()?; if dc.GetDevice().ok()? != c.d2 { return None; }
+    let mut t = None::<ID3D11Texture2D>; c.d3.OpenSharedResource(windows::Win32::Foundation::HANDLE(handle as _), &mut t).ok()?; let t = t?; let lock: IDXGIKeyedMutex = t.cast().ok()?;
+    let img = dc.CreateImageSourceFromDxgi(&[Some(t.cast::<IDXGISurface>().ok()?)], DXGI_COLOR_SPACE_TYPE(space), D2D1_IMAGE_SOURCE_FROM_DXGI_OPTIONS_NONE).ok()?;
+    let tiny = c.d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?; let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, colorContext: std::mem::ManuallyDrop::new(None) };
+    tiny.SetTarget(&tiny.CreateBitmap(D2D_SIZE_U { width: 8, height: 8 }, None, 0, &props).ok()?);
+    if crate::nwall::lock(&lock) != 0 { return None; } tiny.BeginDraw(); tiny.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); let ok = tiny.EndDraw(None, None).is_ok(); let _ = lock.ReleaseSync(0);
+    ok.then(|| (img, c.d2.clone(), lock))
+} }
 // Graphics memory nothing uses any more, back to Windows: once a minute, with nothing moving (about 5 ms; the next frame makes its small buffers again)
 pub fn give_back() {
     BLURS.with(|b| b.borrow_mut().clear());
@@ -132,6 +145,8 @@ pub fn give_back() {
     if !unsafe { c.cards.IsCurrent() }.as_bool() { CARD.with(|c| *c.borrow_mut() = None); return; } // (the graphics cards changed, as after a driver update: every window's next frame moves to a new connection, or one made meanwhile on the processor would stay)
     unsafe { c.d2.ClearResources(0); if let Ok(d) = c.d3.cast::<IDXGIDevice3>() { d.Trim(); } }
 }
+// how much of the graphics card's own memory this program holds now, in MB
+pub fn used() -> f64 { (|| unsafe { let c = CARD.with(|c| c.borrow().clone())?; let mut i = DXGI_QUERY_VIDEO_MEMORY_INFO::default(); c.d3.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.cast::<IDXGIAdapter3>().ok()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut i).ok()?; Some(i.CurrentUsage as f64 / 1048576.0) })().unwrap_or(0.0) }
 // One window's drawing surface, at its monitor's scale (scale 1.25 = 120 dpi). Drawn on through `rt`; `end` shows the frame.
 #[derive(Clone)] pub struct Surface(Rc<Screen>);
 struct Screen { rt: ID2D1RenderTarget, dc: ID2D1DeviceContext, chain: Option<IDXGISwapChain1>, scale: f32, hwnd: isize, asked: Cell<bool>, size: Cell<(u32, u32)>, resting: Cell<bool>, seen: Cell<bool> }
@@ -361,33 +376,49 @@ pub fn shift(rt: &ID2D1RenderTarget, dx: f32, dy: f32) { let b = BASE.get(); uns
 pub fn light(rt: &ID2D1RenderTarget, r: D2D_RECT_F, v: f32) {
     if v < 1.0 { return fill(rt, r, 0.0, rgba(0, 0, 0, 1.0 - v)); }
     if v == 1.0 { return; }
-    let (Some(copy), Ok(dc)) = (copied(rt, D2D_RECT_F { right: r.right + 1.0, bottom: r.bottom + 1.0, ..r }, None), rt.cast::<ID2D1DeviceContext>()) else { return }; // (a pixel more, cut at the window's edge: rounding left the last row out)
-    unsafe {
-        let s = copy.GetSize(); dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-        rt.DrawBitmap(&copy, Some(&D2D_RECT_F { left: r.left, top: r.top, right: r.left + s.width, bottom: r.top + s.height }), v - 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
-        dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-    }
+    in_strips(rt, r, |dc, copy, at, part| unsafe {
+        dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        rt.DrawBitmap(copy, Some(&D2D_RECT_F { left: at.X, top: at.Y, right: at.X + part.right, bottom: at.Y + part.bottom }), v - 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&part));
+        dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER); Ok(())
+    });
+}
+// `f` for each strip of what is drawn so far in `r`: a copy of it, where it goes and how much of the copy it is, all in pixels. A quarter of the screen at a time, not all of it (2 MB of graphics memory at 1920x1080, not 8)
+fn in_strips(rt: &ID2D1RenderTarget, r: D2D_RECT_F, f: impl Fn(&ID2D1DeviceContext, &ID2D1Bitmap, Vector2, D2D_RECT_F) -> windows::core::Result<()>) {
+    if r.right <= r.left || r.bottom <= r.top { return; }
+    let _ = unsafe { (|| -> windows::core::Result<()> {
+        let src = pixels(rt, D2D_RECT_F { right: r.right + 1.0, bottom: r.bottom + 1.0, ..r }); let (w, h) = (src.right.saturating_sub(src.left), src.bottom.saturating_sub(src.top)); if w == 0 || h == 0 { return Ok(()); } // (a pixel more, cut at the window's edge: rounding left the last row out)
+        let dc: ID2D1DeviceContext = rt.cast()?; let tall = h.div_ceil(4).max(256).min(h); let (unit, mut m) = (dc.GetUnitMode(), Matrix3x2::identity()); rt.GetTransform(&mut m);
+        let copy = rt.CreateBitmap(D2D_SIZE_U { width: w, height: tall }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 })?;
+        rt.SetTransform(&Matrix3x2::identity()); dc.SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+        let done = (src.top..src.bottom).step_by(tall as usize).try_for_each(|top| { let n = tall.min(src.bottom - top);
+            rt.Flush(None, None)?; copy.CopyFromRenderTarget(None, rt, Some(&windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { top, bottom: top + n, ..src }))?; // (only with no clip or layer pushed)
+            f(&dc, &copy, v2(src.left as f32, top as f32), rect(0.0, 0.0, w as f32, n as f32)) });
+        dc.SetUnitMode(unit); rt.SetTransform(&m); done
+    })() };
 }
 // How strong the colours of what is drawn so far in `r` (a whole window) are, 1 = as they are; greys and whites stay. From a copy, as `light`, whose brightness it does in the same go
 pub fn vivid(rt: &ID2D1RenderTarget, r: D2D_RECT_F, v: f32, bright: f32) {
     if v == 1.0 { return light(rt, r, bright); }
-    let (Some(copy), Ok(dc)) = (copied(rt, D2D_RECT_F { right: r.right + 1.0, bottom: r.bottom + 1.0, ..r }, None), rt.cast::<ID2D1DeviceContext>()) else { return };
     let (red, green, blue) = (0.213 * (1.0 - v), 0.715 * (1.0 - v), 0.072 * (1.0 - v));
     let m: [f32; 20] = [red + v, red, red, 0.0,  green, green + v, green, 0.0,  blue, blue, blue + v, 0.0,  0.0, 0.0, 0.0, 1.0 / bright,  0.0, 0.0, 0.0, 0.0].map(|n| n * bright); // (a row for each colour that goes in)
-    let _ = unsafe { (|| -> windows::core::Result<()> {
-        let fx = dc.CreateEffect(&CLSID_D2D1ColorMatrix)?; fx.SetInput(0, &copy, true);
+    in_strips(rt, r, |dc, copy, at, part| unsafe {
+        let fx = dc.CreateEffect(&CLSID_D2D1ColorMatrix)?; fx.SetInput(0, copy, true);
         fx.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, std::slice::from_raw_parts(m.as_ptr() as *const u8, 80))?;
         fx.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1i32.to_ne_bytes())?;
-        dc.DrawImage(&fx.GetOutput()?, Some(&v2(r.left, r.top)), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER); Ok(())
-    })() };
+        dc.DrawImage(&fx.GetOutput()?, Some(&at), Some(&part), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER); Ok(())
+    });
+}
+// `r` in the surface's own pixels, cut at its edges
+unsafe fn pixels(rt: &ID2D1RenderTarget, r: D2D_RECT_F) -> windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U {
+    let (k, full) = (scale_of(rt), rt.GetPixelSize());
+    let mut m = Matrix3x2::identity(); rt.GetTransform(&mut m); // (only ever moved here, never zoomed)
+    windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { left: ((r.left + m.M31) * k).max(0.0) as u32, top: ((r.top + m.M32) * k).max(0.0) as u32, right: (((r.right + m.M31) * k) as u32).min(full.width), bottom: (((r.bottom + m.M32) * k) as u32).min(full.height) }
 }
 // a copy of what is drawn so far in `r` (into `kept`, all of it written over, when that has the right size)
 fn copied(rt: &ID2D1RenderTarget, r: D2D_RECT_F, kept: Option<ID2D1Bitmap>) -> Option<ID2D1Bitmap> {
     unsafe {
         if r.right <= r.left || r.bottom <= r.top { return None; }
-        let (k, full) = (scale_of(rt), rt.GetPixelSize());
-        let mut m = Matrix3x2::identity(); rt.GetTransform(&mut m); // (only ever moved here, never zoomed)
-        let src = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U { left: ((r.left + m.M31) * k).max(0.0) as u32, top: ((r.top + m.M32) * k).max(0.0) as u32, right: (((r.right + m.M31) * k) as u32).min(full.width), bottom: (((r.bottom + m.M32) * k) as u32).min(full.height) };
+        let (k, src) = (scale_of(rt), pixels(rt, r));
         let size = D2D_SIZE_U { width: src.right.saturating_sub(src.left).max(1), height: src.bottom.saturating_sub(src.top).max(1) };
         let props = D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0 * k, dpiY: 96.0 * k };
         let copy = match kept.filter(|c| c.GetPixelSize() == size) { Some(c) => c, None => rt.CreateBitmap(size, None, 0, &props).ok()? };
@@ -453,6 +484,16 @@ pub fn linear(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, top: D2D1_COLO
         let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
         let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(r.left, r.top), endPoint: v2(r.left, r.bottom) };
         if let Ok(b) = rt.CreateLinearGradientBrush(&props, None, &coll) { rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b); }
+    }
+}
+
+// A left-to-right gradient: clear at the left edge, all of `c` from `at` (0..1 along the box) on.
+pub fn shade_right(rt: &ID2D1RenderTarget, r: D2D_RECT_F, c: D2D1_COLOR_F, at: f32) {
+    unsafe {
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: D2D1_COLOR_F { a: 0.0, ..c } }, D2D1_GRADIENT_STOP { position: at, color: c }];
+        let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(r.left, r.top), endPoint: v2(r.right, r.top) };
+        if let Ok(b) = rt.CreateLinearGradientBrush(&props, None, &coll) { rt.FillRectangle(&r, &b); }
     }
 }
 
@@ -1299,6 +1340,13 @@ mod surface_tests {
         assert_eq!(bad, 0);
     } }
     // what a surface shows now, one pixel (BGRA)
+    // brighter and stronger colours, made a strip at a time: every pixel changed once, no seam between two strips, none left out
+    #[test]
+    fn brighter_in_strips_has_no_seams() { unsafe {
+        for (scale, w, h) in [(1.0, 40, 1079), (1.25, 50, 1080), (1.5, 33, 300)] { let (keep, rt) = offscreen(w, h, scale).unwrap(); let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+            let take = |f: &dyn Fn()| { rt.BeginDraw(); rt.Clear(Some(&rgba(100, 60, 20, 1.0))); f(); rt.EndDraw(None, None).unwrap(); let mut px = vec![0u8; (w * h * 4) as usize]; keep.CopyPixels(std::ptr::null(), w * 4, &mut px).unwrap(); let one = [px[0], px[1], px[2], px[3]]; assert!(px.chunks(4).all(|p| p == one), "{scale}"); one };
+            assert_eq!(take(&|| light(&rt, all, 1.5)), [30, 90, 150, 255]); let [b, g, r, a] = take(&|| vivid(&rt, all, 1.5, 1.0)); assert!(r > 110 && b < 10 && g.abs_diff(58) < 4 && a == 255, "{r} {g} {b}"); }
+    } }
     fn seen(rt: &ID2D1RenderTarget, x: u32, y: u32) -> [u8; 4] { unsafe {
         let dc: ID2D1DeviceContext = rt.cast().unwrap(); let one = D2D_SIZE_U { width: 1, height: 1 }; let f = rt.GetPixelFormat();
         let step = rt.CreateBitmap(one, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: f, dpiX: 96.0, dpiY: 96.0 }).unwrap();

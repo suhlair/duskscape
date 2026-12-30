@@ -25,7 +25,7 @@ thread_local! { static VIZ: std::cell::RefCell<Vec<(Viz, ID2D1Bitmap, D2D_RECT_F
 // what is under the mouse
 #[derive(Clone, Copy, PartialEq, Debug, Hash)]
 enum Hit { App(usize), Game(usize), Folder, File(usize), MoreFiles, Drive(usize), DrivePick(usize), Prev, Toggle, Next, Queue, Mute, Vol, Seek, Cover, Out, Mic, Page(usize), Tab, Power, Shot, Unhide, News, NewsX, // (News: "Version 1.1 is out" by the power button)
-    LibGame(usize), LibAdd, LibSort(usize), LibView(usize), HeroPlay, LibFind, Sing, Lyric(usize), // (the words: karaoke on or off; one of its lines)
+    LibGame(usize), LibAdd, LibSort(usize), LibView(usize), HeroPlay, LibFind, Sing, NoWords, Lyric(usize), // (the words: karaoke on or off; one of its lines)
     // (the Games page)
     SysBtn(usize), SysEnd(usize), SysList, Notes,
     Widget(usize), Thing(usize) } // (Thing: an app or music button added in Edit look, its number in editor.decor.clicks) // (a spot of the widgets', nwidgets.rs: its number in wg.spots)

@@ -18,22 +18,36 @@ pub fn on(s: &J, other: bool) -> bool { which(s).is_some() && !(other && !s.get(
 pub static READY: &[u8] = include_bytes!("glow.cso");
 pub static OURS: &[u8] = include_bytes!("live.cso"); // live.hlsl, the same way
 #[derive(Default)]
-pub struct Glow { time: Option<f64>, hue: Option<f32>, gpu: Option<Gpu>, bad: Option<usize>, pub low: Option<std::rc::Rc<crate::nwall::Cut>> } // (bad: the one the graphics card could not show; another one chosen is tried)
+pub struct Glow { time: Option<f64>, hue: Option<f32>, gpu: Option<Gpu>, fx: Option<(usize, ID2D1Effect)>, bad: Option<usize>, pub low: Option<std::rc::Rc<crate::nwall::Cut>> } // (bad: the one the graphics card could not show; another one chosen is tried. fx: `straight`'s)
 impl Glow {
-    pub fn forget(&mut self) { self.gpu = None; self.bad = None; }
+    pub fn forget(&mut self) { self.gpu = None; self.fx = None; self.bad = None; }
+    // this frame drawn straight into the window's own (which must be neither moved nor zoomed), with no picture kept between: 8 MB of graphics memory less a 1920x1080 screen. false: not this one, it is stretched
+    pub fn straight(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), dt: f32, playing: bool, cut: bool) -> bool {
+        if which(s).is_none_or(|n| self.bad == Some(n) || size(n, px) != px) { return false; } let Some((kind, c)) = self.now(s, px, dt, playing) else { return false };
+        let t0 = std::time::Instant::now(); let ok = unsafe { crate::nrings::straight(rt, &mut self.fx, kind, &c) }.is_some(); crate::prof("background: live wallpaper", t0);
+        if ok { self.gpu = None; self.keep(rt, s, px, c, cut); } else { self.fx = None; } ok
+    }
+    // the numbers it is drawn with now, and which program
+    fn now(&mut self, s: &J, px: (u32, u32), dt: f32, playing: bool) -> Option<(usize, Consts)> {
+        let n = which(s)?; let t = crate::nink::flow(self.time, dt, playing && s.get("wallLiveBeat").truthy(), false).0; self.time = Some(t); let size = size(n, px);
+        let to = turn(s, n); let h = self.hue.get_or_insert(to); let off = wrap(to - *h); *h = if dt <= 0.0 || off.abs() < 0.002 { to } else { wrap(*h + off * (dt * 2.0).min(1.0)) }; // (a new song's colour: the short way round, over about a second)
+        Some((if n < OWN { 3 } else { 2 }, Consts { size: [size.0 as f32, size.1 as f32], time: clock(t), flow: sway(t, n), beat: *h, chrome: if n < OWN { 12 + n } else { 6 + n - OWN } as f32, ..Default::default() }))
+    }
+    fn keep(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), c: Consts, cut: bool) { self.low = cut.then(|| crate::nwall::Cut::rings(self.low.take(), c, c.size[0] as u32, c.size[1] as u32, crate::nwall::from_bar(s, px, crate::gfx::scale_of(rt)))); }
     // this frame's picture; None: the graphics card can't (the picture or video shows instead). cut: its lowest rows kept in `low`, for the taskbar
     pub fn frame(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), dt: f32, playing: bool, cut: bool) -> Option<ID2D1Bitmap> {
-        let n = which(s)?; if self.bad == Some(n) { return None; } let t = crate::nink::flow(self.time, dt, playing && s.get("wallLiveBeat").truthy(), false).0; self.time = Some(t);
-        let to = turn(s, n); let h = self.hue.get_or_insert(to); let off = wrap(to - *h); *h = if dt <= 0.0 || off.abs() < 0.002 { to } else { wrap(*h + off * (dt * 2.0).min(1.0)) }; // (a new song's colour: the short way round, over about a second)
-        let sc = (1440.0 / px.0.min(px.1).max(1) as f32).min(1.0) * if ALL[n].0 == "mist" { 0.5 } else { 1.0 }; // (its thin lines need the screen's own pixels; past 1440 lines it is stretched. Mist is fog all over: half the size looks the same)
-        let kind = if n < OWN { 3 } else { 2 }; let size = (((px.0 as f32 * sc) as u32).max(1), ((px.1 as f32 * sc) as u32).max(1));
+        let n = which(s)?; if self.bad == Some(n) { return None; } let (kind, c) = self.now(s, px, dt, playing)?; let size = size(n, px); self.fx = None;
         if self.gpu.as_ref().map_or(true, |g| g.size != size || g.kind != kind) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), false, kind) }; self.bad = self.gpu.is_none().then_some(n); }
-        let c = Consts { size: [size.0 as f32, size.1 as f32], time: clock(t), flow: sway(t, n), beat: *h, chrome: if n < OWN { 12 + n } else { 6 + n - OWN } as f32, ..Default::default() };
         let t0 = std::time::Instant::now(); let b = unsafe { self.gpu.as_ref()?.draw(&c) }; crate::prof("background: live wallpaper", t0);
-        self.low = (cut && b.is_some()).then(|| crate::nwall::Cut::rings(self.low.take(), c, size.0, size.1, crate::nwall::from_bar(s, px, crate::gfx::scale_of(rt))));
+        self.keep(rt, s, px, c, cut && b.is_some());
         if b.is_none() { self.gpu = None; } // (the graphics card was reset: made again next frame)
         b
     }
+}
+// how many pixels it is drawn in on a screen of px (its thin lines need the screen's own pixels; past 1440 lines it is stretched. Mist is fog all over: half the size looks the same)
+fn size(n: usize, px: (u32, u32)) -> (u32, u32) {
+    let sc = (1440.0 / px.0.min(px.1).max(1) as f32).min(1.0) * if ALL[n].0 == "mist" { 0.5 } else { 1.0 };
+    (((px.0 as f32 * sc) as u32).max(1), ((px.1 as f32 * sc) as u32).max(1))
 }
 // the time as glow.hlsl takes it (a graphics card counts in f32: a big number's steps would show). Every speed in there is a whole number of turns in 1000 pi seconds, so starting over there can't be seen
 fn clock(t: f64) -> f32 { (t % (1000.0 * std::f64::consts::PI)) as f32 }
@@ -75,6 +89,20 @@ mod tests {
             let lit = a.chunks(4).filter(|c| c[..3].iter().any(|v| *v > 40)).count(); assert!(lit > (w * h / 10) as usize, "{kind}: {lit}");
             println!("{kind}: lit {lit}, moved {:.2}, at the turn {:.3}", far(&a, &b), far(&e, &f)); assert!(far(&a, &b) > 0.3 && far(&e, &f) < 0.3, "{kind}");
         }
+    }
+    // drawn straight into the frame it is the very same picture as through one of its own; a stretched one (Mist, a 4K screen) is not drawn that way
+    #[test]
+    fn straight_is_the_same_picture() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let (w, h) = (640u32, 360u32);
+        for k in [1.0f32, 1.25] { let (keep, rt) = crate::gfx::offscreen(w, h, k).unwrap(); for (kind, _) in ALL {
+            let s = J::parse(&format!(r#"{{"wallLive":"{kind}"}}"#)); let mut g = Glow { time: Some(91.0), ..Default::default() };
+            let mut at = |plain: bool| { unsafe { rt.BeginDraw(); rt.Clear(None); }
+                let ok = if plain { let b = g.frame(&rt, &s, (w, h), 0.0, false, true).expect("no picture"); crate::gfx::draw(&rt, &b, crate::gfx::rect(0.0, 0.0, w as f32 / k, h as f32 / k), 1.0); true } else { g.straight(&rt, &s, (w, h), 0.0, false, true) };
+                unsafe { rt.EndDraw(None, None) }.unwrap(); assert!(!ok || g.low.is_some()); let mut px = vec![0u8; (w * h * 4) as usize]; unsafe { keep.CopyPixels(std::ptr::null(), w * 4, &mut px) }.unwrap(); (ok, px) };
+            let ((_, a), (ok, b)) = (at(true), at(false)); assert_eq!(ok, kind != "mist"); if ok { let most = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap(); println!("{kind} at {k}: {most}"); assert!(most == 0, "{kind} at {k}: {most}"); }
+        } }
+        assert_eq!((size(11, (1920, 1080)), size(11, (3840, 2160))), ((1920, 1080), (2560, 1440)));
     }
     #[test]
     fn colours_time_and_monitors() {

@@ -36,6 +36,7 @@ const WMOTION: [(&str, &str); 3] = [("", "Off"), ("drift", "Drift"), ("mouse", "
 const BSIZE: [(&str, &str); 4] = [("xs", "Small"), ("s", "Medium"), ("m", "Large"), ("", "Like Windows")];
 const BSIDE: [(&str, &str); 4] = [("", "Bottom"), ("top", "Top"), ("left", "Left"), ("right", "Right")];
 const BLOOK: [(&str, &str); 6] = [("", "Normal"), ("clear", "Clear"), ("blur", "Blurred"), ("frost", "Frosted"), ("glass", "Glass"), ("solid", "Solid")];
+pub const SEARCH_KEY: usize = 99;
 const BSEARCH: [(&str, &str); 5] = [("", "The same"), ("clear", "Clear"), ("blur", "Blurred"), ("frost", "Frosted"), ("solid", "Solid")];
 const WBEAT: [(&str, &str); 4] = [("", "Off"), ("glow", "Glow"), ("zoom", "Zoom"), ("both", "Both")];
 const WASCII: [(&str, &str); 3] = [("", "Off"), ("still", "Still"), ("flicker", "Flicker")];
@@ -60,15 +61,16 @@ const READY: [(&str, &str); 21] = [("pixel-city", "Pixel City"), ("night-train",
 pub use ncustom::{has_words, thumb_in, BH, BW};
 
 #[derive(Clone, PartialEq)]
-enum Hit { Pick(&'static str, String), Btn(&'static str, usize), Flip(&'static str, &'static str), Slide(usize), Mode(usize), Tw(usize), Info(usize), Start(usize), App(usize), Want(usize), More, Find, Fps, Go(usize), Why(&'static str) } // Find: Settings' search box; Why: a setting that is blocked, and by what
+enum Hit { Pick(&'static str, String), Btn(&'static str, usize), Flip(&'static str, &'static str), Slide(usize), Mode(usize), Tw(usize), Info(usize), Start(usize), App(usize), Want(usize), More, Find, Fps, Name, Go(usize), Why(&'static str) } // Find: Settings' search box; Why: a setting that is blocked, and by what
 struct Fonts { p: Font, b: Font, row: Font, small: Font, cap_c: Font }
 use crate::gfx::lu;
 use crate::nhome::fly_page;
 fn mix(a: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { a: a.a * t, ..a } }
 
 pub struct Pages {
-    pub set: crate::nsettings::Settings, sect: usize, trail: Vec<(usize, f32)>, more_on: bool, fps: TextField, fps_on: bool, // Settings: its lists (nsettings.rs), the page open (ncustom.rs PAGES), the ones behind it and where they stood, "More" unfolded, the frame rate being typed
-    pub(super) catch: Option<usize>, // Settings > Page keys: waiting for this line's key to be pressed
+    pub set: crate::nsettings::Settings, sect: usize, trail: Vec<(usize, f32)>, more_on: bool, fps: TextField, fps_on: bool, name_box: TextField, naming: Option<String>, // (naming: the preset whose name is being typed, by id)
+    // Settings: its lists (nsettings.rs), the page open (ncustom.rs PAGES), the ones behind it and where they stood, "More" unfolded, the frame rate being typed
+    pub(super) catch: Option<usize>, // Settings > Page keys: waiting for this line's key to be pressed (SEARCH_KEY: for the one that opens search)
     pub find: TextField, pub find_on: bool, // Settings' (and Tweaks') search box, and whether it has the keys
     for_page: String, scroll: f32, scroll_max: f32, pub fly: f32, // fly: look switch "flyinpages" (0: off; nhome sets it before each draw)
     fonts: Option<Fonts>, spots: Vec<(D2D_RECT_F, Hit)>, pub mouse: Option<(f32, f32)>, down: Option<Hit>, hov_was: Option<Hit>,
@@ -85,8 +87,8 @@ pub struct Pages {
 }
 impl Pages {
     pub fn new() -> Pages {
-        let mut fps = TextField::new("Other"); fps.max = 3;
-        Pages { set: crate::nsettings::Settings::new(), sect: 0, trail: vec![], more_on: false, fps, fps_on: false, find: TextField::new("Search settings"), find_on: false, catch: None, for_page: String::new(), scroll: 0.0, scroll_max: 0.0, fly: 0.0, fonts: None, spots: vec![], mouse: None, down: None, hov_was: None, mine: None,
+        let mut fps = TextField::new("Other"); fps.max = 3; let mut name_box = TextField::new("Name"); name_box.max = 40;
+        Pages { set: crate::nsettings::Settings::new(), sect: 0, trail: vec![], more_on: false, fps, fps_on: false, name_box, naming: None, find: TextField::new("Search settings"), find_on: false, catch: None, for_page: String::new(), scroll: 0.0, scroll_max: 0.0, fly: 0.0, fonts: None, spots: vec![], mouse: None, down: None, hov_was: None, mine: None,
             mode: 0, tw_at: 0.0, tweaks: J::Null, apps: J::Null, tips: J::Null, pc: String::new(), start: J::Null, asked_apps: false, asked_start: false, more: false, open: HashSet::new(), result: String::new(),
             on_pic: false, picks: J::Null, note: String::new(), skip: HashSet::new(), was_on: None, tick: HashSet::new(), sure: None, bright: [Slider::new(0.5), Slider::new(0.78), Slider::new(0.52), Slider::new(0.5), Slider::new(0.475), Slider::new(0.17), Slider::new(0.5), Slider::new(0.5)], bright_sent: Instant::now(), later: vec![], presets: vec![], saving: None, ready: vec![], waiting: None, shot: None, undo_ok: false, undo_days: 0, cursors: String::new(), assoc: None }
     }
@@ -152,7 +154,7 @@ impl Pages {
                 self.undo_ok = true; out.push(Action::Toast("Theme on. To undo it, go to Settings, Themes".into()));
             }
             "presets" => { // (none open yet: draw asks for the ready-made ones' pictures first, then for this list)
-                if !j.get("presets").is_arr() { return vec![]; }
+                if !j.get("presets").is_arr() { return if j.get("bad").truthy() { vec![Action::Toast(j.get("bad").str().into()), Self::ask("presets", "/presets")] } else { vec![] }; } // (a name that could not be saved: said, and the list as it really is)
                 if let Some(s) = &mut self.saving { s.1 = true; } // (in the list: "Saved", while its picture is still being made)
                 let was = std::mem::take(&mut self.presets);
                 self.presets = j.get("presets").arr().iter().map(|p| (p.get("id").str().to_string(), p.get("name").str().to_string())).collect();
@@ -246,11 +248,12 @@ impl Pages {
 
     fn hover(&self) -> Option<Hit> { let (x, y) = self.mouse?; self.spots.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|s| s.1.clone()) }
     pub fn over(&self) -> bool { self.hover().is_some() || self.set.over() }
-    pub fn hand_cursor(&self) -> bool { self.hover().is_some_and(|h| !matches!(h, Hit::Find | Hit::Fps | Hit::Why(_))) || self.set.hand_cursor() }
+    pub fn hand_cursor(&self) -> bool { self.hover().is_some_and(|h| !matches!(h, Hit::Find | Hit::Fps | Hit::Name | Hit::Why(_))) || self.set.hand_cursor() }
     // the mouse moved: a redraw only when what it is over changed
     pub fn mouse_move(&mut self) -> bool {
         self.set.mouse = self.mouse;
         if self.set.drag() { return true; }
+        if let (true, Some((x, y))) = (self.name_box.dragging(), self.mouse) { return self.name_box.on_mouse(Mouse::Drag, x, y, false) != Did::No; }
         if let (true, Some((x, y))) = (self.fps.dragging(), self.mouse) { return self.fps.on_mouse(Mouse::Drag, x, y, false) != Did::No; }
         if let (true, Some((x, y))) = (self.find.dragging(), self.mouse) { return self.find.on_mouse(Mouse::Drag, x, y, false) != Did::No; }
         if let (Some(n), Some((x, _))) = (self.bright.iter().position(|b| b.dragging()), self.mouse) {
@@ -261,7 +264,7 @@ impl Pages {
         }
         let h = self.hover(); let changed = h != self.hov_was; self.hov_was = h; self.set.moved() || changed }
     // a panel came over the page in mid-drag: the slider stays where it is
-    pub fn let_go(&mut self) { self.down = None; self.set.mouse_up(); self.fps.on_mouse(Mouse::Up, 0.0, 0.0, false); self.find.on_mouse(Mouse::Up, 0.0, 0.0, false); if let Some((x, _)) = self.mouse { for b in self.bright.iter_mut().filter(|b| b.dragging()) { b.on_mouse(Mouse::Up, x); } } }
+    pub fn let_go(&mut self) { self.down = None; self.set.mouse_up(); self.fps.on_mouse(Mouse::Up, 0.0, 0.0, false); self.name_box.on_mouse(Mouse::Up, 0.0, 0.0, false); self.find.on_mouse(Mouse::Up, 0.0, 0.0, false); if let Some((x, _)) = self.mouse { for b in self.bright.iter_mut().filter(|b| b.dragging()) { b.on_mouse(Mouse::Up, x); } } }
     // another page is shown: coming back reads Tweaks again
     // a button not clicked again in time: its "Click again" goes away (true: draw it)
     pub fn tick(&mut self) -> bool { let late = self.sure.as_ref().is_some_and(|s| s.1.elapsed().as_secs_f32() >= 3.0); if late { self.sure = None; } self.set.tick() || late }
@@ -271,10 +274,10 @@ impl Pages {
         if self.mine.is_none() || !PRESETS.iter().chain(&MORE).any(|p| (p.1, p.2) == (a, b)) { self.mine = Some((a.into(), b.into())); }
     }
     // a box has the keys (the search, the weather's place, the frame rate), and its caret
-    pub fn typing(&self) -> bool { self.find_on || self.set.city_on || self.fps_on }
-    pub fn blink(&self) -> bool { if self.set.city_on { self.set.city.blink() } else if self.fps_on { self.fps.blink() } else { self.find.blink() } }
+    pub fn typing(&self) -> bool { self.find_on || self.set.city_on || self.fps_on || self.naming.is_some() }
+    pub fn blink(&self) -> bool { if self.set.city_on { self.set.city.blink() } else if self.fps_on { self.fps.blink() } else if self.naming.is_some() { self.name_box.blink() } else { self.find.blink() } }
     // pressed beside everything on the page: what was being typed is saved. True: draw again
-    pub fn blur(&mut self) -> bool { let was = self.typing() || self.catch.take().is_some(); self.find_on = false; self.fps_done(); let a = self.set.leave(); self.later.extend(a); was }
+    pub fn blur(&mut self) -> bool { let was = self.typing() || self.catch.take().is_some(); self.find_on = false; self.fps_done(); self.name_done(); let a = self.set.leave(); self.later.extend(a); was }
     // (each frame another page is drawn: what was typed and not saved yet is sent, Settings opens on its list again)
     pub fn left(&mut self) -> Vec<Action> {
         if self.for_page == "custom" { self.set_section(""); }
@@ -284,6 +287,11 @@ impl Pages {
     // a key while the search box has them: typed text, or the key's name. True: draw again. (Esc empties it, then lets go)
     pub fn find_key(&mut self, text: Option<&str>, key: &str, ctrl: bool, shift: bool) -> bool {
         if self.set.city_on { return match text { Some(t) => { self.set.typed(t); true } None => self.set.key(key, ctrl, shift) }; }
+        if self.naming.is_some() { return match (text, key) {
+            (Some(t), _) => self.name_box.on_char(t) != Did::No,
+            (_, "Enter") => { self.name_done(); true } (_, "Escape") => { self.naming = None; true } // (Esc: as it was)
+            _ => self.name_box.on_key(key, ctrl, shift) != Did::No,
+        }; }
         if self.fps_on { return match (text, key) {
             (Some(t), _) => { let n: String = t.chars().filter(char::is_ascii_digit).collect(); !n.is_empty() && self.fps.on_char(&n) != Did::No }
             (_, "Enter") => { self.fps_done(); true } (_, "Escape") => { self.fps_on = false; true } // (Esc: as it was)
@@ -297,6 +305,7 @@ impl Pages {
     pub fn wheel(&mut self, dy: f32) -> bool { let to = (self.scroll - dy).clamp(0.0, self.scroll_max); if to != self.scroll { crate::anim::nudge("pages.scroll", self.scroll - to); self.scroll = to; return true; } false }
     pub fn press(&mut self) {
         self.catch = None; self.down = self.hover(); self.set.mouse = self.mouse; self.set.press();
+        if self.down != Some(Hit::Name) { self.name_done(); } else if let Some((x, y)) = self.mouse { self.name_box.on_mouse(Mouse::Down, x, y, false); }
         if self.down != Some(Hit::Fps) { self.fps_done(); }
         else if let Some((x, y)) = self.mouse { let first = !self.fps_on; self.fps_on = true; self.fps.on_mouse(Mouse::Down, x, y, false); if first { self.fps.select_all(); } }
         self.find_on = self.down == Some(Hit::Find);
@@ -321,7 +330,7 @@ impl Pages {
     // (first what the press left to save: a number or a place typed)
     pub fn release(&mut self, s: &J) -> Vec<Action> { let mut a = self.set.take_later(); a.extend(std::mem::take(&mut self.later)); a.extend(if self.set.pressed() { self.down = None; self.set.release(s) } else { self.release_in(s) }); a }
     fn release_in(&mut self, s: &J) -> Vec<Action> {
-        self.fps.on_mouse(Mouse::Up, 0.0, 0.0, false);
+        self.fps.on_mouse(Mouse::Up, 0.0, 0.0, false); self.name_box.on_mouse(Mouse::Up, 0.0, 0.0, false);
         if let Some(n) = self.bright.iter().position(|b| b.dragging()) { self.bright[n].on_mouse(Mouse::Up, 0.0); self.down = None; let mut a = std::mem::take(&mut self.later); a.extend(self.bright_save(n)); return a; } // (the brightness let go, anywhere: saved)
         self.find.on_mouse(Mouse::Up, 0.0, 0.0, false);
         let at = self.hover(); let down = self.down.take();
@@ -332,7 +341,7 @@ impl Pages {
             Hit::Pick(key, v) => vec![save(&[(key, J::Str(v))])],
             Hit::Flip(key, id) => vec![save(&[(key, flip(key, id))])], // a switch: an id in the "beta" or "extras" list
             Hit::Slide(_) => vec![],
-            Hit::Find | Hit::Fps => vec![Action::Redraw],
+            Hit::Find | Hit::Fps | Hit::Name => vec![Action::Redraw],
             Hit::Go(n) => { self.trail.push((if self.find.value.trim().is_empty() { self.sect } else { 0 }, self.scroll)); self.sect = n; self.more_on = !self.find.value.trim().is_empty() /* (what was searched for may be under More) */; self.scroll = 0.0; self.sure = None; self.find.set(""); self.find_on = false; vec![Action::Redraw] }
             Hit::Why(why) => vec![Action::Toast(why.into())],
             Hit::Btn(b, n) => match b {
@@ -365,6 +374,7 @@ impl Pages {
                     (a, Some(id)) if b == "pdel" && a != 1 => { self.sure = Some((Hit::Btn("pgone", 0), Instant::now())); self.presets.remove(n); if READY.len() + n < self.ready.len() { self.ready.remove(READY.len() + n); } vec![Action::Ask("p:presets".into(), format!("/preset/{id}/delete"), true), Action::Redraw] } // (two quick clicks count too: with those left out it took a third; gone from the page at once)
                     (a, Some(id)) if a != 1 => { self.sure = None; vec![Action::Dialog("puse".into(), id), Action::Redraw] }
                     (0, _) => vec![], _ => vec![Action::Redraw] },
+                "pname" => { if let Some((id, name)) = self.presets.get(n).cloned() { self.sure = None; self.name_box.set(&name); self.name_box.select_all(); self.name_box.typed_at = Instant::now(); self.naming = Some(id); } vec![Action::Redraw] }
                 "load" => vec![Action::Dialog("theme".into(), String::new())],
                 "tuse" => { self.waiting = None; self.shot = None; vec![Action::Dialog("tuse".into(), String::new()), Action::Redraw] }
                 "tcancel" => { self.waiting = None; self.shot = None; vec![Action::Send("p:none".into(), "/theme/cancel".into(), "{}".into()), Action::Redraw] }

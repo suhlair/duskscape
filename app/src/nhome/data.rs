@@ -19,11 +19,12 @@ impl Home {
         let list: Vec<String> = self.s.get("gameClose").arr().iter().map(|n| n.str().to_lowercase()).filter(|n| !n.is_empty()).collect();
         crate::nnotify::shown(self.has("taskbar") && !self.s.get("barOff").has_str("clock"));
         let auto = self.s.get("barAuto").has_str(&self.page);
-        let v = format!("{}{}{}{auto}{}{}", self.has("taskbar"), self.has("winkey"), self.has("gamemode"), list.join(","), self.s.get("gameProfiles").js());
+        let v = format!("{}{}{}{}{auto}{}{}", self.s.get("searchKey").str(), self.has("taskbar"), self.has("winkey"), self.has("gamemode"), list.join(","), self.s.get("gameProfiles").js());
         if v != self.prefs_sent {
             self.prefs_sent = v;
             crate::profiles::set(&self.s); // (before the Windows key: a game that wants no listener is known first)
             crate::WINKEY.store(self.has("winkey"), std::sync::atomic::Ordering::Relaxed);
+            crate::HOTKEY.store(crate::ncontrols::hot_key(self.s.get("searchKey").str()).map_or(0, |(held, k)| held << 16 | k), std::sync::atomic::Ordering::Relaxed);
             let _ = self.proxy.send_event(Msg::GameMode(self.has("gamemode"), list));
             let _ = self.proxy.send_event(Msg::Taskbar(self.has("taskbar")));
             let _ = self.proxy.send_event(Msg::AutoHide(auto));

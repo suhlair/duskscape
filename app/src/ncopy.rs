@@ -157,6 +157,17 @@ mod tests {
         assert!(on(3840, 2160, 1920, 1080) && on(2560, 1440, 1920, 1080) && on(3840, 2160, 2560, 1440)); assert!(!on(1920, 1080, 1920, 1080) && !on(3840, 2160, 3840, 2160) && !on(1920, 1200, 1920, 1080));
         assert!(on(3840, 2160, 960, 540) && on(1920, 1080, 960, 540) && !on(1280, 720, 640, 360)); // (Size half, and letters everywhere)
     }
+    // making a copy (DUSKSCAPE_VID, a big video of a few seconds) leaves nothing on the graphics card: cargo test --release a_copy_leaves_nothing -- --ignored --nocapture
+    #[test] #[ignore]
+    fn a_copy_leaves_nothing() {
+        let vid = std::env::var("DUSKSCAPE_VID").unwrap().replace('/', "\\"); let part = format!("{}\\duskscape-copy-{}.mp4", std::env::temp_dir().display(), std::process::id()); let j: Job = (vid, 1920, 1080);
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let used = |what: &str| { std::thread::sleep(Duration::from_secs(1)); println!("{what}: {:.1} MB", crate::gfx::used()); crate::gfx::used() }; let first = used("before"); *WANT[0].lock().unwrap() = Some(j.clone());
+        for n in 1..=3 { let k = (j.clone(), part.clone()); std::thread::spawn(move || unsafe { let (j, part) = k;
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
+                let r = copy(&j, &part); let made = crate::gfx::used(); let same = crate::nwall::same(&j.0, &part, j.1, j.2); println!("copied {r:?}, then {made:.1} MB, same {same}, then {:.1} MB", crate::gfx::used()); let _ = MFShutdown(); }).join().unwrap(); used(&format!("copy {n} over")); }
+        let _ = std::fs::remove_file(&part); std::thread::sleep(Duration::from_secs(3)); assert!(used("at rest") < first + 5.0);
+    }
     #[test]
     fn old_copies_go_and_nothing_else() {
         let f = |c: char, part: bool, mb: u64, days: u64| (format!("{}{}-1920x1080.mp4", if part { "part-" } else { "" }, c.to_string().repeat(10)), mb << 20, days * DAY + 5); let id = |v: Option<Vec<String>>| v.map(|v| v.iter().map(|n| n.replace("part-", "").as_bytes()[0] as char).collect::<String>());

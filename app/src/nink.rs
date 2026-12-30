@@ -19,13 +19,13 @@ const ROUND: f64 = 14_400.0; // after four hours of ink it starts over, fading o
 struct Flow { bars: Bars, rate: f32, beat: f32, run: f32, head: f64, time: Option<f64>, at: Option<std::time::Instant> }
 thread_local! { static FLOW: std::cell::RefCell<Flow> = std::cell::RefCell::default(); }
 const SLOW: f32 = 0.3; const LOUD: f32 = 0.45; const HIT: f32 = 4.5; // (times its usual speed)
-// run: how fast the light goes round the album cover, in sides of the cover a second: slow where it is quiet, a bit faster where it is loud and on a beat, still with nothing playing. head: how far round it is, 0..8 (half a side each)
+// run: how fast the light goes round the album cover, in sides of the cover a second: slow where it is quiet, a bit faster where it is loud and on a beat, still with nothing playing. head: how far round it is, 0..16 (half a side each: two rounds of the cover, and the edge light's one round of the screen)
 const ROUND_SLOW: f32 = 0.09; const ROUND_LOUD: f32 = 0.16; const ROUND_HIT: f32 = 0.6;
 impl Flow {
     fn step(&mut self, sound: Option<&[f32]>, dt: f32, edge: bool) -> f32 { // (edge: the edge light, which only swells with the beat: no push, no flash)
         let (to, run) = match sound { Some(b) => { let v = self.bars.step(b, dt) * self.bars.pace(); (SLOW + LOUD * v + if edge { 0.0 } else { HIT * self.bars.jump }, ROUND_SLOW + ROUND_LOUD * v + ROUND_HIT * self.bars.jump) } None => { self.bars.jump = 0.0; (1.0, 0.0) } };
         self.rate += (to - self.rate) * (1.0 - (-dt * if to > self.rate && sound.is_some() && !edge { 25.0 } else { 3.5 }).exp()); // (up over two or three frames, down softly)
-        self.run += (run - self.run) * (1.0 - (-dt * if run > self.run { 9.0 } else { 2.5 }).exp()); self.head = (self.head + (2.0 * self.run * dt) as f64) % 8.0;
+        self.run += (run - self.run) * (1.0 - (-dt * if run > self.run { 9.0 } else { 2.5 }).exp()); self.head = (self.head + (2.0 * self.run * dt) as f64) % 16.0;
         self.beat = if edge { self.beat + (self.bars.jump - self.beat) * (1.0 - (-dt * if self.bars.jump > self.beat { 6.0 } else { 1.8 }).exp()) } else { (self.beat * (-dt * 6.0).exp()).max(self.bars.jump) }; self.rate
     }
 }
@@ -59,14 +59,14 @@ impl Ink {
         if self.bad { return None; }
         let frozen = crate::nhome::FROZEN.load(std::sync::atomic::Ordering::Relaxed);
         let (t, now) = flow(self.time, dt, playing, edge(s)); let t = t % ROUND; if let Some((beat, head)) = now { self.beat = beat; self.head = head; }
-        self.time = Some(t); self.sit(if frozen { 0.0 } else { dt }); if frozen { self.head = (t * 0.35 % 8.0) as f32; self.beat = std::env::var("DUSKSCAPE_BARS_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0); } // (the edge light flares with it)
+        self.time = Some(t); self.sit(if frozen { 0.0 } else { dt }); if frozen { self.head = (t * 0.35 % 16.0) as f32; self.beat = std::env::var("DUSKSCAPE_BARS_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0); } // (the edge light flares with it)
         let to = goal(s, t); let c = self.cols.get_or_insert(to);
         for (a, b) in c.iter_mut().flatten().zip(to.iter().flatten()) { *a += (b - *a) * if dt > 0.0 { (dt * 2.0).min(1.0) } else { 1.0 }; } // (a new song's colour, or another choice: over about a second; at once with no time passing, a paused battery)
         let sc = ((px.1 as f32 / 1.5).clamp(720.0, 1440.0) / px.1.max(1) as f32).min(1.0); // (as the rings: two thirds of the screen's lines, then stretched)
         let size = (((px.0 as f32 * sc) as u32).max(1), ((px.1 as f32 * sc) as u32).max(1));
         if self.gpu.as_ref().map_or(true, |g| g.size != size) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), false, 1) }; self.bad = self.gpu.is_none(); }
-        let c = Consts { size: [size.0 as f32, size.1 as f32], time: t as f32, flow: (t / 4.0).min((ROUND - t) / 4.0).clamp(0.0, 1.0) as f32, chrome: match s.get("wallInk").str() { "bubble" => 4.0, "edge" => 5.0, _ => 3.0 }, beat: self.beat, cols: [c[0], c[1], [0.0; 4]], ..Default::default() };
-        let c = match self.seat { Some([x, y, side, r]) if edge(s) => { let (w, h) = (size.0 as f32, size.1 as f32); Consts { mid: [(2.0 * x - 1.0) * w / h, 1.0 - 2.0 * y], round: side, long: 2.0 * r, lines: self.head, glow: self.lit, ..c } } _ => c }; // (ink.hlsl: seat, half_, corner, head, lit)
+        let c = Consts { size: [size.0 as f32, size.1 as f32], time: t as f32, flow: (t / 4.0).min((ROUND - t) / 4.0).clamp(0.0, 1.0) as f32, chrome: match s.get("wallInk").str() { "bubble" => 4.0, "edge" => 5.0, _ => 3.0 }, beat: self.beat, lines: self.head, cols: [c[0], c[1], [0.0; 4]], ..Default::default() };
+        let c = match self.seat { Some([x, y, side, r]) if edge(s) => { let (w, h) = (size.0 as f32, size.1 as f32); Consts { mid: [(2.0 * x - 1.0) * w / h, 1.0 - 2.0 * y], round: side, long: 2.0 * r, glow: self.lit, ..c } } _ => c }; // (ink.hlsl: seat, half_, corner, head, lit)
         let t0 = std::time::Instant::now(); let b = unsafe { self.gpu.as_ref()?.draw(&c) }; crate::prof("background: moving ink", t0);
         self.low = (cut && b.is_some()).then(|| crate::nwall::Cut::rings(self.low.take(), c, size.0, size.1, crate::nwall::from_bar(s, px, crate::gfx::scale_of(rt))));
         if b.is_none() { self.gpu = None; } // (the graphics card was reset: made again next frame)
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn the_light_goes_round() {
         let dt = 1.0 / 60.0; let mut f = Flow { rate: 1.0, ..Default::default() }; let mut most = 0.0f32;
-        let mut go = |f: &mut Flow, n: usize, beat: bool| { let mut far = 0.0; for i in 0..n { let l = if beat { 0.25 + 0.6 * (-((i % 30) as f32) / 6.0).exp() } else { 0.05 }; let was = f.beat; f.step(Some(&[l; 64]), dt, true); most = most.max((f.beat - was).abs()); far += f.run * dt; assert!((0.0..8.0).contains(&f.head)); } far / (n as f32 * dt) };
+        let mut go = |f: &mut Flow, n: usize, beat: bool| { let mut far = 0.0; for i in 0..n { let l = if beat { 0.25 + 0.6 * (-((i % 30) as f32) / 6.0).exp() } else { 0.05 }; let was = f.beat; f.step(Some(&[l; 64]), dt, true); most = most.max((f.beat - was).abs()); far += f.run * dt; assert!((0.0..16.0).contains(&f.head)); } far / (n as f32 * dt) };
         go(&mut f, 600, true); let loud = go(&mut f, 1200, true); go(&mut f, 600, false); let quiet = go(&mut f, 600, false);
         println!("a round: {:.0}s with a beat, {:.0}s quiet; the edge light's biggest step {most:.3}", 4.0 / loud, 4.0 / quiet);
         assert!(4.0 / loud > 8.0 && 4.0 / loud < 30.0 && quiet > 0.0 && loud > 1.6 * quiet && most < 0.11);

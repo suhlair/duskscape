@@ -219,7 +219,7 @@ impl Home {
                 v
             }
             Menu::Queue => self.queue_list.iter().enumerate().map(|(i, (t, a))| (if self.has("qcovers") { format!("@song {t}\t{a}") } else if a.is_empty() { format!("@note {t}") } else { format!("@note {t}  \u{b7}  {a}") }, format!("{i}\u{1}{t}"))).collect(),   // (the title rides along: the pick finds the same song even if the queue moved meanwhile)
-            Menu::Song => { let mut v = vec![("@heart Add to Liked Songs".to_string(), "like".to_string())]; if self.page == "home" { if !self.bare() { v.push(("@close Hide album cover".into(), "hide:cover".into())); } if !self.sings() { v.push(("@close Hide music player".into(), "hide:music".into())); } v.push(what_shows()); } v } // (right-click on the player: Spotify's own heart, spotify.rs like())
+            Menu::Song => { let mut v = vec![("@heart Add to Liked Songs".to_string(), "like".to_string())]; if self.page == "home" { v.insert(0, (if self.ly.sing && self.has("lyrics") { "@mic Close karaoke" } else { "@mic Karaoke" }.into(), "sing".into())); if !self.bare() { v.push(("@close Hide album cover".into(), "hide:cover".into())); } if !self.sings() { v.push(("@close Hide music player".into(), "hide:music".into())); } v.push(what_shows()); } v } // (right-click on the player: Spotify's own heart, spotify.rs like())
             Menu::Desk => {
                 let mut v = self.desk_lines(self.page == "home");
                 if self.page == "media" && crate::nascii::on(&self.s) { v.insert(8, (if crate::nascii::on_music(&self.s) { "@close Turn off ASCII on this page" } else { "@terminal Turn on ASCII on this page" }.into(), "asciimusic".into())); }
@@ -279,6 +279,13 @@ impl Home {
                 None => {}
             },
             Menu::Tile => { let (what, x) = id.split_once(':').unwrap_or((&id, "")); self.tile_pick(what, x); }
+            Menu::Song if id == "sing" => self.toggle_sing(),
+            Menu::Song if id == "sing:on" => self.sing_on(),
+            Menu::Song if id == "words:once" => self.ly.quiet = true,
+            Menu::Song if id == "words:never" => {
+                let mut l = self.s.get("beta").arr().to_vec(); l.push(J::s("nonowords")); let l = J::Arr(l); self.s = self.s.clone().set("beta", l.clone());
+                self.run_search(vec![crate::npages::save(&[("beta", l)]), crate::nsearch::Action::Toast("Hidden. Settings > Music brings it back".into())]);
+            }
             Menu::Song if id != "like" => { let (what, x) = id.split_once(':').unwrap_or((&id, "")); self.tile_pick(what, x); }
             Menu::Song => { self.menu_at = Instant::now(); net::ask(&self.proxy, ID, "liked", "/media/like".into(), true, 0); }
             Menu::Drop => { if let Some((what, n)) = id.split_once('\n') { let (what, n) = (what.to_string(), n.as_bytes().to_vec()); self.on_net(&what, n); } } // (the page that owns it hears the line's number)

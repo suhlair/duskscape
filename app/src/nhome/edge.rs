@@ -82,7 +82,7 @@ impl Home {
         // ---- the song: a pill, opening into the player while the mouse is on it ----
         if self.edge_off(1) >= 1.0 { SEEK_W.with(|s| s.set(0.0)); } // (not on the screen: once a second is enough, not once per pixel of its bar)
         else if !self.off("music") && self.song.get("title").truthy() {
-            let open = self.seek_drag || self.vol_drag.is_some() || self.editor.on || matches!(self.menu, Some((Menu::Queue, _))) || matches!(hv, Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next | Hit::Seek | Hit::Sing | Hit::Queue | Hit::Mute | Hit::Vol)); // (the queue's list holds it open)
+            let open = self.seek_drag || self.vol_drag.is_some() || self.editor.on || matches!(self.menu, Some((Menu::Queue | Menu::Song, _))) || matches!(hv, Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next | Hit::Seek | Hit::Sing | Hit::Queue | Hit::Mute | Hit::Vol)); // (their menus hold it open)
             let t = crate::anim::to("edge.song", if open { 1.0 } else { 0.0 }, 0.26);
             let mix = |a: f32, b: f32| a + (b - a) * t;
             let (small, big) = ((1.0 - t * 2.5).max(0.0), (t * 2.5 - 1.5).max(0.0)); // (the pill's line fades out before the player's come in)
@@ -128,7 +128,7 @@ impl Home {
                 for (s, right) in [(pos, false), (dur, true)] { if let Some(l) = gfx::line(&f.time, &mmss(s), 100.0, 16.0, 0.0) { gfx::text(rt, &l, if right { lx + lw - l.width } else { lx }, sy + 12.0, a(soft(), big)); } }
                 let (cx, cy) = (lx + lw / 2.0, r.top + 112.0);
                 button(hits, cx - 36.0, cy, 26.0, PREV, Hit::Prev, big); button(hits, cx, cy, 30.0, play, Hit::Toggle, big); button(hits, cx + 36.0, cy, 26.0, NEXT, Hit::Next, big);
-                let mut x = lx + 9.0; for (on, icon, hit) in [(self.has("queue"), QUEUE, Hit::Queue), (self.has("lyrics"), lyrics::MICRO, Hit::Sing)] { if on { button(hits, x, cy, 26.0, icon, hit, big); x += 30.0; } } // (at the left end: the queue and karaoke)
+                let mut x = lx + 9.0; for (on, icon, hit) in [(self.has("queue"), QUEUE, Hit::Queue), (true, lyrics::MICRO, Hit::Sing)] { if on { button(hits, x, cy, 26.0, icon, hit, big); x += 30.0; } } // (at the left end: the queue and karaoke)
                 // the volume, at the right end: the speaker (click: mute) and a short slider
                 let (sw, white) = (64.0, |h: Hit| rgba(255, 255, 255, big * if hv == Some(h) { 1.0 } else { 0.7 })); let sx = lx + lw - sw;
                 let q = part("volicon", "#hero-np .vol-low", "Speaker (mute)", rect(sx - 26.0, cy - 11.0, 22.0, 22.0), 6.0); if big > 0.3 { hits.push((q.vis, Hit::Mute)); }

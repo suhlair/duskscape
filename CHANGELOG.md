@@ -2,6 +2,33 @@
 
 What changed in duskscape., newest first. One plain line per change.
 
+## 1.1.1 (2026-12-30)
+
+### New
+
+- **A search key of your own** (Settings > Search & keys > Search key, off until you pick one): F1 to F11, or a combination such as Alt + Space, opens duskscape.'s search from any program, for a broken Windows key or a keyboard without one. Games whose profile turns the Windows key off, such as Valorant, keep this key too.
+- **A search button on the taskbar** (Settings > Taskbar, off until you switch it on): a magnifying glass that opens search, on every side, size and look of the taskbar.
+- **Press the Windows key twice for Windows' own search:** once opens duskscape.'s search, and once more while it is open closes it and opens Windows' own. To just close ours, press Esc. Over a full-screen game the second press only closes it.
+- **Rename your saved looks:** in Settings > Themes, click the name under a preset, type a new one and press Enter.
+- **"No lyrics for this song" can be hidden:** its x hides it for that song or for good. The switch to bring it back is in Settings > Music.
+
+### Better
+
+- **Less graphics memory while a video plays:** about 28 MB less at 1920x1080. A video at your screen's size is now kept the compact way it is stored and coloured as it is drawn, so it is just as sharp and its colours are a touch truer.
+- **Less graphics memory with a live wallpaper:** it is drawn straight onto the screen instead of into a picture of its own first, about 8 MB less for each 1920x1080 screen. It looks exactly the same.
+- **Less graphics memory with Vibrancy or a brightness over 100:** the screen is changed a quarter at a time instead of copied whole, about 6 MB less at 1920x1080. It looks exactly the same.
+- **Search finds many more Windows settings:** Memory integrity, Firewall, Real-time protection and the other Windows Security pages, restore points, User Account Control, mouse acceleration, page file, Task Scheduler and more. One typing mistake in a word is forgiven when nothing else fits ("memory integirty").
+- **Karaoke is easy to find:** the microphone is always by the music buttons on Home, and right-clicking the song has "Karaoke" at the top. The first click asks whether duskscape. may look the words up online, then it starts. No more going to Settings first.
+- **Karaoke words are easy to read on any background:** a soft dark shade lies behind them, and the lines still to come are brighter.
+- **The Afterglow theme's light travels round the screen:** one long soft glow goes slowly along the edges, faster when the song gets loud or hits a beat, slower when it is quiet, and it stops when the music does. So does the background "Edge light" in any other look.
+- The album cover on the Music page now grows in softly when the song changes, as it does on Home.
+
+### Fixed
+
+- **Arrow keys change pages on the first press:** after minimising a window, or a click on another screen's background, the keyboard could stay with a window that was no longer there, so duskscape. only heard the keys after a few clicks. Now Home gets it by itself, and with any click on the background.
+- **Graphics memory left over after trying backgrounds goes back within seconds:** going through the live wallpapers left about 40 MB behind, which could stay for a minute or longer.
+- "Save as preset" no longer leaves a crash note in Windows' own log: the hidden copy that takes the picture crashed while closing, after the picture was done.
+
 ## 1.1.0 (2026-12-29)
 
 ### New

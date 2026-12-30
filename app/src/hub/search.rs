@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 // Windows settings pages (ms-settings:...): [name, page, words people use for it]. A search finds one when every word typed
 // (leaving out "settings", "open", "windows"...) starts a word of its name or of those words: "display settings",
 // "refresh rate", "monitor" all find Display.
-const SETTINGS_PAGES: [[&str; 3]; 73] = [
+// (one with "://" is a page of Windows Security, by the names Windows' own Settings search uses)
+const SETTINGS_PAGES: [[&str; 3]; 93] = [
     ["Display", "display", "screen monitor resolution scale scaling brightness hdr orientation night multiple displays"], ["Advanced display", "display-advanced", "refresh rate hz hertz monitor screen frequency"],
-    ["Graphics", "display-advancedgraphics", "gpu graphics card preference game performance"], ["Night light", "nightlight", "blue light warm eye strain"],
+    ["Graphics", "display-advancedgraphics", "gpu graphics card preference game performance hardware accelerated scheduling hags vrr variable refresh windowed"], ["Night light", "nightlight", "blue light warm eye strain"],
     ["Sound", "sound", "audio volume speakers headphones output input microphone"], ["Sound devices", "sound-devices", "audio speakers headphones microphone devices"],
     ["Volume mixer", "apps-volume", "audio app volume sound mixer"], ["Notifications", "notifications", "alerts banners do not disturb focus"],
     ["Focus", "quiethours", "do not disturb focus assist quiet hours"], ["Power and battery", "powersleep", "sleep power plan battery screen off energy shutdown"],
@@ -49,10 +50,20 @@ const SETTINGS_PAGES: [[&str; 3]; 73] = [
     ["Remote Desktop", "remotedesktop", "remote desktop rdp"], ["Nearby sharing", "crossdevice", "nearby share sharing"],
     ["Projecting to this PC", "project", "cast project miracast"], ["About this PC", "about", "pc name specs system info rename computer"],
     ["Windows Security", "windowsdefender", "antivirus defender virus security firewall"], ["Troubleshoot", "troubleshoot", "fix problems troubleshooter"],
+    ["Memory integrity", "windowsdefender://coreisolation", "core isolation hvci memory integrity virtualization vbs kernel protection"], ["Virus and threat protection", "windowsdefender://threat", "antivirus defender virus malware scan"],
+    ["Real-time protection", "windowsdefender://threatsettings", "real time realtime protection tamper exclusions defender off antivirus"], ["Ransomware protection", "windowsdefender://ransomwareprotection", "controlled folder access ransomware"],
+    ["Firewall", "windowsdefender://network", "firewall network protection"], ["App and browser control", "windowsdefender://appbrowser", "smartscreen reputation"],
+    ["Potentially unwanted apps", "windowsdefender://smartscreenpua", "smartscreen pua blocking downloads"], ["Smart App Control", "windowsdefender://smartapp", "smart app control"],
+    ["Exploit protection", "windowsdefender://exploitprotection", "exploit mitigation dep aslr cfg"], ["Device security", "windowsdefender://devicesecurity", "secure boot core isolation tpm"],
+    ["Security processor", "windowsdefender://securityprocessor", "tpm trusted platform module"], ["Account protection", "windowsdefender://accountprotection", "dynamic lock hello"],
+    ["Device encryption", "deviceencryption", "bitlocker encrypt drive"], ["Visual effects", "easeofaccess-visualeffects", "transparency animations effects scrollbars"],
+    ["Mouse pointer and touch", "easeofaccess-mousepointer", "cursor size colour color pointer"], ["Contrast themes", "easeofaccess-highcontrast", "high contrast"],
+    ["Accessibility keyboard", "easeofaccess-keyboard", "sticky keys filter keys toggle on-screen print screen"], ["Other users", "otherusers", "add account user family guest"],
+    ["Passkeys", "savedpasskeys", "passkey saved"], ["Windows Insider", "windowsinsider", "insider beta dev preview"],
     ["Settings", "", "settings"],
 ];
 // Windows' own tools (opened as files, so Windows uses its usual program for each): [name, file under the Windows folder, words]
-const TOOLS: [[&str; 3]; 13] = [
+const TOOLS: [[&str; 3]; 25] = [
     ["Control Panel", "\\System32\\control.exe", "control panel classic"], ["Device Manager", "\\System32\\devmgmt.msc", "device manager drivers hardware"],
     ["Disk Management", "\\System32\\diskmgmt.msc", "disk management partition format drive"], ["Services", "\\System32\\services.msc", "services"],
     ["Event Viewer", "\\System32\\eventvwr.msc", "event viewer logs errors"], ["System Information", "\\System32\\msinfo32.exe", "system information specs hardware msinfo"],
@@ -60,6 +71,12 @@ const TOOLS: [[&str; 3]; 13] = [
     ["Power options", "\\System32\\powercfg.cpl", "power plan options classic"], ["Programs and Features", "\\System32\\appwiz.cpl", "uninstall programs features classic"],
     ["Registry Editor", "\\regedit.exe", "registry regedit"], ["Resource Monitor", "\\System32\\resmon.exe", "resource monitor"],
     ["Disk Cleanup", "\\System32\\cleanmgr.exe", "disk cleanup clean temp"],
+    ["Mouse properties", "\\System32\\main.cpl", "mouse acceleration enhance pointer precision speed classic"], ["Create a restore point", "\\System32\\SystemPropertiesProtection.exe", "system restore point protection"],
+    ["System Restore", "\\System32\\rstrui.exe", "restore undo earlier"], ["Advanced system settings", "\\System32\\SystemPropertiesAdvanced.exe", "advanced environment variables path system properties startup"],
+    ["Performance options", "\\System32\\SystemPropertiesPerformance.exe", "visual effects virtual memory page file pagefile performance"], ["User Account Control", "\\System32\\UserAccountControlSettings.exe", "uac admin prompt user account control"],
+    ["Windows Memory Diagnostic", "\\System32\\mdsched.exe", "ram memory test check diagnostic"], ["Defragment and optimise drives", "\\System32\\dfrgui.exe", "defrag optimize trim ssd drives"],
+    ["Windows features", "\\System32\\OptionalFeatures.exe", "turn features on off hyper-v hyperv wsl sandbox"], ["Task Scheduler", "\\System32\\taskschd.msc", "task scheduler scheduled tasks"],
+    ["Game controllers", "\\System32\\joy.cpl", "controller joystick gamepad"], ["Firewall rules", "\\System32\\WF.msc", "firewall advanced security inbound outbound rules ports"],
 ];
 // Typed like Windows' Run box (Win+R): a program's own name, "regedit", "cmd", "services.msc", "dxdiag", finds that
 // program (in Windows' folders, then the PATH) and puts it first, under its proper name when it has one here.
@@ -109,10 +126,20 @@ fn run_command(q: &str) -> Option<Found> {
     None
 }
 // How well a settings page or tool fits what was typed: 0 = its name starts the same, 1 = every word found, -1 = no.
-fn fits(q_words: &[&str], name: &str, words: &str) -> i32 {
+fn fits(q_words: &[&str], name: &str, words: &str) -> i32 { fits_by(q_words, name, words, |h, w| h.starts_with(w)) }
+// (nothing fits: one slip a word is forgiven, "integirty")
+fn fits_near(q_words: &[&str], name: &str, words: &str) -> i32 { fits_by(q_words, name, words, |h, w| h.starts_with(w) || near(h, w)) }
+// w, 5 letters or more, is the start of h with one letter wrong, missing, too many, or two swapped
+fn near(h: &str, w: &str) -> bool {
+    let (h, w): (Vec<char>, Vec<char>) = (h.chars().collect(), w.chars().collect()); if w.len() < 5 { return false; }
+    let i = h.iter().zip(&w).take_while(|(a, b)| a == b).count(); if i == w.len() { return true; }
+    let rest = |a: usize, b: usize| h.get(a..).is_some_and(|h| h.starts_with(w.get(b..).unwrap_or(&[])));
+    rest(i + 1, i + 1) && i < h.len() || rest(i + 1, i) || rest(i, i + 1) || i + 1 < h.len() && i + 1 < w.len() && h[i] == w[i + 1] && h[i + 1] == w[i] && rest(i + 2, i + 2)
+}
+fn fits_by(q_words: &[&str], name: &str, words: &str, same: fn(&str, &str) -> bool) -> i32 {
     if q_words.is_empty() { return -1; }
     let (hay, name) = (format!("{name} {words}").to_lowercase(), name.to_lowercase());
-    if !q_words.iter().all(|w| hay.split(|c: char| c.is_whitespace() || c == '-').any(|h| h.starts_with(w))) { return -1; }
+    if !q_words.iter().all(|w| hay.split(|c: char| c.is_whitespace() || c == '-').any(|h| same(h, w))) { return -1; }
     if name.starts_with(&q_words.join(" ")) || name.starts_with(q_words[0]) { 0 } else { 1 }
 }
 
@@ -199,18 +226,19 @@ pub fn search(q: &str) -> J {
     let (start_apps, no_admin) = { let h = st(); (h.start_apps.clone(), h.no_admin.clone()) };
     let words: Vec<&str> = low.split_whitespace().collect();
     // apps: starts with what was typed, then every typed word starts a word of the name ("vs code"), then the text anywhere in it
+    let (q_words, wants_settings): (Vec<&str>, bool) = (words.iter().filter(|w| !FILLER.contains(w)).cloned().collect(), words.iter().any(|w| w.starts_with("setting")));
+    let want: &[&str] = if !q_words.is_empty() { &q_words } else if wants_settings { &["settings"] } else { &[] };
+    let score = |fits: fn(&[&str], &str, &str) -> i32| { let mut l: Vec<(i32, usize, bool, &[&str; 3])> = SETTINGS_PAGES.iter().map(|p| (false, p)).chain(TOOLS.iter().map(|p| (true, p))).enumerate().map(|(n, (tool, p))| (fits(want, p[0], p[2]), n, tool, p)).filter(|x| x.0 >= 0).collect(); l.sort_by_key(|x| (x.0, x.1)); l };
     let mut hits: Vec<(usize, usize)> = start_apps.iter().enumerate().filter_map(|(i, a)| { let n = a.0.to_lowercase();
         let r = if n.starts_with(&low) { 0 } else if fits(&words, &a.0, "") >= 0 { 1 } else { 2 };
         Some((r * 1000 + if r == 2 { n.find(&low)?.min(999) } else { 0 }, i)) }).collect();
     hits.sort_by_key(|h| h.0);
-    let mut apps: Vec<Found> = hits.iter().take(6).map(|(_, i)| { let a = &start_apps[*i];
-        Found { group: "app", name: a.0.clone(), sub: "App".into(), target: format!("shell:AppsFolder\\{}", a.1), path: None, app_index: Some(*i), admin: can_admin(&a.1, &no_admin), where_: games::where_of(&a.1) } }).collect();
-    let (q_words, wants_settings): (Vec<&str>, bool) = (words.iter().filter(|w| !FILLER.contains(w)).cloned().collect(), words.iter().any(|w| w.starts_with("setting")));
-    let want: &[&str] = if !q_words.is_empty() { &q_words } else if wants_settings { &["settings"] } else { &[] };
-    let mut scored: Vec<(i32, usize, bool, &[&str; 3])> = SETTINGS_PAGES.iter().map(|p| (false, p)).chain(TOOLS.iter().map(|p| (true, p))).enumerate().map(|(n, (tool, p))| (fits(want, p[0], p[2]), n, tool, p)).filter(|x| x.0 >= 0).collect();
-    scored.sort_by_key(|x| (x.0, x.1));
-    let mut pages: Vec<Found> = scored.iter().take(5).map(|(_, _, tool, p)| Found { group: "setting", name: p[0].into(), sub: if *tool { "Windows tool" } else { "Windows setting" }.into(),
-        target: if *tool { format!("{}{}", sys(), p[1]) } else { format!("ms-settings:{}", p[1]) }, path: None, admin: false, where_: None, app_index: None }).collect();
+    let app = |i: usize| { let a = &start_apps[i];
+        Found { group: "app", name: a.0.clone(), sub: "App".into(), target: format!("shell:AppsFolder\\{}", a.1), path: None, app_index: Some(i), admin: can_admin(&a.1, &no_admin), where_: games::where_of(&a.1) } };
+    let mut apps: Vec<Found> = hits.iter().take(6).map(|h| app(h.1)).collect();
+    let page = |(_, _, tool, p): &(i32, usize, bool, &[&str; 3])| Found { group: "setting", name: p[0].into(), sub: if *tool { "Windows tool" } else { "Windows setting" }.into(),
+        target: if *tool { format!("{}{}", sys(), p[1]) } else if p[1].contains("://") { p[1].into() } else { format!("ms-settings:{}", p[1]) }, path: None, admin: false, where_: None, app_index: None };
+    let mut pages: Vec<Found> = score(fits).iter().take(5).map(page).collect();
     // the program typed by its own name (Run box): first of all; the same thing again lower down left out
     let run = run_command(js_trim(q));
     if let Some(run) = &run {
@@ -221,11 +249,13 @@ pub fn search(q: &str) -> J {
     let r = if js_trim(q).chars().count() < 2 { J::Obj(vec![]) } else { ask(&[("cmd", J::s("find")), ("q", J::s(q))]) };   // one letter would only wake the file index for nothing
     let mut links: Vec<(String, String)> = vec![];
     let app_names: Vec<String> = apps.iter().map(|a| a.name.to_lowercase()).collect();
-    let files = r.get("files").arr().iter().filter(|f| !repeated(f.get("name").str(), f.get("link").str(), &app_names, &mut links)).filter(|f| f.get("path").truthy() && !run.as_ref().is_some_and(|run| f.get("path").str().to_lowercase() == run.target.to_lowercase())).map(|f| {
+    let files: Vec<Found> = r.get("files").arr().iter().filter(|f| !repeated(f.get("name").str(), f.get("link").str(), &app_names, &mut links)).filter(|f| f.get("path").truthy() && !run.as_ref().is_some_and(|run| f.get("path").str().to_lowercase() == run.target.to_lowercase())).map(|f| {
         let p = f.get("path").str().to_string();
         Found { group: "file", name: f.get("name").str().into(), sub: if f.get("folder").truthy() { "Folder".into() } else if f.get("type").truthy() { kind_of(f.get("name").str(), f.get("type").str()) } else { "File".into() },
             admin: [".exe", ".bat", ".cmd", ".lnk"].iter().any(|x| ends_ci(&p, x)), where_: Some(p.clone()), path: Some(p.clone()), target: p, app_index: None } // (not .msi or .ps1: Windows has no "runas" for those)
-    });
+    }).collect();
+    // nothing at all: one typing slip a word forgiven (never before a file: a folder "Games" is not a slip for "game")
+    if apps.is_empty() && pages.is_empty() && files.is_empty() { apps = start_apps.iter().enumerate().filter(|(_, a)| fits_near(&words, &a.0, "") >= 0).take(6).map(|(i, _)| app(i)).collect(); pages = score(fits_near).iter().take(5).map(page).collect(); }
     // asked for settings ("display settings"): those first; otherwise apps, then settings, then files
     let list: Vec<Found> = if wants_settings { pages.into_iter().chain(apps).chain(files).collect() } else { apps.into_iter().chain(pages).chain(files).collect() };
     let results = J::Arr(list.iter().enumerate().map(|(i, x)| {
@@ -277,6 +307,9 @@ mod tests {
     #[test]
     fn settings_pages_and_run_names() {
         assert_eq!([fits(&["display"], "Display", "screen monitor"), fits(&["refresh", "rate"], "Advanced display", "refresh rate hz"), fits(&["monitor"], "Display", "screen monitor"), fits(&["zzz"], "Display", "screen"), fits(&[], "Display", "")], [0, 1, 1, -1, -1]);
+        let first = |q: &[&str], f: fn(&[&str], &str, &str) -> i32| SETTINGS_PAGES.iter().chain(&TOOLS).filter(|p| f(q, p[0], p[2]) >= 0).min_by_key(|p| f(q, p[0], p[2])).map(|p| p[0]);
+        assert_eq!([first(&["memory", "integrity"], fits), first(&["core", "isolation"], fits), first(&["memory", "integirty"], fits), first(&["memory", "integirty"], fits_near), first(&["restore", "point"], fits), first(&["hags"], fits)], [Some("Memory integrity"), Some("Memory integrity"), None, Some("Memory integrity"), Some("Create a restore point"), Some("Graphics")]);
+        for (h, w, yes) in [("integrity", "integrty", true), ("integrity", "inntegrity", true), ("integrity", "integrety", true), ("bluetooth", "blutoo", true), ("display", "displayy", true), ("display", "dsiplya", false), ("sound", "soun", false), ("sound", "mouse", false)] { assert_eq!(near(h, w), yes, "{h} {w}"); }
         assert_eq!(fits(&["wi"], "Wi-Fi", "wifi wireless"), 0); assert_eq!(fits(&["fi"], "Wi-Fi", ""), 1);
         assert_eq!([extname("services.msc"), extname("cmd"), extname(".x"), extname("a.b.c")], [".msc", "", "", ".c"]);
         let cmd = run_command("cmd").expect("cmd is on every Windows PC");

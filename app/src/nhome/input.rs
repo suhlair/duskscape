@@ -281,7 +281,7 @@ impl Home {
                     }
                     (ElementState::Released, MouseButton::Right) => match at {
                         Some(Hit::Vol) | Some(Hit::Mute) => { let _ = self.proxy.send_event(Msg::Mixer); } // each program's volume (npop.rs, as on the taskbar)
-                        Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next | Hit::Seek | Hit::Queue) => self.open_menu(Menu::Song), // the song playing: Add to Liked Songs
+                        Some(Hit::Cover | Hit::Prev | Hit::Toggle | Hit::Next | Hit::Seek | Hit::Queue | Hit::Sing) => self.open_menu(Menu::Song), // the song playing: karaoke, Add to Liked Songs
                         Some(Hit::LibGame(i)) => { // the game's menu, as games.js gameMenu: cover picture, usual picture, folder (Steam), remove (added ones)
                             if let Some(g) = self.lib_games().get(i) {
                                 let mut l = vec![("Choose cover picture\u{2026}".to_string(), format!("cover:{}", g.id))];
@@ -325,7 +325,9 @@ impl Home {
                     return;
                 }
                 if self.page == "custom" && self.pages.catching() { // Settings > Search & keys > Page keys: the next key pressed is the one for that page
-                    let a = self.pages.catch_key(crate::ncontrols::combo(&key, ctrl, shift, self.mods.alt_key()), &key, &self.s); return self.run_search(a);
+                    let digit = format!("{:?}", event.physical_key).strip_prefix("Digit").filter(|_| shift && !(ctrl && self.mods.alt_key()) && self.pages.catch == Some(crate::npages::SEARCH_KEY)).map(str::to_string); // (Ctrl + Shift + 1 arrives as "!")
+                    let made = if self.pages.catch == Some(crate::npages::SEARCH_KEY) { crate::ncontrols::search_combo } else { crate::ncontrols::combo };
+                    let a = self.pages.catch_key(if self.mods.super_key() { None } else { made(digit.as_deref().unwrap_or(&key), ctrl, shift, self.mods.alt_key()) }, &key, &self.s); return self.run_search(a);
                 }
                 if matches!(self.page.as_str(), "custom" | "tweaks") && self.pages.typing() { // Settings' or Tweaks' search box has the keys
                     let text = event.text.filter(|t| !(ctrl && !self.mods.alt_key()) && !t.is_empty() && !t.chars().any(char::is_control));
@@ -477,6 +479,7 @@ impl Home {
             Hit::Mic => self.open_menu(Menu::Mic),
             Hit::Queue => { self.menu_at = Instant::now(); net::ask(&self.proxy, ID, "qmenu", "/queue".into(), false, 0); } // (a full read: it opens Spotify's Queue panel if it is shut, as the page did)
             Hit::Sing => self.toggle_sing(),
+            Hit::NoWords => self.show_menu(Menu::Song, vec![("Hide for this song".into(), "words:once".into()), ("Never show this".into(), "words:never".into())]),
             Hit::Lyric(n) => self.sing_to(n),
             Hit::Cover => { if let Some(i) = self.home.get("pages").arr().iter().position(|p| p.at(0).str() == "media") { self.click(Hit::Page(i), -1.0, -1.0); } } // (music.js: the cover opens the Music page)
             // the System page's buttons: the closer looks (nsheet.rs), "Delete for good? Click again"

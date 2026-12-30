@@ -1,7 +1,7 @@
 // The moving ink (nink.rs), a background of its own: drops of ink pulled into threads by water, or pools of ink with bubbles.
 cbuffer C : register(b0) {                // (the same fields as rings.hlsl's: both are sent the same way)
   float2 size; float time; float fade;    // picture size in pixels; seconds; 0..1, how much of the ink shows
-  float beat; float kind; float head; float lit; // beat: the hit ringing now, 0..1 (the edge light); kind: 3 in water, 4 bubbles, 5 the edge light. The light round the album cover: head, how far round its middle is (0..8, half a side each), lit, how much of it shows
+  float beat; float kind; float head; float lit; // beat: the hit ringing now, 0..1 (the edge light); kind: 3 in water, 4 bubbles, 5 the edge light. The light round the album cover: head, how far round its middle is (0..16, half a side each: two rounds of the cover, one of the screen's edge light), lit, how much of it shows
   float2 seat; float half_; float corner;   // the cover: its middle, half its side, its corners' radius
   float4 main_, second, none;             // the main ink and the second one
   float4 bars[10];
@@ -100,8 +100,11 @@ float3 pour(float3 c, float2 p, float k, float d, float3 tint) {
 float3 rim(float2 p, float wide) {
   float2 q = float2(wide, 1) - abs(p); float r = .03; float2 k = max(r - q, 0);
   float d = max(min(max(q.x, r), max(q.y, r)) - length(k), 0); // (how far in from the border, its corners rounded)
-  float2 u = normalize(p / float2(wide, 1) + 1e-5); float t = time * .22; // (a place on the border is a direction: no seam where it closes)
+  float2 e = p / float2(wide, 1); e /= max(max(abs(e.x), abs(e.y)), 1e-4); // (the place on the border it belongs to, clockwise from the top left corner, as part of the whole way round)
+  float on = (e.y > .9999 ? (1 + e.x) * wide : e.x > .9999 ? 2 * wide + 1 - e.y : e.y < -.9999 ? 2 * wide + 2 + (1 - e.x) * wide : 4 * wide + 3 + e.y) / (4 * wide + 4);
+  float2 u; sincos((on - head / 16) * 6.28318, u.y, u.x); float t = time * .10; // (as a direction, no seam where it closes; it turns with the song, and all of the light goes round with it)
   float run = noise(u * 1.7 + float2(t, -t * .7)) * .65 + noise(u * 3.1 - float2(t * 1.3, t) + 9) * .35; run = smoothstep(.28, .78, run);
+  float glow = .5 + .5 * u.x; glow *= glow; run = run * (.22 + .50 * glow) + .55 * glow * glow; // (one long glow, brightest in its middle, the rest of the border faint)
   float far = .013 + .020 * run + .018 * beat * (.35 + run), lit = .07 + .62 * run + .16 * beat; // (softer than the light round the cover)
   float wisp = .72 + .56 * noise(float2(dot(u, float2(3, 5)) * 2.3 + t * 2, d * 9 - time * .35));
   float3 c = lerp(main_.rgb, second.rgb, smoothstep(.30, .72, noise(u * 1.3 + float2(-t * .8, t * .5) + 4)));

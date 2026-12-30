@@ -11,7 +11,7 @@ pub(super) const MICRO: &str = "M12 3a3.500 3.500 0 0 0-3.500 3.500v5a3.500 3.50
 pub struct Said { t: f32, e: f32, words: Vec<(f32, f32, String, bool)> } // one line: from, to, and its words' from and to, and whether a space follows
 struct Row { line: usize, words: std::ops::Range<usize>, xs: Vec<f32>, w: f32, y: f32 } // a line cut to the width: which words, where each starts, and how far down it is
 #[derive(Default)]
-pub struct Lyrics { pub(super) key: String, lines: Vec<Said>, asked: bool, late: Option<Instant>, tries: u8, rows: Vec<Row>, rows_for: (u32, u32, u32), pub sing: bool, on: bool, with: bool, up: f32, dur: f64, pub(super) again: u8 } // (dur: the song's length when they were asked for; again: how often it changed since)
+pub struct Lyrics { pub(super) key: String, lines: Vec<Said>, asked: bool, late: Option<Instant>, tries: u8, rows: Vec<Row>, rows_for: (u32, u32, u32), pub sing: bool, pub(super) quiet: bool, on: bool, with: bool, up: f32, dur: f64, pub(super) again: u8 } // (quiet: "No lyrics" hidden for this song; dur: the song's length when they were asked for; again: how often it changed since)
 #[derive(Default)]
 pub struct Glitch { hit: f32, bars: crate::nrings::Bars, at: Option<Instant>, tick: u32, pub(super) pics: std::cell::RefCell<Option<(String, [ID2D1Bitmap; 3])>> }
 
@@ -62,8 +62,13 @@ impl Home {
     fn song_key(&self) -> String { format!("{}\n{}", self.song.get("title").str(), self.song.get("artist").str()) }
     fn sung_at(&self) -> f32 { (self.song.get("pos").num() + if self.song.get("playing").truthy() { self.song_at.elapsed().as_secs_f64() } else { 0.0 }) as f32 }
     pub(super) fn toggle_sing(&mut self) {
-        if !self.has("lyrics") { self.toast = Some(("Turn on Lyrics in Settings > Music first".into(), Instant::now())); return self.window.request_redraw(); } // (it goes online: only once chosen)
+        if !self.has("lyrics") { return self.show_menu(Menu::Song, vec![("The words come from LRCLIB, a free lyrics site.".into(), String::new()), ("It is sent the song's name and artist.".into(), String::new()), ("@mic Turn on lyrics".into(), "sing:on".into())]); } // (it goes online: only once chosen)
         self.ly.sing = !self.ly.sing; self.ly.rows.clear(); self.fade.ask(0.35); self.window.request_redraw(); }
+    // "Turn on lyrics" under the microphone: the extra, and karaoke at once
+    pub(super) fn sing_on(&mut self) {
+        let mut l = self.s.get("extras").arr().to_vec(); if !self.has("lyrics") { l.push(J::s("lyrics")); } let l = J::Arr(l);
+        self.s = self.s.clone().set("extras", l.clone()); self.run_search(vec![crate::npages::save(&[("extras", l)])]); self.ly.sing = false; self.toggle_sing();
+    }
     // the hub's answer; empty: LRCLIB could not be asked
     pub(super) fn lyrics_in(&mut self, body: &[u8]) {
         if self.ly.late.is_some() { return; } // (about to be asked again: this is the answer from before that)
@@ -192,7 +197,7 @@ impl Home {
         let tf = made(&f.time, f.time.weight, 13.0 * z); for (t, right) in [(pos, false), (dur, true)] { if let Some(l) = gfx::line(&tf, &mmss(t), 100.0, 18.0 * z, 0.0) { gfx::text(rt, &l, if right { bx + bw + 12.0 } else { bx - 12.0 - l.width }, sy - 9.0 * z, a(soft(), on)); } }
         let mid = by + 118.0 * z; let playing = !none && self.song.get("playing").truthy();
         let mut btns = vec![(cx - 58.0 * z, 40.0 * z, PREV, Hit::Prev), (cx, 52.0 * z, if playing { PAUSE } else { PLAY }, Hit::Toggle), (cx + 58.0 * z, 40.0 * z, NEXT, Hit::Next)];
-        if self.has("lyrics") || self.focus() { btns.push((cx + 112.0 * z, 34.0 * z, MICRO, Hit::Sing)); }
+        btns.push((cx + 112.0 * z, 34.0 * z, MICRO, Hit::Sing));
         for (x, d, icon, hit) in btns {
             let r = sn(rect(x - d / 2.0, mid - d / 2.0 + fr.lift(hit), d, d)); hits.push((r, hit)); let over = hv == Some(hit);
             if hit == Hit::Toggle { gfx::fill(rt, r, d / 2.0, a(acc, on)); } else if hit != Hit::Sing || over { gfx::fill(rt, r, d / 2.0, a(hex(if over { "#ffffff26" } else { "#ffffff14" }, 1.0), on)); }
@@ -202,9 +207,13 @@ impl Home {
         let white = gfx::c_text();
         if karaoke {
             let (x0, room, y0, y1) = (w * 0.5, w * 0.5 - 90.0 * z, top + 8.0, ph - 12.0);
+            let never = self.beta("nonowords"); if self.ly.lines.is_empty() && (none || never || self.ly.quiet && !self.ly.asked) { fr.shift(0.0, 0.0); return; } // (nothing to say)
+            gfx::shade_right(rt, rect(x0 - 170.0 * z, 0.0, w - x0 + 170.0 * z, h), rgba(0, 0, 0, 0.66), 0.22); // (the words stay readable on any picture)
             if self.ly.lines.is_empty() {
-                let s = if none { "" } else if self.ly.asked { "Looking for the words\u{2026}" } else { "No lyrics for this song" };
-                if let Some(l) = gfx::line(&made(&f.body, 600, 28.0 * z), s, room, 40.0 * z, 0.0) { gfx::text(rt, &l, x0, (y0 + y1) / 2.0 - 20.0 * z, a(white, 0.5)); } fr.shift(0.0, 0.0); return;
+                let s = if self.ly.asked { "Looking for the words\u{2026}" } else { "No lyrics for this song" };
+                if let Some(l) = gfx::line(&made(&f.body, 600, 28.0 * z), s, room, 40.0 * z, 0.0) { gfx::text(rt, &l, x0, (y0 + y1) / 2.0 - 20.0 * z, a(white, 0.6));
+                    if !self.ly.asked { let d = 32.0 * z; let b = sn(rect(x0 + l.width + 12.0 * z, (y0 + y1) / 2.0 - d / 2.0 + 2.0 * z, d, d)); hits.push((b, Hit::NoWords)); let over = hv == Some(Hit::NoWords); // (its x: hide it)
+                        if over { gfx::fill(rt, b, d / 2.0, hex("#ffffff26", 1.0)); } gfx::svg_stroke(rt, "M6 6l12 12M18 6 6 18", b.left + 7.0 * z, b.top + 7.0 * z, 18.0 * z, 2.0, a(white, if over { 1.0 } else { 0.6 })); } } fr.shift(0.0, 0.0); return;
             }
             let font = made(&f.body, 700, 38.0 * z); let lh = 48.0 * z; self.cut_rows(&font, room, lh, 22.0 * z);
             let cur = line_at(&self.ly.lines, p); let first = self.ly.rows.iter().find(|r| r.line == cur.unwrap_or(0)).map_or(0.0, |r| r.y);
@@ -216,7 +225,7 @@ impl Home {
                 let edge = ((y - y0) / 90.0).clamp(0.0, 1.0).min(((y1 - y - lh) / 160.0).clamp(0.0, 1.0)); // (fading out towards both ends)
                 let area = rect(x0 - 14.0, y - 4.0, r.w + 28.0, lh + 8.0); let over = hv == Some(Hit::Lyric(r.line)); if edge > 0.2 { hits.push((D2D_RECT_F { top: area.top.max(y0), bottom: area.bottom.min(y1), ..area }, Hit::Lyric(r.line))); }
                 let live = cur == Some(r.line); let past = cur.is_some_and(|c| r.line < c);
-                let dim = edge * if over { 0.75 } else if live { 0.42 } else if past { 0.26 } else { 0.36 };
+                let dim = edge * if over { 0.85 } else if live { 0.55 } else if past { 0.4 } else { 0.55 };
                 for (i, x) in r.words.clone().zip(&r.xs) {
                     let (s, e, word, _) = &self.ly.lines[r.line].words[i]; let Some(l) = gfx::line(&font, word, 4000.0, lh, 0.0) else { continue };
                     let done = if live { ((p - s) / (e - s).clamp(0.08, 0.9)).clamp(0.0, 1.0) } else { 0.0 }; // (how much of the word is sung)

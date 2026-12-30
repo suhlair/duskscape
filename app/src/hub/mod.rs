@@ -404,8 +404,9 @@ mod tests {
         assert_eq!((l.get("presets").arr().len(), l.get("presets").at(0).get("name").str()), (1, "My look 1"));
         assert!(!post("/theme/reset", String::new()) && !theme(format!(r##"{{"duskscapeTheme":1,"accent":"#abcdef","wallpaper":{{"type":"image/png","data":"{PNG}"}},"decor":[]}}"##)) && !post("/theme/forget", String::new()));
         assert!(look() != mine && std::fs::read(super::data("wallpaper.img")).unwrap() != b"my picture");
+        assert_eq!(ask(false, &format!("/preset/{id}/name"), br#"{"name":" Rainy \u0001night "}"#).get("presets").at(0).get("name").str(), "Rainy night"); assert!(!ask(false, &format!("/preset/{id}/name"), br#"{"name":"  "}"#).get("bad").str().is_empty()); // (renamed; the look in it, below, is the same)
         assert!(!post(&format!("/preset/{id}/use"), String::new()) && look() == mine && std::fs::read(super::data("wallpaper.img")).unwrap() == b"my picture");
-        assert_eq!(ask(false, "/preset/save", b"").get("presets").at(1).get("name").str(), "My look 2");
+        assert_eq!(ask(false, "/preset/save", b"").get("presets").at(1).get("name").str(), "My look 1");
         assert!(ask(false, &format!("/preset/{id}/delete"), b"").get("presets").arr().len() == 1 && post(&format!("/preset/{id}/use"), String::new()));
         ask(false, &format!("/preset/{id}/shot"), &[0xff, 0xd8, 0xff, 1]); assert!(!super::util::exists(&pic)); // (a picture that comes after its preset was deleted stays nowhere)
         // ...and with its video, though the file it was chosen from is gone; the copy goes with the preset, but not from under the screen
