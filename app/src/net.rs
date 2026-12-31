@@ -8,6 +8,8 @@ pub fn port() -> u16 { static PORT: std::sync::OnceLock<u16> = std::sync::OnceLo
 
 pub fn fetch(path: &str, post: bool) -> Option<Vec<u8>> { send(path, post, "") }
 pub fn send(path: &str, post: bool, body: &str) -> Option<Vec<u8>> { request(if post { "POST" } else { "GET" }, path, "", body.as_bytes(), patience(path)) }
+// (asked while a window draws: only for something the hub just reads from its folder)
+pub fn quick(path: &str) -> Option<Vec<u8>> { request("GET", path, "", b"", 1) }
 fn patience(path: &str) -> u64 {
     // (the walk through C: for "View storage" can take a minute or more the first time; a tweak waits on Windows' admin prompt and app removals one by one: 20s said "Couldn't confirm" for changes that were made; adding a game makes its icon first, and so does bringing the old desktop over; Windows may ask about a file too big for the Recycle Bin)
     if path.starts_with("/setup") || path == "/desktop/import" || path.starts_with("/scanitem/") { 600 } else if path.starts_with("/storage") || path.starts_with("/backup") || path.starts_with("/bin/empty") || path.starts_with("/temp/clear") || path.starts_with("/game/add") || path.starts_with("/preset/") || path == "/desktop" { 150 } else if path.starts_with("/scan/") || path.starts_with("/tweaks/") { 3600 } else { 20 }
@@ -48,11 +50,32 @@ fn ask_for(method: &str, path: &str, ctype: &str, body: &mut dyn Read, len: u64,
 // to: which window wants it (its monitor number), what: a short name the window understands.
 pub fn ask(proxy: &tao::event_loop::EventLoopProxy<crate::Msg>, to: usize, what: &str, path: String, post: bool, wait_ms: u64) {
     let (proxy, what) = (proxy.clone(), what.to_string());
-    std::thread::spawn(move || {
+    helper(Box::new(move || {
         if wait_ms > 0 { std::thread::sleep(std::time::Duration::from_millis(wait_ms)); }
         let body = fetch(&path, post);
         let _ = proxy.send_event(crate::Msg::Net(to, what, body.unwrap_or_default()));
-    });
+    }));
+}
+
+// A short job on a thread of its own, for the questions and for the hub's answers. A thread that is done waits for the next job, four at most (each takes 43 KB):
+// NVIDIA's driver keeps 184 bytes for good for every thread that ever starts, and there are two for each question: 2 MB for every 5000 questions
+type Job = Box<dyn FnOnce() + Send>;
+pub fn helper(mut job: Job) {
+    static WAITING: std::sync::Mutex<Vec<std::sync::mpsc::Sender<Job>>> = std::sync::Mutex::new(Vec::new());
+    let free = WAITING.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    if let Some(t) = free { match t.send(job) { Ok(()) => return, Err(e) => job = e.0 } }
+    std::thread::spawn(move || { let (to, jobs) = std::sync::mpsc::channel(); loop {
+        job(); // (one that fails ends only this thread: it is not waiting just then)
+        { let mut w = WAITING.lock().unwrap_or_else(|e| e.into_inner()); if w.len() >= 4 { return; } w.push(to.clone()); }
+        match jobs.recv() { Ok(j) => job = j, Err(_) => return }
+    } });
+}
+#[cfg(test)] #[test]
+fn one_job_after_another_shares_a_thread() {
+    let run = |bad: bool| { let (to, done) = std::sync::mpsc::channel(); helper(Box::new(move || { let _ = to.send(std::thread::current().id()); if bad { panic!("a job that fails (meant to)"); } })); let id = done.recv().unwrap(); std::thread::sleep(std::time::Duration::from_millis(20)); id };
+    let ids: std::collections::HashSet<_> = (0..50).map(|n| run(n == 10)).collect(); assert!(ids.len() < 12, "{}", ids.len()); // (a new one after the one that failed; other tests ask too)
+    let (to, done) = std::sync::mpsc::channel(); let gate = std::sync::Arc::new(std::sync::Barrier::new(20)); for _ in 0..20 { let (to, gate) = (to.clone(), gate.clone()); helper(Box::new(move || { gate.wait(); let _ = to.send(()); })); } // (twenty at once: none waits for another)
+    for _ in 0..20 { done.recv_timeout(std::time::Duration::from_secs(10)).unwrap(); }
 }
 
 // For a part of an address: everything but letters, digits and -_.~ written as %XX (UTF-8), as encodeURIComponent does.

@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Media::MediaFoundation::*;
+use crate::nwall::mf::{MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateSinkWriterFromURL, MFCreateSourceReaderFromURL, MFShutdown, MFStartup}; // (over the ones of the same name above: nwall.rs `mf` says why)
 
 type Job = (String, u32, u32); // the original, and the size asked of it (pixels), as nwall.rs's `Want`
 static WANT: [Mutex<Option<Job>>; 2] = [Mutex::new(None), Mutex::new(None)]; // what each slot plays

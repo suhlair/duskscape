@@ -44,6 +44,7 @@ fn unpack(all: &[u8]) -> Option<Files> {
 }
 
 // ---- where duskscape. is put ----
+fn apps_page() -> &'static str { if crate::hub::util::windows_10() { "Apps & features" } else { "Installed apps" } } // (what Windows calls the list of programs)
 fn target() -> PathBuf { PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Programs\\duskscape") }
 // (the real folders: Windows names a running program by its real path, also where AppData was moved to another drive with a link)
 fn same(a: &Path, b: &Path) -> bool { let s = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into()).to_string_lossy().trim_start_matches("\\\\?\\").trim_end_matches('\\').to_lowercase(); s(a) == s(b) }
@@ -197,7 +198,7 @@ fn install(desktop: bool, startup: bool) -> Result<(), String> {
     let mut ok = true;
     for (n, v) in [("DisplayName", "duskscape."), ("DisplayVersion", env!("CARGO_PKG_VERSION")), ("Publisher", "suhlair"), ("DisplayIcon", &exe), ("InstallLocation", &at), ("UninstallString", &format!("\"{exe}\" --uninstall"))] { ok &= reg_put(KEY, n, v); }
     for (n, v) in [("EstimatedSize", size as u32), ("NoModify", 1), ("NoRepair", 1)] { reg_num(KEY, n, v); }
-    if !ok { return Err("duskscape. is copied, but Windows didn't let it into Installed apps. Try again.".into()); }
+    if !ok { return Err(format!("duskscape. is copied, but Windows didn't let it into {}. Try again.", apps_page())); }
     let [d, s, m] = shortcuts();
     let mut made = make_link(&m, &root);
     if desktop { made &= make_link(&d, &root); } else if link_to(&d).is_some_and(|t| same(&t, &root.join(EXE))) { let _ = std::fs::remove_file(&d); }
@@ -246,7 +247,7 @@ impl Ui {
             Some(l) if !same(&l, &root.join(EXE)) => format!("Another duskscape. is open, from {}. Installing closes it, and its settings stay in that folder. To bring them along, first save a backup in its Settings.", l.parent().and_then(|b| b.parent()).unwrap_or(&l).display()),
             _ if !update && root.join("data\\settings.json").is_file() => "Your settings and notes from last time are still here. duskscape. opens with them, and with its own taskbar if you had that on.".into(),
             _ if update => "This updates the duskscape. you have. Your settings and notes stay as they are.".into(),
-            _ => "Your apps, games and music as your desktop. Its taskbar takes the place of Windows' own unless you untick it in the setup, and you can remove duskscape. any time in Windows' Installed apps.".into(),
+            _ => format!("Your apps, games and music as your desktop. Its taskbar takes the place of Windows' own unless you untick it in the setup, and you can remove duskscape. any time in Windows' {}.", apps_page()),
         };
         Ui::new(false, vec![("Put a shortcut on the desktop", !update || here), ("Open duskscape. when I sign in to Windows", starts)], note, update)
     }
@@ -298,7 +299,7 @@ pub fn snapshot(file: &str, kind: &str) -> bool {
     let k = 1.5f32;
     let Some((bmp, rt)) = gfx::offscreen((SIZE.0 * k) as u32, (SIZE.1 * k) as u32, k) else { return false };
     let mut ui = if kind.starts_with("remove") { Ui::new(true, vec![("Also delete my settings and notes", false), ("Put back the Windows settings changed on the Tweaks page", true)], Ui::remove(Path::new("")).note, false) }
-        else { Ui::new(false, vec![("Put a shortcut on the desktop", true), ("Open duskscape. when I sign in to Windows", false)], "Your apps, games and music as your desktop. Its taskbar takes the place of Windows' own unless you untick it in the setup, and you can remove duskscape. any time in Windows' Installed apps.".into(), false) };
+        else { Ui::new(false, vec![("Put a shortcut on the desktop", true), ("Open duskscape. when I sign in to Windows", false)], format!("Your apps, games and music as your desktop. Its taskbar takes the place of Windows' own unless you untick it in the setup, and you can remove duskscape. any time in Windows' {}.", apps_page()), false) };
     match kind {
         "update" => { ui.update = true; ui.note = "This updates the duskscape. you have. Your settings and notes stay as they are.".into(); }
         "other" => ui.note = "Another duskscape. is open, from C:\\Users\\sample\\Downloads\\duskscape-2026-12-21\\duskscape. Installing closes it, and its settings stay in that folder. To bring them along, first save a backup in its Settings.".into(),
@@ -346,11 +347,12 @@ fn window(removing: bool, update: bool, root: PathBuf) -> ! {
     let (area, k) = crate::monitors().first().map_or((crate::Rect { l: 0, t: 0, r: 1280, b: 720 }, 1.0), |s| (s.work, s.dpi as f32 / 96.0));
     let (pw, ph) = ((SIZE.0 * k) as i32, (SIZE.1 * k) as i32);
     let (window, hwnd) = crate::nbar::native_window(&event_loop, title, crate::nsnap::centred(area, pw, ph), crate::Kind::Main, false);
-    unsafe {
-        crate::DwmSetWindowAttribute(hwnd, 33, &2u32, 4); crate::DwmSetWindowAttribute(hwnd, 34, &0x0036_3030u32, 4); // rounded corners, a faint edge (npop.rs)
+    let own_edge = unsafe {
+        crate::DwmSetWindowAttribute(hwnd, 33, &2u32, 4); let own_edge = crate::DwmSetWindowAttribute(hwnd, 34, &0x0036_3030u32, 4) != 0; // rounded corners, a faint edge (Windows 10 knows neither: the edge is drawn below, as npop.rs does)
         crate::SetWindowLongPtrW(hwnd, -16, 0x8000_0000u32 as isize | 0x0200_0000);
         crate::SetWindowPos(hwnd, crate::HWND_TOP, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0020 | 0x0040); crate::SetForegroundWindow(hwnd);
-    }
+        own_edge
+    };
     let mut hrt: Option<gfx::Surface> = None;
     let root = std::sync::Arc::new(root);
     event_loop.run(move |event, _, flow| {
@@ -367,7 +369,7 @@ fn window(removing: bool, update: bool, root: PathBuf) -> ! {
             Event::LoopDestroyed => { if ui.state == State::Done { gone_after(&root); } end() }
             Event::RedrawRequested(_) => {
                 if hrt.is_none() { hrt = gfx::surface(hwnd, pw as u32, ph as u32, k); }
-                if let Some(rt) = hrt.as_ref().map(|r| r.rt()) { unsafe { rt.BeginDraw(); } ui.draw(&rt); if !gfx::end(&rt) { hrt = None; window.request_redraw(); } }
+                if let Some(rt) = hrt.as_ref().map(|r| r.rt()) { unsafe { rt.BeginDraw(); } ui.draw(&rt); if own_edge { gfx::border(&rt, rect(0.0, 0.0, pw as f32 / k, ph as f32 / k), 0.0, hex("#303036", 1.0)); } if !gfx::end(&rt) { hrt = None; window.request_redraw(); } }
             }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => did = Some(Hit::Close),

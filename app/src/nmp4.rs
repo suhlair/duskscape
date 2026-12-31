@@ -4,6 +4,7 @@
 use std::{cell::{Cell, RefCell}, fs::File, os::windows::fs::{FileExt, OpenOptionsExt}};
 use windows::core::{implement, OutRef, Ref, Result, BOOL, GUID};
 use windows::Win32::{Foundation::{E_FAIL, E_NOTIMPL}, Media::MediaFoundation::*, System::Com::StructuredStorage::PROPVARIANT};
+use crate::nwall::mf::{MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample}; // (over the ones of the same name above: nwall.rs `mf` says why)
 
 #[derive(Clone, Copy)] struct Pic { at: u64, time: u32, len: u32 } // (len: its top bit says one can start from this picture)
 const KEY: u32 = 1 << 31;

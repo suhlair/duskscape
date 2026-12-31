@@ -1,5 +1,14 @@
 // ---- What the main screen asks the hub for, what it does with each answer, and the pictures it makes ready before drawing (a part of nhome.rs) ----
 use super::*;
+static PICS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0); // look pictures being unpacked, or waiting for this window to take them
+// Waits for a turn: four at a time, or most of the 25 were unpacked before the window took the first, 13 MB. (Half a second at most: a window kept busy, or a picture that never got there, holds no others up)
+fn pic_turn() { for _ in 0..500 { if PICS.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| (n < 4).then_some(n + 1)).is_ok() { return; } std::thread::sleep(Duration::from_millis(1)); } PICS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+fn pic_taken() { PICS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); }
+#[test]
+fn four_pictures_wait_at_most() {
+    for _ in 0..4 { pic_turn(); } let fifth = std::thread::spawn(pic_turn); std::thread::sleep(Duration::from_millis(50)); assert!(!fifth.is_finished());
+    pic_taken(); fifth.join().unwrap(); assert_eq!(PICS.load(std::sync::atomic::Ordering::SeqCst), 4); pic_turn(); assert_eq!(PICS.load(std::sync::atomic::Ordering::SeqCst), 5); for _ in 0..5 { pic_taken(); } // (nobody took one: after half a second it goes on)
+}
 
 fn placed_apps(s: &J) -> Vec<String> { s.get("decor").arr().iter().filter(|d| d.get("t").str() == "app").map(|d| d.get("app").str().to_string()).collect() }
 impl Home {
@@ -38,7 +47,7 @@ impl Home {
         // and the taskbars and backdrops would keep the wrong cover - a black bar - until the next song)
         if live != self.live_sent || self.live_at.elapsed() > Duration::from_secs(5) {
             self.live_sent = live.clone(); self.live_at = Instant::now();
-            std::thread::spawn(move || { let _ = net::send("/live", true, &live); });
+            net::helper(Box::new(move || { let _ = net::send("/live", true, &live); }));
         }
     }
     pub(super) fn widgets_ask(&mut self) {
@@ -130,11 +139,10 @@ impl Home {
             "u:done" => { if self.setup.first && !body.is_empty() && !std::env::args().any(|a| a.starts_with("--snapshot")) { self.tour.start(0); } self.on_net("settings", body.clone()); let a = self.setup.on_net("done", body); self.run_search(a); } // (the setup finished: the hub answers with the settings)
             w if w.starts_with("p:ready:") || w.starts_with("u:pic:") => { // a ready-made look's picture: unpacked on a helper thread (14 of them here, 10ms each, froze Settings just as it slid in), then "readypx:" shows it
                 let (proxy, what) = (self.proxy.clone(), w.replacen("p:ready:", "readypx:", 1).replacen("u:pic:", "u:px:", 1));
-                static LANES: [std::sync::Mutex<()>; 4] = [const { std::sync::Mutex::new(()) }; 4]; let lane = w.bytes().map(|b| b as usize).sum::<usize>() % 4; // (four at a time: all 25 at once held 13 MB unpacked before the first was drawn)
-                std::thread::spawn(move || { let _turn = LANES[lane].lock(); if let Some(p) = gfx::decode(&body, Some(crate::npages::READY_PX), None) { let _ = proxy.send_event(Msg::Net(ID, what, p.px)); } });
+                std::thread::spawn(move || { pic_turn(); if let Some(p) = gfx::decode(&body, Some(crate::npages::READY_PX), None) { let _ = proxy.send_event(Msg::Net(ID, what, p.px)); } else { pic_taken(); } });
             }
             "u:used" => { if j().get("bad").str().is_empty() { self.editor.forget_steps(); self.on_net("settings", body.clone()); } let a = self.setup.on_net("used", body); self.run_search(a); } // (a look picked in the setup is on: the same)
-            w if w.starts_with("u:") => { let a = self.setup.on_net(&w[2..], body); self.run_search(a); }
+            w if w.starts_with("u:") => { if w.starts_with("u:px:") { pic_taken(); } let a = self.setup.on_net(&w[2..], body); self.run_search(a); }
             w if w.starts_with("n:") => { let a = self.scan.on_net(&w[2..], body); self.run_search(a); }
             "gamepick" => { let none = j().get("none").truthy(); self.toast = Some((if none { "That can't be added: pick a program or shortcut on this PC" } else { "Added to your games" }.into(), Instant::now())); if !none { self.load_library(); } self.window.request_redraw(); }
             w if w.starts_with("gamecover:") => { self.game_pics.remove(&w[10..]); self.toast = Some((if body.is_empty() { "Couldn't change that picture" } else { "Cover picture changed" }.into(), Instant::now())); self.load_library(); self.window.request_redraw(); } // (the library answer fetches it again)
@@ -150,7 +158,7 @@ impl Home {
             "p:toast" => { self.toast = Some((String::from_utf8_lossy(&body).into(), Instant::now())); self.window.request_redraw(); }
             "themeopen" => { self.ask("p:waiting", "/theme/pending".into()); } // (a theme file double-clicked: the hub holds it; Settings > Themes shows it)
             w if w.starts_with("ed:") => { let a = self.editor.on_net(&w[3..], body, &mut self.s); self.run_search(a); }
-            w if w.starts_with("readypx:") => { self.pages.ready_px(&w[8..], body); self.window.request_redraw(); }
+            w if w.starts_with("readypx:") => { pic_taken(); let rt = self.rt.as_ref().map(|t| t.0.rt()); self.pages.ready_px(&w[8..], body, rt.as_ref()); self.window.request_redraw(); }
             w if w.starts_with("p:") => { if matches!(w, "p:theme" | "p:pused" | "p:undone" | "p:reset") { self.editor.forget_steps(); } let a = self.pages.on_net(&w[2..], body); self.run_search(a); }
             w if w.starts_with("s:set:") => { let a = self.pages.set.on_net(&w[6..], body); self.run_search(a); }
             w if w.starts_with("s:") => {
@@ -247,13 +255,13 @@ impl Home {
             w if w.starts_with("art:") && (w[4..] != self.song.get("art").num().to_string() || gfx::size_of(&body).is_none()) => {} // (no picture came, or half of one, or a late answer for an older song: asked again at the next song check)
             w if w.starts_with("art:") => { // a new cover: its pictures are made on a helper thread (decoding and blurring here held the screen up to 70ms, a hitch in anything moving), then "artready:" shows it
                 let k = self.window.scale_factor() as f32; let kz = k * if self.beta("big") { 1.2 } else { 1.0 };
-                let sizes = [(self.np_cover * kz).round() as u32, (44.0 * k).round() as u32, { let (w, h) = self.css(k); (self.media_side(w, h) * k).round() as u32 }];
+                let sizes = [(self.np_cover * kz).round() as u32, (44.0 * k).round() as u32, if self.page != "media" { 0 } else { let (w, h) = self.css(k); (self.media_side(w, h) * k).round() as u32 }]; // (0: not now, prepare)
                 let (np, sg, br) = (self.beta("nowplaying"), gfx::detail_sigma(self.s.get("coverDetail")), self.s.get("coverBright").num());
                 let (proxy, v) = (self.proxy.clone(), w[4..].to_string());
                 std::thread::spawn(move || {
                     let small = gfx::decode_small(&body); let (glow, dock_glow) = (small.as_ref().map(|p| gfx::album_glow(p, np, sg, br)), small.as_ref().map(|p| gfx::soft_glow(p, 2.0, 1.1))); drop(small);
                     let colour = gfx::decode(&body, Some((32, 32)), None).and_then(|p| gfx::cover_colour(&p)).unwrap_or_else(|| "c8c8d0".into()); // (the music rings' colour; a grey cover: silver)
-                    let px = ArtPx { covers: sizes.map(|n| gfx::decode_cover(&body, n, n).map(|p| (n, p))), glow, dock_glow };
+                    let px = ArtPx { covers: sizes.map(|n| if n == 0 { None } else { gfx::decode_cover(&body, n, n).map(|p| (n, p)) }), glow, dock_glow };
                     if let Ok(mut s) = ART_PX.lock() { *s = Some((v.clone(), px)); }
                     let _ = proxy.send_event(Msg::Net(ID, format!("artready:{v}:{colour}"), body));
                 });
@@ -408,7 +416,7 @@ impl Home {
         let files: Vec<String> = self.home.get("files").arr().iter().map(|a| a.get("id").str().to_string()).collect();
         let full_side = match self.s.get("tileSize").str() { "s" => 40.0, "m" => 48.0, _ => 56.0 }; let edge_side = if self.layout() == "edge" { edge::edge_side(&self.s) } else { full_side };
         let placed = placed_apps(&self.s); // (an app placed in Edit look is drawn bigger from the same picture: not made small for Edge)
-        let hot = match self.hover { Some(Hit::App(i)) => Some(self.home.get("apps").at(i).get("id").str().to_string()), Some(Hit::Game(i)) => Some(self.home.get("games").at(i).get("id").str().to_string()), Some(Hit::File(i)) => files.get(i).cloned(), _ => None }; // (the glow is built only for the hovered icon, when first needed)
+        let hot = match self.hover { _ if self.edgy() => None, Some(Hit::App(i)) => Some(self.home.get("apps").at(i).get("id").str().to_string()), Some(Hit::Game(i)) => Some(self.home.get("games").at(i).get("id").str().to_string()), Some(Hit::File(i)) => files.get(i).cloned(), _ => None }; // (the glow is built only for the hovered icon, when first needed; Edge and Picture draw none)
         let ids: Vec<String> = self.icon_bytes.keys().filter(|id| !self.icons.contains_key(*id) || hot.as_deref() == Some(id.as_str()) && !self.hover_glows.contains_key(*id)).cloned().collect();
         let kz = k * if self.beta("big") { 1.2 } else { 1.0 }; // (Beta "big": Home drawn 1.2 times as big)
         let covers = !self.home_icons() && !self.edgy(); // (game pictures on Home: Covers)
@@ -423,8 +431,8 @@ impl Home {
             if !self.icons.contains_key(&id) {
                 let made = gfx::decode(&self.icon_bytes[&id], Some((side, side)), None).map(|p| {
                     // filter: drop-shadow(0 6px 10px rgba(0,0,0,.45))
-                    let (sh, pad) = gfx::drop_shadow(&p, 10.0 * k, rgba(0, 0, 0, 0.45));
-                    (gfx::bitmap(rt, &p, k), gfx::bitmap(rt, &sh, k).map(|b| (b, pad as f32 / k)))
+                    let sh = if self.edgy() { None } else { let (sh, pad) = gfx::drop_shadow(&p, 10.0 * k, rgba(0, 0, 0, 0.45)); gfx::bitmap(rt, &sh, k).map(|b| (b, pad as f32 / k)) }; // (Edge and Picture draw none: edge.rs)
+                    (gfx::bitmap(rt, &p, k), sh)
                 });
                 self.icons.insert(id.clone(), made.and_then(|(b, s)| b.map(|b| (b, s))));
             }
@@ -538,7 +546,7 @@ impl Home {
                 });
             }
         }
-        { // (made for every page up front: a page switched to then has nothing left to make)
+        { // (made for every page up front: a page switched to then has nothing left to make but the Music page's cover)
             if !self.cover_raw.is_empty() {
                 let n = (44.0 * k).round() as u32;
                 if self.dock_cover.is_none() { self.dock_cover = self.art_take(1, n).or_else(|| gfx::decode_cover(&self.cover_raw, n, n)).and_then(|p| gfx::bitmap(rt, &p, k)); }
@@ -553,7 +561,8 @@ impl Home {
         { // the Music page's cover (media_side), radius 22, its shadow (Beta nowplaying: 0 30px 90px .7, else 0 10px 30px .6)
             let (w, h) = self.css(k); let n = (self.media_side(w, h) * k).round() as u32;
             if self.media_n != n { self.media_n = n; self.media_cover = None; self.media_shadow = None; } // (another layout or screen: another size)
-            if self.media_cover.is_none() && !self.cover_raw.is_empty() { self.media_cover = self.art_take(2, n).or_else(|| gfx::decode_cover(&self.cover_raw, n, n)).and_then(|p| gfx::bitmap(rt, &p, k)); }
+            if self.page == "media" && self.media_cover.is_none() && !self.cover_raw.is_empty() { // (made as the page opens, 2 ms: 0.7 MB of graphics memory; let go by `rest`)
+                self.media_cover = self.art_take(2, n).or_else(|| gfx::decode_cover(&self.cover_raw, n, n)).and_then(|p| gfx::bitmap(rt, &p, k)); }
             if self.pages.dragged().is_some() { self.cover_small = small.into_inner().flatten().map(|p| (self.cover_v.clone(), p)); } // (Brightness or Detail held: the next step makes the glow again)
             self.art_px = None; // (every size of the cover is a bitmap by now)
             if self.media_shadow.is_none() {
@@ -561,12 +570,12 @@ impl Home {
                 self.media_shadow = gfx::soft_shadow(rt, n, n, 22.0 * k, blur * k, rgba(0, 0, 0, a), k);
             }
         }
-        if self.cover_glow.is_none() && (!self.edgy() || self.hover == Some(Hit::Cover)) { // (Edge and Picture have no such cover) .np-art:hover: 0 0 26px 4px in the album colour at 65% (the cover's size + 4px all round)
+        if self.cover_glow.is_none() && self.hover == Some(Hit::Cover) { // (made when it is first pointed at, 3 ms) .np-art:hover: 0 0 26px 4px in the album colour at 65% (the cover's size + 4px all round)
             let n = ((self.np_cover * 1.04 + 8.0) * k).round() as u32;
             let (g, pad) = gfx::box_shadow(n, n, (CR + 4.0) * k, 26.0 * k, D2D1_COLOR_F { a: 0.65, ..self.accent() }); // (at its full size: a bright colour made smaller can be two steps off)
             self.cover_glow = gfx::bitmap(rt, &g, k).map(|b| (b, pad as f32 / k));
         }
-        if self.cover_shadow.is_none() { // .np-art: box-shadow 0 10px 30px rgba(0,0,0,.6), radius 12
+        if self.cover_shadow.is_none() && !self.edgy() { // (Edge and Picture have no such cover) .np-art: box-shadow 0 10px 30px rgba(0,0,0,.6), radius 12
             let n = (self.np_cover * k).round() as u32;
             self.cover_shadow = gfx::soft_shadow(rt, n, n, CR * k, 30.0 * k, rgba(0, 0, 0, 0.6), k);
         }

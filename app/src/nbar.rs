@@ -801,7 +801,9 @@ impl Bar {
     fn see_through(&self) -> bool { see_through(&self.s) }
     // the screen above drew a new frame of a background the bar carries on: drawn here in the same breath, so the two never part at the seam
     // (true: it was drawn. That frame has everything in it, so one it had asked for itself is let go, or it was drawn twice in one refresh)
-    pub fn follow(&mut self) -> bool { let (r, a) = (self.rain_at.get(), self.ascii_at.get()); if (crate::nwall::bar_sees(&self.s, self.other()) && crate::nwall::shown(self.monitor) != self.under.borrow().seen || r != 0 && crate::nrain::said(self.monitor).is_some_and(|s| s.0 != r) || a != 0 && a != crate::nascii::turn(&self.s)) && unsafe { crate::IsWindowVisible(self.hwnd) } != 0 { unsafe { crate::RedrawWindow(self.hwnd, std::ptr::null(), 0, 0x0010) }; self.paint(); true } else { false } } // 0x0010: RDW_NOINTERNALPAINT (before drawing: a lost surface asks for a new frame)
+    pub fn follow(&mut self) -> bool { let (r, a) = (self.rain_at.get(), self.ascii_at.get()); if (crate::nwall::bar_sees(&self.s, self.other()) && !matches!(self.under.borrow().seen, n if n == u64::MAX || n == crate::nwall::shown(self.monitor)) || r != 0 && crate::nrain::said(self.monitor).is_some_and(|s| s.0 != r) || a != 0 && a != crate::nascii::turn(&self.s)) && unsafe { crate::IsWindowVisible(self.hwnd) } != 0 { unsafe { crate::RedrawWindow(self.hwnd, std::ptr::null(), 0, 0x0010) }; self.paint(); true } else { false } } // 0x0010: RDW_NOINTERNALPAINT (before drawing: a lost surface asks for a new frame)
+    // Away, as under a game or while it hides itself: its frame's memory goes back until it comes up (gfx.rs `rest`)
+    pub fn rest(&self) { if let Some((s, _)) = self.rt.as_ref().filter(|_| unsafe { crate::IsWindowVisible(self.hwnd) } == 0) { s.rest(); } }
     // on screen again, and drawn at once as things are now: a hidden window draws nothing, so a crossfade asked for meanwhile was still waiting and began with the frame from before it went (the last song's colour)
     pub fn come_up(&mut self) { unsafe { crate::ShowWindow(self.hwnd, crate::SW_SHOWNA) }; self.fade.hold(); self.paint(); }
     pub fn next_wake(&self) -> Option<Instant> { self.preview_at.as_ref().map(|p| p.0) }
@@ -818,6 +820,7 @@ impl Bar {
         }
         let Some((hrt, _)) = self.rt.clone() else { return };
         if hrt.covered() { self.fade.reset(); return; } // (covered: the kept frame is let go)
+        if hrt.wake() { self.fade.reset(); }
         let rt = hrt.rt();
         if !self.draw_all(&rt, k) { self.rt = None; crate::nwall::forget_video_shown(); /* (a video's picture there belongs to the old connection: drawn on the new one, every frame of the bar would fail) */ self.redraw(); crate::bar_log("taskbar: graphics surface lost, made again"); } // the graphics card was reset: make a new surface next time
     }
@@ -943,7 +946,7 @@ impl Bar {
     fn paint_under(&self, rt: &ID2D1RenderTarget, lay: &Lay) {
         let (w, h) = (lay.w, lay.h);
         let all = rect(0.0, 0.0, w, h);
-        if let Some(c) = self.tint.filter(|_| !(self.see_through() && lay.glass.is_some())) { gfx::fill(rt, all, 0.0, c); return; }
+        if let Some(c) = self.tint.filter(|_| !(self.see_through() && lay.glass.is_some())) { self.under.borrow_mut().seen = u64::MAX; self.rain_at.set(0); self.ascii_at.set(0); gfx::fill(rt, all, 0.0, c); return; }
         let k = self.k();
         let (fw, fh, ax, ay) = (self.full.0 / k, self.full.1 / k, self.at.0 / k, self.at.1 / k);
         let boxr = rect(-ax, -ay, fw, fh);              // one picture: the whole screen, the bar included, as the native Home and the backdrops measure it
@@ -983,6 +986,7 @@ impl Bar {
             if let Some((_, say)) = said { self.rain.borrow_mut().draw(rt, all, (at.0 / z, at.1 / z), (fw, fh), say, &mut room); }
         } else { *self.rain.borrow_mut() = Default::default(); } }; // (off: its program let go)
         let lit = || { let l = self.live(); let page = if self.other() { "home" } else { l.get("page").str() }; gfx::vivid(rt, all, crate::nwall::vivid(&self.s, page, covered), crate::nhome::home_light(&self.s, page)); }; // (as Home above it)
+        self.under.borrow_mut().seen = if look != "solid" && (rings || !look.is_empty() || !moving_bg) { 0 } else { u64::MAX }; // (MAX: nothing of the screen above is on the bar, so it need not follow it)
         if bare { glass(); }
         else if sees && look != "solid" && (rings || !look.is_empty() || !moving_bg) && { gfx::fill(rt, all, 0.0, bg); neon(); self.under.borrow_mut().draw(rt, fw * z, at, &self.s, self.other(), self.monitor) } {
             if crate::nhome::dims(&self.s, self.live().get("page").str()) { gfx::fill(rt, all, 0.0, rgba(0, 0, 0, 0.5)); } // (as the page above it)

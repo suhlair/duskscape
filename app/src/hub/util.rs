@@ -213,6 +213,9 @@ pub fn run_opt(prog: &str, args: &[&str], env: &[(&str, &str)], timeout_ms: u64)
 }
 // One text value of this Windows user's registry (HKEY_CURRENT_USER; name "": the key's own value), or None. Not through reg.exe: it answers in an old letter coding, so a folder with an accent came back wrong
 #[link(name = "advapi32", kind = "raw-dylib")] extern "system" { pub fn RegGetValueW(root: isize, key: *const u16, name: *const u16, kinds: u32, kind: *mut u32, out: *mut u16, bytes: *mut u32) -> i32; }
+// Windows 10? Only for what can't be tried first (a Settings page Windows 10 lacks opens Settings' front page and says nothing). Asked of ntdll: the older calls answer by the exe's manifest
+#[link(name = "ntdll")] extern "system" { fn RtlGetVersion(v: *mut u32) -> i32; }
+pub fn windows_10() -> bool { let mut v = [0u32; 69]; v[0] = 276; unsafe { RtlGetVersion(v.as_mut_ptr()) >= 0 && v[1] == 10 && v[3] < 22000 } }   // (OSVERSIONINFOW, 276 bytes: its size, major, minor, build)
 // a number under HKEY_CURRENT_USER (0 if it isn't there)
 pub fn reg_number(key: &str, name: &str) -> u32 {
     let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>(); let (key, name, mut n, mut bytes) = (w(key), w(name), [0u16; 2], 4u32);

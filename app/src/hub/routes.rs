@@ -28,9 +28,9 @@ fn after<'a>(url: &'a str, start: &str) -> Option<Vec<&'a str>> { url.strip_pref
 fn make_icon(of: &str, png: &str) {
     static MAKING: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let first = { let mut m = MAKING.lock().unwrap_or_else(|e| e.into_inner()); if m.iter().any(|x| x == png) { false } else { m.push(png.to_string()); true } };
-    if !first { for _ in 0..400 { std::thread::sleep(Duration::from_millis(40)); if !MAKING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x == png) { break; } } return; }
+    if !first { for _ in 0..1150 { std::thread::sleep(Duration::from_millis(40)); if !MAKING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x == png) { break; } } return; }
     let tmp = format!("{}.tmp.png", png.trim_end_matches(".png"));
-    let (ok, _) = ps(&["-File", &script("make-icons.ps1"), "-One", of, "-Out", &tmp], &[], 15000);
+    let (ok, _) = ps(&["-File", &script("make-icons.ps1"), "-One", of, "-Out", &tmp], &[], 45000);   // (a slow PC with one or two processors needs over 15 seconds for the first few at once: cut off, they all began again)
     if !ok || std::fs::rename(&tmp, png).is_err() { let _ = std::fs::remove_file(&tmp); }   // a failed or timed-out run may leave half a picture: never keep it
     MAKING.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x != png);
 }

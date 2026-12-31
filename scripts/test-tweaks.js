@@ -4,8 +4,8 @@
 // It asks the script for its own list (-Describe: prints the definitions, reads and changes nothing) and reads its text.
 const fs = require('fs'), path = require('path'), assert = require('assert'), { execFileSync } = require('child_process');
 const file = path.join(__dirname, 'tweaks.ps1'), src = fs.readFileSync(file, 'utf8');
-const out = execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file, '-Describe'], { encoding: 'utf8' });
-const { groups, tweaks } = JSON.parse(out.replace(/^﻿/, ''));
+const describe = build => JSON.parse(execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file, '-Describe', '-Build', build], { encoding: 'utf8' }).replace(/^﻿/, ''));
+const { groups, tweaks } = describe('22631');
 const body = name => { const m = src.match(new RegExp('\\nfunction ' + name + '\\([^\\n]*\\{\\n[\\s\\S]*?\\n\\}')); assert(m, 'no function ' + name); return m[0]; };
 const [isOn, turnOn, turnBack, change] = ['IsOn', 'TurnOn', 'TurnBack', 'Change'].map(body);
 
@@ -42,6 +42,11 @@ for (const t of tweaks) {
   // never a Windows protection
   assert(t.kind !== 'vbs' && !t.reg.some(r => GUARD.test(r.p + '\\' + r.n)), why('switches off a Windows protection'));
 }
+// Windows 10: the ones it has nothing for are undo-only there, every other one stays as it is on Windows 11, and each group still has a safe one
+const ten = describe('19045').tweaks, only11 = ten.filter((t, i) => t.gone && !tweaks[i].gone);
+assert.deepStrictEqual(only11.map(t => t.id).sort(), ['endtask', 'snapbar', 'startleft', 'startmost', 'startnew', 'startrecs', 'taskflash', 'widgets', 'windowedgames'], 'the wrong tweaks are hidden on Windows 10');
+assert(only11.every(t => !t.rec && t.level === 'more') && ten.every((t, i) => t.id === tweaks[i].id && JSON.stringify(t.reg) === JSON.stringify(tweaks[i].reg)), 'Windows 10 must keep the same places to undo');
+for (const g of groups) assert(ten.some(t => t.group === g && !t.gone && t.level === 'safe'), `the group "${g}" has no safe tweak on Windows 10`);
 for (const g of groups) assert(offered.some(t => t.group === g && t.level === 'safe'), `the group "${g}" has no safe tweak`);
 // the undo record is written before the first change, and holds what was there (had, old)
 assert(turnOn.indexOf('$undo[$t.id] = $was') > 0 && turnOn.indexOf('$undo[$t.id] = $was') < turnOn.indexOf('SetVal $r.p $r.n $v'), 'TurnOn must record before it changes');

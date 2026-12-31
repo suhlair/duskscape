@@ -137,20 +137,24 @@ pub fn run_tweaks(args: &[&str]) -> String {
 // choice of window: /kill, /memkill and Game mode's saved list match on them. ----
 #[link(name = "kernel32")]
 extern "system" { fn LCMapStringW(locale: u32, flags: u32, src: *const u16, len: i32, dst: *mut u8, size: i32) -> i32; }
-struct Proc { id: u32, parent: u32, exe: String, name: String, mem: f64 } // exe: the file name as Windows gives it, name: as shown
+pub struct Proc { pub id: u32, pub parent: u32, pub exe: String, name: String, mem: f64 } // exe: the file name as Windows gives it, name: as shown
 fn running() -> Vec<Proc> {
+    static ONE: Mutex<()> = Mutex::new(()); let _one = ONE.lock().unwrap_or_else(|e| e.into_inner()); // (one at a time: hundreds of names each, and two lists made at once (the System page and "What's using memory") left the heap about 4 MB bigger for good)
+    let mut l = all_running();
+    l.sort_by_cached_key(|p| { // by name as Windows sorts words (capitals the same), then by number
+        let (w, mut k): (Vec<u16>, _) = (p.name.encode_utf16().collect(), [0u8; 4096]);
+        let n = unsafe { LCMapStringW(0x400, 0x401, w.as_ptr(), w.len() as i32, k.as_mut_ptr(), 4096) }; (k[..n.max(0) as usize].to_vec(), p.id)
+    });
+    l
+}
+pub fn all_running() -> Vec<Proc> { // (as Windows lists them)
     static SIZE: AtomicUsize = AtomicUsize::new(1 << 19); let mut size = SIZE.load(Relaxed); // (550 programs take 1.4 MB; one too small costs a second read, so what the last one took is remembered)
     for _ in 0..6 {
         let mut b = vec![0u8; size]; let mut got = 0u32;
         let r = unsafe { NtQuerySystemInformation(5, b.as_mut_ptr(), b.len() as u32, &mut got) };
         if r >= 0 {
             SIZE.store(got as usize + (1 << 16), Relaxed);
-            let mut l = read_procs(&b, b.as_ptr() as usize);
-            l.sort_by_cached_key(|p| { // by name as Windows sorts words (capitals the same), then by number
-                let (w, mut k): (Vec<u16>, _) = (p.name.encode_utf16().collect(), [0u8; 4096]);
-                let n = unsafe { LCMapStringW(0x400, 0x401, w.as_ptr(), w.len() as i32, k.as_mut_ptr(), 4096) }; (k[..n.max(0) as usize].to_vec(), p.id)
-            });
-            return l;
+            return read_procs(&b, b.as_ptr() as usize);
         }
         if r as u32 != 0xC000_0004 { break; } // (that one: the list did not fit)
         size = (got as usize + (1 << 16)).max(size * 2);
@@ -219,7 +223,7 @@ fn most_memory(procs: &[Proc]) -> Vec<(&str, u32, f64, f64)> {
     l.sort_by(|a, b| b.2.total_cmp(&a.2)); l.truncate(18); l
 }
 // Programs End task never offers or ends: duskscape. itself and the parts of Windows the PC can't run without
-const KEEP: &[&str] = &["duskscape", "system", "idle", "registry", "secure system", "memory compression", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso", "svchost", "dwm", "fontdrvhost", "sihost", "ctfmon", "explorer", "spoolsv", "audiodg", "conhost", "taskhostw", "runtimebroker", "dllhost", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "msmpeng", "nissrv", "securityhealthservice", "smartscreen", "wudfhost", "vmmem", "vmmemwsl"];
+const KEEP: &[&str] = &["duskscape", "system", "idle", "registry", "secure system", "memory compression", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso", "svchost", "dwm", "fontdrvhost", "sihost", "ctfmon", "explorer", "spoolsv", "audiodg", "conhost", "taskhostw", "runtimebroker", "dllhost", "searchhost", "searchapp", "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "msmpeng", "nissrv", "securityhealthservice", "smartscreen", "wudfhost", "vmmem", "vmmemwsl"];
 pub fn can_end(name: &str) -> bool { !name.is_empty() && !KEEP.contains(&name.to_lowercase().as_str()) }
 // Programs with a window that the list leaves out: duskscape. and parts of Windows
 const NOT_LISTED: &[&str] = &["duskscape", "explorer", "textinputhost", "applicationframehost", "systemsettings"];

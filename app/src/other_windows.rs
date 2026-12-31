@@ -25,7 +25,7 @@ fn open_windows() -> Vec<Open> {
             GetWindowThreadProcessId(hwnd, &mut pid);
             if cloaked != 0 || pid == me { continue; }
             let title = text_of(hwnd, false);
-            if title.is_empty() { continue; }
+            if title.is_empty() || crate::hub::util::windows_10() && text_of(hwnd, true) == "Windows.UI.Core.CoreWindow" { continue; } // (on its own that is a piece of Windows, as Windows 10's "Microsoft Text Input Application": a Store app's is inside its frame)
             let mut exe = exe_of(pid).unwrap_or_default();
             if exe.to_lowercase().ends_with("\\applicationframehost.exe") { exe = store_app_exe(hwnd).unwrap_or(exe); }
             list.push(Open { hwnd, title, exe, minimised: IsIconic(hwnd) != 0 });

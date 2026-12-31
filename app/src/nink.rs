@@ -10,7 +10,7 @@ pub fn on(s: &J, other: bool) -> bool { !s.get("wallInk").str().is_empty() && !(
 
 pub fn edge(s: &J) -> bool { s.get("wallInk").str() == "edge" }
 
-// ink.hlsl made ready for the graphics card: the text's fingerprint (10 letters), then the program. After changing ink.hlsl: cargo test --release make_the_ink_ready -- --ignored
+// ink.hlsl made ready for the graphics card: the text's fingerprint (10 letters), then its three programs, a kind each. After changing ink.hlsl: cargo test --release make_the_ink_ready -- --ignored
 pub static READY: &[u8] = include_bytes!("ink.cso");
 const ROUND: f64 = 14_400.0; // after four hours of ink it starts over, fading out and in (a graphics card counts in f32: later its steps would show)
 // How the ink runs with the song: slower than usual where it is quiet, faster where it is loud, and a push on every beat that eases off over about a third of a
@@ -43,7 +43,7 @@ pub fn flow(was: Option<f64>, dt: f32, playing: bool, edge: bool) -> (f64, Optio
         let t = f.time.unwrap_or_else(start) + (gone * rate) as f64; f.time = Some(t); (t, Some((f.beat, f.head as f32))) })
 }
 #[derive(Default)]
-pub struct Ink { time: Option<f64>, cols: Option<[[f32; 4]; 2]>, gpu: Option<Gpu>, bad: bool, beat: f32, head: f32, lit: f32, seat: Option<[f32; 4]>, pub at: Option<[f32; 4]>, pub low: Option<std::rc::Rc<crate::nwall::Cut>> }
+pub struct Ink { time: Option<f64>, cols: Option<[[f32; 4]; 2]>, gpu: Option<std::rc::Rc<Gpu>>, bad: bool, beat: f32, head: f32, lit: f32, seat: Option<[f32; 4]>, pub at: Option<[f32; 4]>, pub low: Option<std::rc::Rc<crate::nwall::Cut>> }
 // at: where the album cover is (Home and the Music page say so each time they draw; None: no cover shows), as parts of the screen: its middle across and down, its side and its corners' radius as parts of the height
 impl Ink {
     // the light round the cover fades in once the cover stands somewhere new, and out when it goes
@@ -64,9 +64,9 @@ impl Ink {
         for (a, b) in c.iter_mut().flatten().zip(to.iter().flatten()) { *a += (b - *a) * if dt > 0.0 { (dt * 2.0).min(1.0) } else { 1.0 }; } // (a new song's colour, or another choice: over about a second; at once with no time passing, a paused battery)
         let sc = ((px.1 as f32 / 1.5).clamp(720.0, 1440.0) / px.1.max(1) as f32).min(1.0); // (as the rings: two thirds of the screen's lines, then stretched)
         let size = (((px.0 as f32 * sc) as u32).max(1), ((px.1 as f32 * sc) as u32).max(1));
-        if self.gpu.as_ref().map_or(true, |g| g.size != size) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), false, 1) }; self.bad = self.gpu.is_none(); }
         let c = Consts { size: [size.0 as f32, size.1 as f32], time: t as f32, flow: (t / 4.0).min((ROUND - t) / 4.0).clamp(0.0, 1.0) as f32, chrome: match s.get("wallInk").str() { "bubble" => 4.0, "edge" => 5.0, _ => 3.0 }, beat: self.beat, lines: self.head, cols: [c[0], c[1], [0.0; 4]], ..Default::default() };
         let c = match self.seat { Some([x, y, side, r]) if edge(s) => { let (w, h) = (size.0 as f32, size.1 as f32); Consts { mid: [(2.0 * x - 1.0) * w / h, 1.0 - 2.0 * y], round: side, long: 2.0 * r, glow: self.lit, ..c } } _ => c }; // (ink.hlsl: seat, half_, corner, head, lit)
+        if self.gpu.as_ref().map_or(true, |g| g.size != size || g.kind != c.kind()) { self.gpu = unsafe { Gpu::shared(rt, size, false, c.kind()) }; self.bad = self.gpu.is_none(); }
         let t0 = std::time::Instant::now(); let b = unsafe { self.gpu.as_ref()?.draw(&c) }; crate::prof("background: moving ink", t0);
         self.low = (cut && b.is_some()).then(|| crate::nwall::Cut::rings(self.low.take(), c, size.0, size.1, crate::nwall::from_bar(s, px, crate::gfx::scale_of(rt))));
         if b.is_none() { self.gpu = None; } // (the graphics card was reset: made again next frame)
@@ -93,11 +93,10 @@ fn goal(s: &J, t: f64) -> [[f32; 4]; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn mark() -> String { crate::hub::util::md5_10(include_str!("ink.hlsl").replace('\r', "").as_bytes()) }
     #[test]
-    fn the_ready_ink_is_of_this_text() { assert!(READY.starts_with(mark().as_bytes()) && READY[10..].starts_with(b"DXBC"), "ink.hlsl changed: cargo test --release make_the_ink_ready -- --ignored"); }
+    fn the_ready_ink_is_of_this_text() { assert!(READY.starts_with(crate::nrings::mark(include_str!("ink.hlsl")).as_bytes()), "ink.hlsl changed: cargo test --release make_the_ink_ready -- --ignored"); }
     #[test] #[ignore]
-    fn make_the_ink_ready() { let mut out = mark().into_bytes(); out.extend(crate::nrings::compile(include_str!("ink.hlsl"), "ps", "ps_4_0").unwrap()); std::fs::write("src/ink.cso", out).unwrap(); }
+    fn make_the_ink_ready() { std::fs::write("src/ink.cso", crate::nrings::made(include_str!("ink.hlsl"), &["#define ONLY 3\n", "#define ONLY 4\n", "#define ONLY 5\n"])).unwrap(); }
     // the graphics card's own time for a frame, beside the silk rings' and the live wallpapers' (each frame waited for: --nocapture)
     #[test] #[ignore]
     fn how_long() {

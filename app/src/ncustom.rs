@@ -665,7 +665,7 @@ impl Pages {
                     let p = rect(cx + (n % cols) as f32 * (tw + 12.0), cy + (n / cols) as f32 * (ph + 34.0), tw, ph);
                     let all = rect(p.left, p.top, tw, if mine { ph } else { ph + 22.0 }); let over = self.hover_at(&all, view);
                     match self.ready.get_mut(from + n).and_then(|r| r.as_mut()) {
-                        Some((px, bmp)) => { if bmp.is_none() { *bmp = gfx::bitmap(rt, px, px.w as f32 / tw); if bmp.is_some() && !std::env::args().any(|a| a.starts_with("--snapshot")) { px.px = vec![]; } /* (half a MB each, 13 for all of them. A snapshot draws them once more, on another surface) */ } if let Some(b) = bmp { gfx::draw_rounded(rt, b, p, 10.0); } }
+                        Some((px, bmp)) => { if bmp.is_none() { *bmp = gfx::bitmap(rt, px, 1.0); if bmp.is_some() && !std::env::args().any(|a| a.starts_with("--snapshot")) { px.px = vec![]; } /* (half a MB each, 13 for all of them. A snapshot draws them once more, on another surface) */ } if let Some(b) = bmp { gfx::draw_rounded(rt, b, p, 10.0); } }
                         None => gfx::fill(rt, p, 10.0, pill.0),
                     }
                     gfx::border(rt, p, 10.0, if over { rgba(255, 255, 255, 0.6) } else { hex("#ffffff24", 1.0) });

@@ -18,26 +18,26 @@ pub fn on(s: &J, other: bool) -> bool { which(s).is_some() && !(other && !s.get(
 pub static READY: &[u8] = include_bytes!("glow.cso");
 pub static OURS: &[u8] = include_bytes!("live.cso"); // live.hlsl, the same way
 #[derive(Default)]
-pub struct Glow { time: Option<f64>, hue: Option<f32>, gpu: Option<Gpu>, fx: Option<(usize, ID2D1Effect)>, bad: Option<usize>, pub low: Option<std::rc::Rc<crate::nwall::Cut>> } // (bad: the one the graphics card could not show; another one chosen is tried. fx: `straight`'s)
+pub struct Glow { time: Option<f64>, hue: Option<f32>, gpu: Option<std::rc::Rc<Gpu>>, fx: Option<(usize, ID2D1Effect)>, bad: Option<usize>, pub low: Option<std::rc::Rc<crate::nwall::Cut>> } // (bad: the one the graphics card could not show; another one chosen is tried. fx: `straight`'s)
 impl Glow {
     pub fn forget(&mut self) { self.gpu = None; self.fx = None; self.bad = None; }
     // this frame drawn straight into the window's own (which must be neither moved nor zoomed), with no picture kept between: 8 MB of graphics memory less a 1920x1080 screen. false: not this one, it is stretched
     pub fn straight(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), dt: f32, playing: bool, cut: bool) -> bool {
-        if which(s).is_none_or(|n| self.bad == Some(n) || size(n, px) != px) { return false; } let Some((kind, c)) = self.now(s, px, dt, playing) else { return false };
-        let t0 = std::time::Instant::now(); let ok = unsafe { crate::nrings::straight(rt, &mut self.fx, kind, &c) }.is_some(); crate::prof("background: live wallpaper", t0);
+        if which(s).is_none_or(|n| self.bad == Some(n) || size(n, px) != px) { return false; } let Some(c) = self.now(s, px, dt, playing) else { return false };
+        let t0 = std::time::Instant::now(); let ok = unsafe { crate::nrings::straight(rt, &mut self.fx, &c) }.is_some(); crate::prof("background: live wallpaper", t0);
         if ok { self.gpu = None; self.keep(rt, s, px, c, cut); } else { self.fx = None; } ok
     }
-    // the numbers it is drawn with now, and which program
-    fn now(&mut self, s: &J, px: (u32, u32), dt: f32, playing: bool) -> Option<(usize, Consts)> {
+    // the numbers it is drawn with now
+    fn now(&mut self, s: &J, px: (u32, u32), dt: f32, playing: bool) -> Option<Consts> {
         let n = which(s)?; let t = crate::nink::flow(self.time, dt, playing && s.get("wallLiveBeat").truthy(), false).0; self.time = Some(t); let size = size(n, px);
         let to = turn(s, n); let h = self.hue.get_or_insert(to); let off = wrap(to - *h); *h = if dt <= 0.0 || off.abs() < 0.002 { to } else { wrap(*h + off * (dt * 2.0).min(1.0)) }; // (a new song's colour: the short way round, over about a second)
-        Some((if n < OWN { 3 } else { 2 }, Consts { size: [size.0 as f32, size.1 as f32], time: clock(t), flow: sway(t, n), beat: *h, chrome: if n < OWN { 12 + n } else { 6 + n - OWN } as f32, ..Default::default() }))
+        Some(Consts { size: [size.0 as f32, size.1 as f32], time: clock(t), flow: sway(t, n), beat: *h, chrome: if n < OWN { 12 + n } else { 6 + n - OWN } as f32, ..Default::default() })
     }
     fn keep(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), c: Consts, cut: bool) { self.low = cut.then(|| crate::nwall::Cut::rings(self.low.take(), c, c.size[0] as u32, c.size[1] as u32, crate::nwall::from_bar(s, px, crate::gfx::scale_of(rt)))); }
     // this frame's picture; None: the graphics card can't (the picture or video shows instead). cut: its lowest rows kept in `low`, for the taskbar
     pub fn frame(&mut self, rt: &ID2D1RenderTarget, s: &J, px: (u32, u32), dt: f32, playing: bool, cut: bool) -> Option<ID2D1Bitmap> {
-        let n = which(s)?; if self.bad == Some(n) { return None; } let (kind, c) = self.now(s, px, dt, playing)?; let size = size(n, px); self.fx = None;
-        if self.gpu.as_ref().map_or(true, |g| g.size != size || g.kind != kind) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), false, kind) }; self.bad = self.gpu.is_none().then_some(n); }
+        let n = which(s)?; if self.bad == Some(n) { return None; } let c = self.now(s, px, dt, playing)?; let size = size(n, px); self.fx = None;
+        if self.gpu.as_ref().map_or(true, |g| g.size != size || g.kind != c.kind()) { self.gpu = unsafe { Gpu::shared(rt, size, false, c.kind()) }; self.bad = self.gpu.is_none().then_some(n); }
         let t0 = std::time::Instant::now(); let b = unsafe { self.gpu.as_ref()?.draw(&c) }; crate::prof("background: live wallpaper", t0);
         self.keep(rt, s, px, c, cut && b.is_some());
         if b.is_none() { self.gpu = None; } // (the graphics card was reset: made again next frame)
@@ -69,12 +69,12 @@ fn hue(h: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn mark(text: &str) -> String { crate::hub::util::md5_10(text.replace('\r', "").as_bytes()) }
+    use crate::nrings::{made, mark};
     const BOTH: [(&str, &str, &[u8]); 2] = [("glow", include_str!("glow.hlsl"), READY), ("live", include_str!("live.hlsl"), OURS)];
     #[test]
-    fn the_ready_glow_is_of_this_text() { for (name, text, made) in BOTH { assert!(made.starts_with(mark(text).as_bytes()) && made[10..].starts_with(b"DXBC"), "{name}.hlsl changed: cargo test --release make_the_glow_ready -- --ignored"); } }
+    fn the_ready_glow_is_of_this_text() { for (name, text, ready) in BOTH { assert!(ready.starts_with(mark(text).as_bytes()), "{name}.hlsl changed: cargo test --release make_the_glow_ready -- --ignored"); } }
     #[test] #[ignore]
-    fn make_the_glow_ready() { for (name, text, _) in BOTH { let mut out = mark(text).into_bytes(); out.extend(crate::nrings::compile(text, "ps", "ps_4_0").unwrap()); std::fs::write(format!("src/{name}.cso"), out).unwrap(); } }
+    fn make_the_glow_ready() { for (name, text, _) in BOTH { std::fs::write(format!("src/{name}.cso"), made(text, &[""])).unwrap(); } }
     // each one really draws, into a picture in memory, and moves; nothing jumps where its time starts over
     #[test]
     fn they_draw() {

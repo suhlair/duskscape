@@ -24,6 +24,7 @@ const LETTERS: &str = " .'`,:;-~_=+*^\"!|/\\()<>[]{}?1il7rcvxzsoeanutjfLJCTYVXZU
 // Which letters are swapped now: one for every monitor and the taskbar
 #[derive(Clone, Copy, Default)]
 struct Say { turn: f32, amount: f32 }
+static COPIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // (a test: with a copy for the letters and one for the rain, as it was)
 thread_local! { static NOW: Cell<Say> = Cell::default(); static SHEET: RefCell<Option<((u32, u32), crate::gfx::Px)>> = const { RefCell::new(None) }; }
 // which swap is on screen now, for a window that follows another's (0: none, nothing swaps)
 pub fn turn(s: &J) -> u64 { if moves(s) { NOW.get().turn as u64 + 1 } else { 0 } }
@@ -41,7 +42,7 @@ fn cell(s: &J, k: f32) -> (u32, u32) { let n = s.get("wallAsciiSize").num() as f
 // Every letter drawn once at that size, then MANY of them side by side by how much of the cell they fill
 fn sheet((w, h): (u32, u32)) -> Option<crate::gfx::Px> {
     let all: Vec<char> = LETTERS.chars().collect(); let wide = w * all.len() as u32;
-    let (keep, rt) = crate::gfx::offscreen(wide, h, 1.0)?; let f = crate::gfx::font("Consolas", 700, h as f32 / 0.98)?;
+    let (keep, rt) = crate::gfx::offscreen_once(wide, h)?; let f = crate::gfx::font("Consolas", 700, h as f32 / 0.98)?;
     unsafe { rt.BeginDraw(); rt.Clear(None); rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); }
     for (i, c) in all.iter().enumerate() { if let Some(l) = crate::gfx::line(&f, &c.to_string(), 1e4, h as f32, 0.0) { crate::gfx::text(&rt, &l, (i as u32 * w) as f32 + (w as f32 - l.width) / 2.0, 0.0, crate::gfx::rgba(255, 255, 255, 1.0)); } }
     if !crate::gfx::end(&rt) { return None; }
@@ -63,13 +64,13 @@ impl Consts {
 #[derive(Default)]
 pub struct Ascii { sheet: Option<(ID2D1Bitmap, (u32, u32))>, fx: Option<(ID2D1Effect, ID2D1Effect)>, bad: bool }
 impl Ascii {
-    // over what is drawn so far in `r` of this window; at: where r's corner is on the screen (DIPs); left: the copy it was read from, all of `r`, for the rain to use after
-    pub fn draw(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), s: &J, zoom: f32, left: &mut Option<ID2D1Bitmap>) {
+    // over what is drawn so far in `r` of this window; at: where r's corner is on the screen (DIPs); left: the copy it was read from, all of `r`, for the rain to use after (true: with the letters in it, no need to copy them again)
+    pub fn draw(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), s: &J, zoom: f32, left: &mut Option<(ID2D1Bitmap, bool)>) {
         if self.bad { return; } let t0 = std::time::Instant::now();
         if unsafe { self.paint(rt, r, at, s, zoom, left) }.is_err() { self.bad = self.fx.is_none(); (self.sheet, self.fx) = (None, None); } // (the graphics card can't, or was reset: made again next frame)
         crate::prof("background: letters", t0);
     }
-    unsafe fn paint(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), s: &J, zoom: f32, left: &mut Option<ID2D1Bitmap>) -> Result<()> {
+    unsafe fn paint(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), s: &J, zoom: f32, left: &mut Option<(ID2D1Bitmap, bool)>) -> Result<()> {
         let k = crate::gfx::scale_of(rt); let mut m = crate::gfx::Matrix3x2::identity(); rt.GetTransform(&mut m);
         let px = |v: f32| (v * k).round().max(0.0) as u32; let full = rt.GetPixelSize();
         let src = D2D_RECT_U { left: px(r.left + m.M31), top: px(r.top + m.M32), right: px(r.right + m.M31).min(full.width), bottom: px(r.bottom + m.M32).min(full.height) };
@@ -88,23 +89,26 @@ impl Ascii {
         let tall = if whole { size.1 } else { size.1.div_ceil(4).div_ceil(cell.1) * cell.1 }; let first = if whole { tall } else { tall - (ay as i64).rem_euclid(cell.1 as i64) as u32 }; // (the letters line up over the whole screen: the first strip ends where a letter does)
         // (the copy is not kept between frames: Direct2D hands the same piece of memory to the next one that asks, a page's crossfade too)
         let new = |height| rt.CreateBitmap(D2D_SIZE_U { width: size.0, height }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 });
-        let copy = match room { Some(b) => b, None => new(if whole { tall } else { tall + 2 * MORE })? }; let above = if whole { None } else { Some(new(MORE)?) };
+        // A whole window with rain over it: the letters are read from its own frame and drawn into the copy the rain needs of them anyway, and that is put in the frame: one full-screen copy for the two, not one each
+        let frame = if whole && crate::nrain::on(s) && (src.left, src.top, size) == (0, 0, (full.width, full.height)) && !(cfg!(test) && COPIED.load(std::sync::atomic::Ordering::Relaxed)) { crate::gfx::own_frame(rt) } else { None };
+        let copy = match room { Some(b) => b, None if frame.is_some() => dc.CreateBitmap(D2D_SIZE_U { width: size.0, height: size.1 }, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, colorContext: std::mem::ManuallyDrop::new(None) })?.cast()?, None => new(if whole { tall } else { tall + 2 * MORE })? }; let above = if whole { None } else { Some(new(MORE)?) };
         let unit = dc.GetUnitMode(); let (mut y, mut res) = (0, Ok(()));
         while y < size.1 && res.is_ok() {
             let h = if y == 0 { first } else { tall }.min(size.1 - y); let top = src.top + y; let (up, down) = (MORE.min(y), MORE.min(size.1 - y - h));
             res = (|| {
-                rt.Flush(None, None)?; copy.CopyFromRenderTarget(None, rt, Some(&D2D_RECT_U { top: top - up, bottom: top + h + down, ..src }))?; // (only with no clip or layer pushed)
+                rt.Flush(None, None)?; if frame.is_none() { copy.CopyFromRenderTarget(None, rt, Some(&D2D_RECT_U { top: top - up, bottom: top + h + down, ..src }))?; } let back = frame.as_ref().unwrap_or(&copy); // (only with no clip or layer pushed)
                 if let Some(a) = &above { if up > 0 { copy.CopyFromBitmap(None, a, None)?; } if down > 0 { a.CopyFromRenderTarget(None, rt, Some(&D2D_RECT_U { top: top + h - MORE, bottom: top + h, ..src }))?; } }
                 let c = Consts { at: [ax, ay + (y - up) as f32], size: [size.0 as f32, (up + h + down) as f32], cell: [cell.0 as f32, cell.1 as f32], many: MANY as f32, turn: say.turn, amount: say.amount, vivid: vivid(s) as f32 / 100.0, first: [(ax / cell.0 as f32).floor(), ((ay + (y - up) as f32) / cell.1 as f32).floor()] };
-                cells.SetInput(0, &copy, true); cells.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?; let list = crate::nrain::list(&dc, cells, c.cells())?;
-                fx.SetInput(0, &copy, true); fx.SetInput(1, sheet, true); fx.SetInput(2, &list, true); fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?;
-                let out = fx.GetOutput()?;
+                cells.SetInput(0, back, true); cells.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?; let list = crate::nrain::list(&dc, cells, c.cells())?;
+                fx.SetInput(0, back, true); fx.SetInput(1, sheet, true); fx.SetInput(2, &list, true); fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?;
+                let out = fx.GetOutput()?; let was = if frame.is_some() { let was = dc.GetTarget()?; dc.SetTarget(&copy); Some(was) } else { None };
                 dc.SetTransform(&crate::gfx::Matrix3x2::identity()); dc.SetUnitMode(D2D1_UNIT_MODE_PIXELS); // (pixel for pixel, whatever the screen's scale)
-                dc.DrawImage(&out, Some(&crate::gfx::v2(src.left as f32, top as f32)), Some(&crate::gfx::rect(0.0, up as f32, size.0 as f32, h as f32)), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER); Ok(())
+                dc.DrawImage(&out, Some(&crate::gfx::v2(src.left as f32, top as f32)), Some(&crate::gfx::rect(0.0, up as f32, size.0 as f32, h as f32)), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY); // (every pixel is written, none see-through: what was there need not be read)
+                if let (Some(f), Some(was)) = (&frame, was) { let done = rt.Flush(None, None); dc.SetTarget(&was); done?; f.CopyFromBitmap(None, &copy, None)?; } Ok(())
             })();
             y += h;
         }
-        dc.SetUnitMode(unit); dc.SetTransform(&m); cells.SetInput(0, None, true); for n in 0..3 { fx.SetInput(n, None, true); } if whole { *left = Some(copy); } res
+        dc.SetUnitMode(unit); dc.SetTransform(&m); cells.SetInput(0, None, true); for n in 0..3 { fx.SetInput(n, None, true); } if whole { *left = Some((copy, frame.is_some() && res.is_ok())); } res
     }
 }
 
@@ -227,7 +231,8 @@ mod tests {
             let mut go = |ascii: bool, wet: bool, vivid: f32, bright: f32| { rt.BeginDraw(); rt.Clear(None); for (a, b, c) in &spots { crate::gfx::fill(&rt, crate::gfx::rect((a % w) as f32, (b % h) as f32, (a >> 16 & 127) as f32, (b >> 16 & 63) as f32), 0.0, crate::gfx::rgba(*c as u8, (c >> 8) as u8, (c >> 16) as u8, 1.0)); }
                 let mut room = None; if ascii { letters.draw(&rt, all, (0.0, 0.0), &J::parse(if wet { r#"{"wallAscii":"still","wallDust":"rain"}"# } else { r#"{"wallAscii":"still"}"# }), 1.0, &mut room); assert!(letters.fx.is_some()); } if wet { rain.draw(&rt, all, (0.0, 0.0), (w as f32, h as f32), crate::nrain::say(118.4, 0.9), &mut room); } drop(room); crate::gfx::vivid(&rt, all, vivid, bright);
                 rt.Flush(None, None).unwrap(); step.CopyFromRenderTarget(None, &rt, None).unwrap(); assert!(crate::gfx::end(&rt)); read.CopyFromBitmap(None, &step, None).unwrap(); let m = read.Map(D2D1_MAP_OPTIONS_READ).unwrap(); let px: Vec<u8> = (0..h as usize).flat_map(|y| std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), w as usize * 4).to_vec()).collect(); read.Unmap().unwrap(); px };
-            let looks = [(false, false, 1.0, 1.0), (true, false, 1.0, 1.0), (false, true, 1.0, 1.0), (true, true, 1.0, 0.8), (false, false, 1.5, 1.2), (false, false, 1.0, 1.5)]; let own: Vec<_> = looks.map(|l| go(l.0, l.1, l.2, l.3)).into();
+            let looks = [(false, false, 1.0, 1.0), (true, false, 1.0, 1.0), (false, true, 1.0, 1.0), (true, true, 1.0, 0.8), (false, false, 1.5, 1.2), (false, false, 1.0, 1.5)]; COPIED.store(true, std::sync::atomic::Ordering::Relaxed); let own: Vec<_> = looks.map(|l| go(l.0, l.1, l.2, l.3)).into(); COPIED.store(false, std::sync::atomic::Ordering::Relaxed);
+            for (l, own) in looks.iter().zip(&own) { assert!(go(l.0, l.1, l.2, l.3) == *own, "{w}x{h} {l:?}: the letters read from the window's own frame differ"); }
             let other = window(ow, oh); let r = other.rt(); let frame = || { r.BeginDraw(); r.Clear(Some(&crate::gfx::rgba(200, 10, 10, 1.0))); assert!(crate::gfx::end(&r)); assert!(!crate::gfx::away(&r)); };
             for round in 0..3 { frame(); for (l, own) in looks.iter().zip(&own) { let px = go(l.0, l.1, l.2, l.3); let off: Vec<usize> = px.chunks(w as usize * 4).zip(own.chunks(w as usize * 4)).enumerate().filter(|(_, (a, b))| a != b).map(|(y, _)| y).collect(); assert!(off.is_empty() && px.iter().any(|v| *v > 40), "{w}x{h} {l:?}, round {round}: rows {off:?} differ"); }
                 assert!(crate::gfx::away(&r)); if round == 0 { r.BeginDraw(); let old = crate::gfx::last_frame(&r).unwrap(); crate::gfx::draw(&r, &old, all, 0.5); assert!(crate::gfx::end(&r) && !crate::gfx::away(&r)); } /* (from Windows' own copy) */ else if round == 1 { other.rest(); assert!(crate::gfx::spare(&rt, w, h).is_none() && other.wake()); } else { other.resize(300, 200); assert!(crate::gfx::spare(&rt, w, h).is_none()); frame(); } }

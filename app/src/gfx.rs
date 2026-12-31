@@ -102,7 +102,7 @@ pub fn v2(x: f32, y: f32) -> Vector2 { Vector2 { X: x, Y: y } }
 
 // The graphics card, one connection for every window's surface. Made here, not by Direct2D (CreateHwndRenderTarget): only then can memory it no longer
 // uses be handed back (`give_back`); Direct2D's own kept every picture, copy and surface once made, 15 to 30 MB of graphics memory for good.
-struct Card { d3: ID3D11Device, d2: ID2D1Device, cards: RefCell<IDXGIFactory1>, tried: Cell<bool> } // (tried: `warm_video` has been asked)
+struct Card { d3: ID3D11Device, d2: ID2D1Device, cards: RefCell<IDXGIFactory1>, tried: Cell<bool>, real: bool, packs: Cell<Option<bool>> } // (tried: `warm_video` has been asked; real: not the processor doing a card's work; packs: `packs` has been tried)
 thread_local! { static CARD: RefCell<Option<Rc<Card>>> = const { RefCell::new(None) }; static CHAINS: RefCell<Vec<(usize, Option<IDXGISwapChain1>, isize, *const Card)>> = const { RefCell::new(vec![]) }; } // (CHAINS: what shows each surface's frame, by the surface (none: a see-through window's, `hand_over`), its window, and the connection it was made on: `end`)
 // What a bar's blurred glass is made with, kept for its next frame: surface, box and blur, whether this frame used it, the copy, and the smaller and smaller pictures. Made new for every frame they were a quarter of the bar's drawing time.
 // Only for a window's own surface, and gone with it (Screen's drop), so an address used again never finds an old one's
@@ -142,7 +142,7 @@ fn card() -> Option<Rc<Card>> {
     let made = [(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT), (D3D_DRIVER_TYPE_HARDWARE, Default::default()), (D3D_DRIVER_TYPE_WARP, Default::default())].into_iter().filter(|k| k.0 == D3D_DRIVER_TYPE_WARP || !no_card()).find_map(|(kind, video)| unsafe { // (WARP: no graphics card that can, drawn by the processor, as Direct2D's own did)
         let mut d = None;
         D3D11CreateDevice(None, kind, Default::default(), video | D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut d), None, None).ok()?; // (without the graphics driver's own helper threads, 45 of them here: they took a fifth of duskscape.'s processor time for nothing)
-        let d3 = d?; let d2 = with(|g| g.d2d.cast::<ID2D1Factory1>()?.CreateDevice(&d3.cast::<IDXGIDevice>()?)).ok()?; let cards = RefCell::new(CreateDXGIFactory1().ok()?); Some(Rc::new(Card { d3, d2, cards, tried: Cell::new(false) }))
+        let d3 = d?; let d2 = with(|g| g.d2d.cast::<ID2D1Factory1>()?.CreateDevice(&d3.cast::<IDXGIDevice>()?)).ok()?; let cards = RefCell::new(CreateDXGIFactory1().ok()?); Some(Rc::new(Card { d3, d2, cards, tried: Cell::new(false), real: kind == D3D_DRIVER_TYPE_HARDWARE, packs: Cell::new(None) }))
     });
     CARDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); BLURS.with(|b| b.borrow_mut().clear()); CARD.with(|c| *c.borrow_mut() = made.clone());
     if VIDEO.lock().unwrap().is_some() { if let Some(c) = &made { ready(c); } else { *VIDEO.lock().unwrap() = None; } } // (the video played on the one before: on this one too, at once. Every window is made again now anyway)
@@ -167,6 +167,27 @@ pub fn shared(rt: &ID2D1RenderTarget, pic: &ID3D11Texture2D, handle: usize) -> O
     let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_UNKNOWN, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
     Some((dc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>().ok()?, Some(&props)).ok()?.cast().ok()?, lock))
 } }
+// A picture changed a little at a time (a GIF, nwall.rs Frames): the change goes straight into memory the graphics card copies from by itself, not the whole picture through Windows' hands: half the processor time. None: not on our connection (a snapshot)
+pub struct Moving { pub bmp: ID2D1Bitmap, pic: ID3D11Texture2D, from: ID3D11Texture2D, on: ID3D11DeviceContext, size: (u32, u32) }
+impl Moving {
+    // (what is written has its rows filled up to 8 pixels)
+    pub fn new(rt: &ID2D1RenderTarget, w: u32, h: u32) -> Option<Moving> { if !ours(rt) { return None; } let c = card_now()?; unsafe {
+        let make = |w: u32, usage: D3D11_USAGE, bind: u32, cpu: u32| { let mut t = None; c.d3.CreateTexture2D(&D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: usage, BindFlags: bind, CPUAccessFlags: cpu, MiscFlags: 0 }, None, Some(&mut t)).ok()?; t };
+        let (pic, from) = (make(w, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE.0 as u32, 0)?, make(w.next_multiple_of(8), D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_WRITE.0 as u32)?);
+        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
+        let bmp = rt.cast::<ID2D1DeviceContext>().ok()?.CreateBitmapFromDxgiSurface(&pic.cast::<IDXGISurface>().ok()?, Some(&props)).ok()?.cast().ok()?; Some(Moving { bmp, pic, from, on: c.d3.GetImmediateContext().ok()?, size: (w, h) })
+    } }
+    // put: writes what changed into the picture as it was, and how many bytes from one row to the next
+    pub fn change(&self, put: impl FnOnce(&mut [u8], usize)) -> Option<()> { let (w, h) = self.size; unsafe {
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default(); self.on.Map(&self.from, 0, D3D11_MAP_WRITE, 0, Some(&mut m)).ok()?; let row = m.RowPitch as usize;
+        put(std::slice::from_raw_parts_mut(m.pData as *mut u8, row * (h as usize - 1) + w.next_multiple_of(8) as usize * 4), row); self.on.Unmap(&self.from, 0);
+        self.on.CopySubresourceRegion(&self.pic, 0, 0, 0, 0, &self.from, 0, Some(&D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 })); Some(())
+    } }
+}
+// `rt` is drawn by a real graphics card, by our connection to it (not a snapshot, nor the processor standing in for a card: a small program for each pixel costs that one eight times a plain picture, and its rounding is its own)
+pub fn on_card(rt: &ID2D1RenderTarget) -> bool { ours(rt) && card_now().is_some_and(|c| c.real) }
+// this PC has none that can: Windows draws with the processor
+pub fn no_real_card() -> bool { card_now().is_some_and(|c| !c.real) }
 // `rt` is drawn by our connection to the card (not a snapshot)
 pub fn ours(rt: &ID2D1RenderTarget) -> bool { let d = rt.cast::<ID2D1DeviceContext>().ok().and_then(|c| unsafe { c.GetDevice() }.ok()); d.is_some() && card_now().is_some_and(|c| d.as_ref() == Some(&c.d2)) }
 // a window's surface made on a connection that is not used any more: its next `end` says it is lost
@@ -174,13 +195,28 @@ pub fn left(rt: &ID2D1RenderTarget) -> bool { CHAINS.with(|c| c.borrow().iter().
 // The same for a video's frame as it was decoded (NV12: 1.5 bytes a pixel, not 4), its colours worked out as it is drawn. space: how they are to be read (DXGI_COLOR_SPACE_TYPE).
 // Tried on a tiny picture first: a card that can't would only say so at the end of a window's frame, and every frame after it would fail too
 pub fn shared_yuv(rt: &ID2D1RenderTarget, pic: &ID3D11Texture2D, handle: usize, space: i32) -> Option<(ID2D1ImageSource, ID2D1Device, Option<Lock>)> { unsafe {
-    let c = card_now()?; let dc = rt.cast::<ID2D1DeviceContext2>().ok()?; if dc.GetDevice().ok()? != c.d2 { return None; }
+    let c = card_now()?; let dc = rt.cast::<ID2D1DeviceContext>().ok()?; if dc.GetDevice().ok()? != c.d2 { return None; }
     let (t, lock) = theirs(&c, pic, handle)?;
-    let img = dc.CreateImageSourceFromDxgi(&[Some(t.cast::<IDXGISurface>().ok()?)], DXGI_COLOR_SPACE_TYPE(space), D2D1_IMAGE_SOURCE_FROM_DXGI_OPTIONS_NONE).ok()?;
-    let tiny = c.d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?; let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, colorContext: std::mem::ManuallyDrop::new(None) };
-    tiny.SetTarget(&tiny.CreateBitmap(D2D_SIZE_U { width: 8, height: 8 }, None, 0, &props).ok()?);
-    if lock.as_ref().is_some_and(|l| !l.hold()) { return None; } tiny.BeginDraw(); tiny.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); let ok = tiny.EndDraw(None, None).is_ok(); if let Some(l) = &lock { l.let_go(); }
-    ok.then(|| (img, c.d2.clone(), lock))
+    let img = yuv(&c.d2, &t.cast().ok()?, space, lock.as_ref())?; Some((img, c.d2.clone(), lock))
+} }
+unsafe fn tiny_picture(dc: &ID2D1DeviceContext, how: D2D1_BITMAP_OPTIONS) -> Option<ID2D1Bitmap1> { dc.CreateBitmap(D2D_SIZE_U { width: 8, height: 8 }, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: how, colorContext: std::mem::ManuallyDrop::new(None) }).ok() }
+// This card puts a picture kept colour by colour (nplanes.rs) together right: tried once for each connection, `draw` on a tiny frame, which must come out as `px`
+pub fn packs(px: &[u8], draw: impl FnOnce(&ID2D1RenderTarget) -> Option<()>) -> bool {
+    let Some(c) = card_now() else { return false }; if let Some(p) = c.packs.get() { return p; }
+    let ok = (|| unsafe { let dc = c.d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?; let to = tiny_picture(&dc, D2D1_BITMAP_OPTIONS_TARGET)?; dc.SetTarget(&to); dc.BeginDraw(); let drew = draw(&dc.cast().ok()?); dc.EndDraw(None, None).ok()?; drew?;
+        let read = tiny_picture(&dc, D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?; read.CopyFromBitmap(None, &to, None).ok()?; let m = read.Map(D2D1_MAP_OPTIONS_READ).ok()?; let same = (0..8).all(|y| std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), 32) == &px[y * 32..y * 32 + 32]); let _ = read.Unmap(); same.then_some(()) })().is_some();
+    c.packs.set(Some(ok)); ok
+}
+unsafe fn yuv(d2: &ID2D1Device, s: &IDXGISurface, space: i32, lock: Option<&Lock>) -> Option<ID2D1ImageSource> {
+    let tiny = d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?; tiny.SetTarget(&tiny_picture(&tiny, D2D1_BITMAP_OPTIONS_TARGET)?); let img = tiny.cast::<ID2D1DeviceContext2>().ok()?.CreateImageSourceFromDxgi(&[Some(s.clone())], DXGI_COLOR_SPACE_TYPE(space), D2D1_IMAGE_SOURCE_FROM_DXGI_OPTIONS_NONE).ok()?;
+    if lock.is_some_and(|l| !l.hold()) { return None; } tiny.BeginDraw(); tiny.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); let ok = tiny.EndDraw(None, None).is_ok(); if let Some(l) = lock { l.let_go(); }
+    ok.then_some(img)
+}
+// ...and for a video decoder's own pictures, drawn where they are: each of them, then `edge` (nwall.rs `Now`). None: they are on another connection, or this card can't
+pub fn live_yuv(d2: &ID2D1Device, pics: &ID3D11Texture2D, edge: Option<&ID3D11Texture2D>, space: i32) -> Option<Vec<ID2D1ImageSource>> { unsafe {
+    let c = card_now()?; if c.d2 != *d2 || pics.GetDevice().ok()? != c.d3 { return None; } let mut d = D3D11_TEXTURE2D_DESC::default(); pics.GetDesc(&mut d);
+    let mut v = vec![]; for i in 0..d.ArraySize { let s: IDXGISurface = if d.ArraySize == 1 { pics.cast().ok()? } else { pics.cast::<IDXGIResource1>().ok()?.CreateSubresourceSurface(i).ok()?.cast().ok()? }; v.push(yuv(d2, &s, space, None)?); }
+    if let Some(e) = edge { v.push(yuv(d2, &e.cast().ok()?, space, None)?); } Some(v)
 } }
 // Windows says "the graphics cards changed" for much less than another card (seen 5 s after starting): the connection stays while the first card, the one a new connection would be made on, is still the one it is on
 fn same_card(c: &Card) -> bool { (|| unsafe {
@@ -257,12 +293,15 @@ pub fn end(rt: &ID2D1RenderTarget) -> bool {
 // Room for a copy of a w x h part of `rt`'s frame while it is worked on, at no cost: the frame of another window of ours just as big (the other screen's: 8 MB at 1920x1080; in a bigger one the card rounds where it looks a little otherwise, off by up to 3 of 255). Windows shows each window from a copy of its own, so between two of its drawings its frame is free.
 // Let go of it before the frame ends. None: no such window, or it rests; and never for something as small as a taskbar, which would only make that window's next crossfade fetch its old frame from Windows (`last_frame`)
 pub fn spare(rt: &ID2D1RenderTarget, w: u32, h: u32) -> Option<ID2D1Bitmap> { room(rt, w, h, None) }
+// (to read from and to draw into)
+unsafe fn as_room(dc: &ID2D1DeviceContext, frame: &IDXGISurface) -> Option<ID2D1Bitmap> { let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: dc.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, colorContext: std::mem::ManuallyDrop::new(None) }; dc.CreateBitmapFromDxgiSurface(frame, Some(&props)).ok()?.cast().ok() }
+// The frame `rt` is drawing, as a picture to read: only while something else is drawn into (nascii.rs). None: not a window's frame
+pub fn own_frame(rt: &ID2D1RenderTarget) -> Option<ID2D1Bitmap> { let chain = CHAINS.with(|c| c.borrow().iter().find(|c| c.0 == rt.as_raw() as usize).and_then(|c| c.1.clone()))?; unsafe { as_room(&rt.cast().ok()?, &chain.GetBuffer(0).ok()?) } }
 fn room(rt: &ID2D1RenderTarget, w: u32, h: u32, what: Option<u64>) -> Option<ID2D1Bitmap> {
     if w * h < 1 << 19 { return None; } let at = rt.as_raw() as usize; let dc = rt.cast::<ID2D1DeviceContext>().ok()?;
     let (b, x) = CHAINS.with(|c| { let c = c.borrow(); let on = c.iter().find(|c| c.0 == at)?.3; c.iter().filter(|c| c.0 != at && c.3 == on).find_map(|c| unsafe {
         let frame: IDXGISurface = c.1.as_ref()?.GetBuffer(0).ok()?; let d = frame.GetDesc().ok()?; if (d.Width, d.Height) != (w, h) { return None; }
-        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
-        Some((dc.CreateBitmapFromDxgiSurface(&frame, Some(&props)).ok()?.cast().ok()?, (c.0, c.2))) }) })?;
+        Some((as_room(&dc, &frame)?, (c.0, c.2))) }) })?;
     AWAY.with(|a| { let mut a = a.borrow_mut(); a.retain(|a| a.0 != x.0); a.push((x.0, x.1, what.map(|w| (w, std::time::Instant::now())))); }); Some(b)
 }
 // The background `rt` has finished, put in the other window's frame for it to go on from (`what`: what it is, as a number), and is it there for this one? Only one put there this very moment: a new video frame has both windows drawn one right after the other
@@ -297,17 +336,20 @@ pub fn last_frame(rt: &ID2D1RenderTarget) -> Option<ID2D1Bitmap> {
     }
 }
 // A drawing surface that is a picture in memory (for the snapshot check), and saving such a picture as a PNG file.
-pub fn offscreen(w_px: u32, h_px: u32, scale: f32) -> Option<(IWICBitmap, ID2D1RenderTarget)> {
-    with(|g| unsafe {
+pub fn offscreen(w_px: u32, h_px: u32, scale: f32) -> Option<(IWICBitmap, ID2D1RenderTarget)> { with(|g| offscreen_on(g, &g.d2d, w_px, h_px, scale)) }
+// ...for words only, and nothing of it left after: Direct2D keeps the graphics card it plays in memory for this (WARP) as long as the factory it was made with, about 2 MB, so this one has its own
+pub fn offscreen_once(w_px: u32, h_px: u32) -> Option<(IWICBitmap, ID2D1RenderTarget)> { with(|g| offscreen_on(g, &unsafe { D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.ok()?, w_px, h_px, 1.0)) }
+fn offscreen_on(g: &Gfx, d2d: &ID2D1Factory, w_px: u32, h_px: u32, scale: f32) -> Option<(IWICBitmap, ID2D1RenderTarget)> {
+    unsafe {
         let bmp = g.wic.CreateBitmap(w_px, h_px, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).ok()?;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0 * scale, dpiY: 96.0 * scale, usage: D2D1_RENDER_TARGET_USAGE_NONE, minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
-        let rt = g.d2d.CreateWicBitmapRenderTarget(&bmp, &props).ok()?;
+        let rt = d2d.CreateWicBitmapRenderTarget(&bmp, &props).ok()?;
         Some((bmp, rt))
-    })
+    }
 }
 pub fn save_png(bmp: &IWICBitmap, file: &str) -> bool {
     with(|g| unsafe {
@@ -603,7 +645,10 @@ unsafe fn upright(g: &Gfx, frame: IWICBitmapFrameDecode) -> Option<IWICBitmapSou
     let r = g.wic.CreateBitmapFlipRotator().ok()?; r.Initialize(&all, t).ok()?; r.cast().ok()
 }
 // A picture filling exactly w x h pixels, cropped from its middle (CSS background: center/cover).
-pub fn decode_cover(bytes: &[u8], w: u32, h: u32) -> Option<Px> {
+pub fn decode_cover(bytes: &[u8], w: u32, h: u32) -> Option<Px> { all_of(&cover_source(bytes, w, h)?, w, h) }
+fn all_of(src: &IWICFormatConverter, w: u32, h: u32) -> Option<Px> { let mut px = vec![0u8; (w * h * 4) as usize]; unsafe { src.CopyPixels(std::ptr::null(), w * 4, &mut px) }.ok()?; Some(Px { w, h, px }) }
+// (reads `bytes` as its pixels are asked for: not to be kept longer than those)
+fn cover_source(bytes: &[u8], w: u32, h: u32) -> Option<IWICFormatConverter> {
     let (iw, ih) = size_of(bytes)?;
     let s = (w as f32 / iw as f32).max(h as f32 / ih as f32);
     let (cw, ch) = (((w as f32 / s).round() as u32).clamp(1, iw), ((h as f32 / s).round() as u32).clamp(1, ih));
@@ -617,13 +662,33 @@ pub fn decode_cover(bytes: &[u8], w: u32, h: u32) -> Option<Px> {
         sc.Initialize(&clip, w, h, WICBitmapInterpolationModeHighQualityCubic).ok()?;
         let conv = g.wic.CreateFormatConverter().ok()?;
         conv.Initialize(&sc, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
-        Some(Px { w, h, px })
+        Some(conv)
     })
 }
+// A picture as big as the screen, unpacked a strip at a time, never whole (8 MB at 1920x1080): filling w x h as `decode_cover`, or made that size as `decode`; the same pixels as theirs. `each`: a strip's first row, its pixels
+pub fn strips(bytes: &[u8], cover: bool, w: u32, h: u32, mut each: impl FnMut(u32, &[u8]) -> Option<()>) -> Option<()> {
+    let src = if cover { cover_source(bytes, w, h)? } else { source(bytes, Some((w, h)), None, WICBitmapInterpolationModeHighQualityCubic)?.0 }; let mut px = vec![0u8; (w * STRIP.min(h) * 4) as usize];
+    for y in (0..h).step_by(STRIP as usize) { let n = STRIP.min(h - y); let px = &mut px[..(w * n * 4) as usize]; unsafe { src.CopyPixels(&WICRect { X: 0, Y: y as i32, Width: w as i32, Height: n as i32 }, w * 4, px) }.ok()?; each(y, px)?; }
+    Some(())
+}
+const STRIP: u32 = 64;
+// ...straight into a bitmap
+pub fn bitmap_in_strips(rt: &ID2D1RenderTarget, bytes: &[u8], cover: bool, w: u32, h: u32, scale: f32, mut each: impl FnMut(u32, &[u8])) -> Option<ID2D1Bitmap> {
+    let b = empty(rt, w, h, scale)?; strips(bytes, cover, w, h, |y, px| { each(y, px); send(&b, w, y, px) })?; Some(b)
+}
+fn empty(rt: &ID2D1RenderTarget, w: u32, h: u32, scale: f32) -> Option<ID2D1Bitmap> { unsafe { rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &like(scale)) }.ok() }
+fn like(scale: f32) -> D2D1_BITMAP_PROPERTIES { D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0 * scale, dpiY: 96.0 * scale } }
+// A strip on its way to the graphics card at once (Flush): what waits there is held in memory by the graphics driver, all 8 MB of a picture sent in one go
+fn send(b: &ID2D1Bitmap, w: u32, y: u32, px: &[u8]) -> Option<()> { send_by(b, w, y, px, 4) }
+// ...of `n` bytes a pixel
+pub fn send_by(b: &ID2D1Bitmap, w: u32, y: u32, px: &[u8], n: u32) -> Option<()> { unsafe {
+    b.CopyFromMemory(Some(&D2D_RECT_U { left: 0, top: y, right: w, bottom: y + px.len() as u32 / (w * n) }), px.as_ptr() as _, w * n).ok()?; send_off(); Some(())
+} }
 pub fn decode(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>) -> Option<Px> { decode_by(bytes, fit, rows, WICBitmapInterpolationModeHighQualityCubic) }
 fn decode_by(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>, how: WICBitmapInterpolationMode) -> Option<Px> {
+    let (src, w, h) = source(bytes, fit, rows, how)?; all_of(&src, w, h)
+}
+fn source(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>, how: WICBitmapInterpolationMode) -> Option<(IWICFormatConverter, u32, u32)> {
     if bytes.is_empty() { return None; }
     with(|g| unsafe {
         let stream = g.wic.CreateStream().ok()?;
@@ -648,9 +713,7 @@ fn decode_by(bytes: &[u8], fit: Option<(u32, u32)>, rows: Option<(u32, u32)>, ho
         }
         let conv = g.wic.CreateFormatConverter().ok()?;
         conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
-        Some(Px { w, h, px })
+        Some((conv, w, h))
     })
 }
 // A cover to make its glows from. They squash it to 64 x 64 and 36 x 36 averages, so one over 1280 pixels is unpacked at 576 x 576, whole pixels for each and averaged too (Fant): a 3000 pixel cover was 34 MB
@@ -662,6 +725,12 @@ fn a_big_cover_unpacked_small_glows_the_same() {
     assert_eq!((small.w, small.h), (576, 576));
     for (a, c) in [(album_glow(&all, true, 1.2, 1.0), album_glow(&small, true, 1.2, 1.0)), (soft_glow(&all, 2.0, 1.1), soft_glow(&small, 2.0, 1.1))] { assert!(a.px.iter().zip(&c.px).all(|(x, y)| x.abs_diff(*y) <= 2)); }
 }
+#[test]
+fn a_picture_in_strips_is_the_same() {
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../gallery/themes/sky-islands/screenshot.jpg")).unwrap();
+    for (cover, w, h) in [(true, 700, 401), (true, 1920, 1080), (false, 333, 129), (false, 90, 50)] { let whole = if cover { decode_cover(&b, w, h) } else { decode(&b, Some((w, h)), None) }.unwrap();
+        let mut got = vec![]; strips(&b, cover, w, h, |y, px| { assert_eq!(got.len(), (y * w * 4) as usize); got.extend_from_slice(px); Some(()) }).unwrap(); assert!(got == whole.px, "{cover} {w}x{h}"); }
+}
 pub fn size_of(bytes: &[u8]) -> Option<(u32, u32)> {
     with(|g| unsafe {
         let stream = g.wic.CreateStream().ok()?; stream.InitializeFromMemory(bytes).ok()?;
@@ -670,12 +739,12 @@ pub fn size_of(bytes: &[u8]) -> Option<(u32, u32)> {
         Some(if turned(&frame).0 & 1 == 1 { (h, w) } else { (w, h) }) // (a quarter turn, 90 or 270: 1 or 3)
     })
 }
+// What was drawn or sent so far goes to the graphics card at once: many pictures in a row wait there in memory otherwise, held by the graphics driver for seconds (the 25 of Settings > Themes: 5 MB)
+pub fn send_off() { if let Some(c) = card_now().and_then(|c| unsafe { c.d3.GetImmediateContext() }.ok()) { unsafe { c.Flush() }; } }
 // The picture as a Direct2D bitmap whose size in CSS pixels is (w, h) / scale.
 pub fn bitmap(rt: &ID2D1RenderTarget, p: &Px, scale: f32) -> Option<ID2D1Bitmap> {
-    unsafe {
-        let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0 * scale, dpiY: 96.0 * scale };
-        rt.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.px.as_ptr() as _), p.w * 4, &props).ok()
-    }
+    if p.px.len() > 2 << 20 { let b = empty(rt, p.w, p.h, scale)?; for (i, px) in p.px.chunks((p.w * STRIP * 4) as usize).enumerate() { send(&b, p.w, i as u32 * STRIP, px)?; } return Some(b); }
+    unsafe { rt.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.px.as_ptr() as _), p.w * 4, &like(scale)).ok() }
 }
 // A button that asks twice. `slot` holds the armed button and when; `secs` is how long the "Sure?" waits. 0 = ignore (a second
 // click within 500 ms of the first: a double-click), 1 = armed now (redraw), 2 = confirmed (go).
@@ -891,6 +960,11 @@ pub fn tile(rt: &ID2D1RenderTarget, b: &ID2D1Bitmap, area: D2D_RECT_F, dy: f32, 
     }
 }
 
+// A picture of one byte a pixel, and whether one is
+pub fn mask(rt: &ID2D1RenderTarget, p: &Px) -> Option<ID2D1Bitmap> { mask_of(rt, p.w, p.h, Some(p.px.as_ptr() as _)) }
+pub fn mask_of(rt: &ID2D1RenderTarget, w: u32, h: u32, px: Option<*const std::ffi::c_void>) -> Option<ID2D1Bitmap> { unsafe { rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, px, w, &D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 }) }.ok() }
+pub fn is_mask(b: &ID2D1Bitmap) -> bool { unsafe { b.GetPixelFormat() }.format == DXGI_FORMAT_A8_UNORM }
+
 // ---- shadows (CSS box-shadow and filter: drop-shadow), made once on the CPU: blur = 2 x sigma, as CSS defines it ----
 // Blur an alpha mask (w x h, 0..1) with a Gaussian of `sigma` pixels, both directions (outside it counts as empty).
 // Three box blurs one after another, each a running sum, so the cost does not grow with the blur: done exactly
@@ -956,10 +1030,11 @@ pub fn drop_shadow(p: &Px, blur_px: f32, c: D2D1_COLOR_F) -> (Px, u32) {
 pub fn box_shadow(w0: u32, h0: u32, r: f32, blur_px: f32, c: D2D1_COLOR_F) -> (Px, u32) {
     let sigma = (blur_px / 2.0).max(0.5); let pad = (sigma * 3.0).ceil() as usize;
     let (w, h) = (w0 as usize + 2 * pad, h0 as usize + 2 * pad);
-    // the last blurred shape is kept (about half a MB): a new album colour (Follow the album cover) only recolours the cover's glow, which took 12ms every song
+    // the last coloured one's blurred shape is kept (about half a MB): a new album colour (Follow the album cover) only recolours the cover's glow, which took 12ms every song
     thread_local! { static LAST: std::cell::RefCell<Option<([u32; 4], Vec<u8>)>> = const { std::cell::RefCell::new(None) }; }
     let key = [w0, h0, r.to_bits(), blur_px.to_bits()];
-    let kept = LAST.take().filter(|x| x.0 == key).map(|x| x.1);
+    let glow = c.r + c.g + c.b > 0.0; // (a black one is never asked for again: not kept, and leaves the glow's be)
+    let kept = if glow { LAST.take().filter(|x| x.0 == key).map(|x| x.1) } else { None };
     let mask = kept.unwrap_or_else(|| {
         let mut m = vec![0f32; w * h];
         let (bw, bh) = (w0 as f32, h0 as f32);
@@ -973,7 +1048,7 @@ pub fn box_shadow(w0: u32, h0: u32, r: f32, blur_px: f32, c: D2D1_COLOR_F) -> (P
     });
     let mut px = vec![0u8; w * h * 4];
     for i in 0..w * h { let a = (mask[i] as f32 / 255.0 * c.a).clamp(0.0, 1.0); px[i * 4] = (c.b * a * 255.0).round() as u8; px[i * 4 + 1] = (c.g * a * 255.0).round() as u8; px[i * 4 + 2] = (c.r * a * 255.0).round() as u8; px[i * 4 + 3] = (a * 255.0).round() as u8; }
-    LAST.set(Some((key, mask)));
+    if glow { LAST.set(Some((key, mask))); }
     (Px { w: w as u32, h: h as u32, px }, pad as u32)
 }
 // ...that shadow as a bitmap, a third or (very soft ones) a quarter as big each way: it has no detail to lose, and stretched back over the same box it looks
@@ -1111,8 +1186,11 @@ fn build_path(d: &str, k: f32) -> Option<ID2D1PathGeometry> {
 // ---- text ----
 // A font as the CSS names it, plus its ascent and descent, so a line can be placed the way CSS line-height places it.
 #[derive(Clone)] // (family and weight as asked: Edit look makes the same font again in another size, weight or family, neditor.rs)
-pub struct Font { pub format: IDWriteTextFormat, pub size: f32, pub ascent: f32, pub descent: f32, pub found: bool, pub family: String, pub weight: i32, pub id: u64, pub dots: IDWriteInlineObject } // (dots: the "…" where a line is cut, shared by all its lines: one each took as much memory as the line itself. id: its own for each font made, shared by its copies)
+pub struct Font { pub format: IDWriteTextFormat, pub size: f32, pub ascent: f32, pub descent: f32, pub found: bool, pub family: String, pub weight: i32, pub id: u64, pub dots: Rc<std::cell::OnceCell<IDWriteInlineObject>> } // (dots: the "…" where a line is cut, made for the first line that is and shared by all of them: it holds 17 KB, as a whole line does, and most fonts never cut one. id: its own for each font made, shared by its copies)
 thread_local! { static MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+// What is used for a font this PC does not have, and how bold. Windows 10 lacks two of ours: "Segoe UI Variable ..." (Segoe UI: the same heights, at most 2% wider; no bolder than 700, the most the Variable one has, or 800 would pick the far heavier Segoe UI Black) and "Cascadia ..." (Consolas)
+fn stand_in(asked: &str, weight: i32) -> (&'static str, i32) { if asked.starts_with("Cascadia ") { ("Consolas", weight) } else { ("Segoe UI", if asked.starts_with("Segoe UI Variable") { weight.min(700) } else { weight }) } }
+#[test] fn windows_10_gets_fonts_it_has() { assert_eq!(stand_in("Segoe UI Variable Display", 800), ("Segoe UI", 700)); assert_eq!(stand_in("Segoe UI Variable Text", 600), ("Segoe UI", 600)); assert_eq!(stand_in("Cascadia Mono", 400), ("Consolas", 400)); assert_eq!(stand_in("My font", 800), ("Segoe UI", 800)); }
 pub fn font(family: &str, weight: i32, size: f32) -> Option<Font> {
     // (one font for everything, Edit look: duskscape.'s own "Segoe UI ..." text fonts become that one; symbols and emoji stay)
     let all = OWN.with(|o| o.borrow().all.clone());
@@ -1123,16 +1201,15 @@ pub fn font(family: &str, weight: i32, size: f32) -> Option<Font> {
         g.dw.GetSystemFontCollection(&mut sys, false).ok()?;
         let sys = sys?;
         let find = |c: &IDWriteFontCollection, n: &str| { let (mut index, mut exists) = (0u32, windows::core::BOOL(0)); let _ = c.FindFamilyName(PCWSTR(wide(n).as_ptr()), &mut index, &mut exists); exists.as_bool().then_some(index) };
-        // one of your own fonts first, then Windows'; a name neither has (its file is gone): Segoe UI
+        // one of your own fonts first, then Windows'; a name neither has (its file is gone, or an older Windows): `stand_in`
         let own = OWN.with(|o| o.borrow().coll.clone()).and_then(|c| find(&c, asked).map(|i| (c, i)));
         let mine = own.is_some();
-        let (coll, index, name, found) = match own { Some((c, i)) => (c, i, asked, true), None => match find(&sys, asked) { Some(i) => (sys, i, asked, true), None => { let i = find(&sys, "Segoe UI").unwrap_or(0); (sys, i, "Segoe UI", false) } } };
+        let (coll, index, name, found, bold) = match own { Some((c, i)) => (c, i, asked, true, weight), None => match find(&sys, asked) { Some(i) => (sys, i, asked, true, weight), None => { let (n, w) = stand_in(asked, weight); let i = find(&sys, n).unwrap_or(0); (sys, i, n, false, w) } } };
         let mut m = DWRITE_FONT_METRICS::default();
-        if let Ok(f) = coll.GetFontFamily(index).and_then(|fam| fam.GetFirstMatchingFont(DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)) { f.GetMetrics(&mut m); }
+        if let Ok(f) = coll.GetFontFamily(index).and_then(|fam| fam.GetFirstMatchingFont(DWRITE_FONT_WEIGHT(bold), DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)) { f.GetMetrics(&mut m); }
         let em = m.designUnitsPerEm.max(1) as f32;
-        let format = g.dw.CreateTextFormat(PCWSTR(wide(name).as_ptr()), if mine { Some(&coll) } else { None }, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, PCWSTR(wide("en-us").as_ptr())).ok()?;
-        let dots = g.dw.CreateEllipsisTrimmingSign(&format).ok()?;
-        Some(Font { format, dots, size, ascent: m.ascent as f32 / em * size, descent: m.descent as f32 / em * size, found, family: family.to_string(), weight, id: MADE.with(|m| { m.set(m.get() + 1); m.get() }) })
+        let format = g.dw.CreateTextFormat(PCWSTR(wide(name).as_ptr()), if mine { Some(&coll) } else { None }, DWRITE_FONT_WEIGHT(bold), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, PCWSTR(wide("en-us").as_ptr())).ok()?;
+        Some(Font { format, dots: Default::default(), size, ascent: m.ascent as f32 / em * size, descent: m.descent as f32 / em * size, found, family: family.to_string(), weight, id: MADE.with(|m| { m.set(m.get() + 1); m.get() }) })
     })
 }
 // ---- your own fonts (Edit look > Font > "Add a font…") ----
@@ -1217,17 +1294,52 @@ pub fn readable(hex6: &str) -> String {
 // One line of text in a box `max_w` wide, cut with "…" if longer (white-space: nowrap; text-overflow: ellipsis), with
 // CSS line-height `line_h`, placed exactly as the web engine (Blink) places it, measured against it: the font's ascent
 // and descent are rounded to whole pixels, and the half-leading (line_h - ascent - descent) / 2 is rounded down.
+// (layout: only where something is still asked of it or changed in it; else just the letters, ready to draw: DirectWrite holds 17 KB for a layout, however short its text. ink: where its letters start and end in its box, a letter's own side room left out)
 #[derive(Clone)]
-pub struct Line { pub layout: IDWriteTextLayout, pub width: f32, pub baseline: f32 }
+pub struct Line { pub layout: Option<IDWriteTextLayout>, pub glyphs: Rc<Vec<Glyphs>>, pub width: f32, pub baseline: f32, pub ink: (f32, f32) }
+pub struct Glyphs { face: IDWriteFontFace, em: f32, ids: Vec<u16>, wide: Vec<f32>, moved: Vec<DWRITE_GLYPH_OFFSET>, side: windows::core::BOOL, bidi: u32, mode: DWRITE_MEASURING_MODE, at: (f32, f32) }
+fn ink_of(l: &IDWriteTextLayout) -> Option<(f32, f32)> { unsafe { l.GetOverhangMetrics().ok().map(|o| (-o.left, l.GetMaxWidth() + o.right)) } }
+impl Line {
+    pub fn of(layout: IDWriteTextLayout, width: f32, baseline: f32) -> Line { Line { layout: Some(layout), glyphs: Default::default(), width, baseline, ink: (0.0, width) } }
+    pub fn ink(&self) -> (f32, f32) { self.layout.as_ref().and_then(ink_of).unwrap_or(self.ink) }
+    pub fn centred(&self) { if let Some(l) = &self.layout { unsafe { let _ = l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); } } } // (a wrapped text, `lines`: a line of its own has nothing to be in the middle of)
+    // its letters taken out of the layout, which is let go, before anything in it is coloured or underlined: that is not taken along (one DirectWrite can't hand over: the layout stays)
+    fn light(self) -> Line {
+        let Some(l) = &self.layout else { return self }; let r = windows::core::ComObject::new(Taker::default());
+        if unsafe { l.Draw(None, &r.to_interface::<IDWriteTextRenderer>(), 0.0, 0.0) }.is_err() { return self; }
+        Line { ink: ink_of(l).unwrap_or((0.0, self.width)), glyphs: Rc::new(r.0.take()), layout: None, width: self.width, baseline: self.baseline }
+    }
+}
+#[windows::core::implement(IDWriteTextRenderer)] #[derive(Default)] struct Taker(RefCell<Vec<Glyphs>>);
+#[allow(non_snake_case)]
+impl IDWritePixelSnapping_Impl for Taker_Impl {
+    fn IsPixelSnappingDisabled(&self, _: *const core::ffi::c_void) -> windows::core::Result<windows::core::BOOL> { Ok(true.into()) } // (`text` does it, where it draws)
+    fn GetCurrentTransform(&self, _: *const core::ffi::c_void, m: *mut DWRITE_MATRIX) -> windows::core::Result<()> { unsafe { *m = DWRITE_MATRIX { m11: 1.0, m22: 1.0, ..Default::default() }; } Ok(()) }
+    fn GetPixelsPerDip(&self, _: *const core::ffi::c_void) -> windows::core::Result<f32> { Ok(1.0) }
+}
+#[allow(non_snake_case)]
+impl IDWriteTextRenderer_Impl for Taker_Impl {
+    fn DrawGlyphRun(&self, _: *const core::ffi::c_void, x: f32, y: f32, mode: DWRITE_MEASURING_MODE, run: *const DWRITE_GLYPH_RUN, _: *const DWRITE_GLYPH_RUN_DESCRIPTION, _: windows::core::Ref<windows::core::IUnknown>) -> windows::core::Result<()> {
+        unsafe { let r = &*run; let n = r.glyphCount as usize; let Some(face) = (*r.fontFace).clone() else { return Ok(()) }; if n == 0 { return Ok(()); }
+            let all = |p: *const f32| if p.is_null() { vec![] } else { std::slice::from_raw_parts(p, n).to_vec() }; let moved = if r.glyphOffsets.is_null() { vec![] } else { std::slice::from_raw_parts(r.glyphOffsets, n).to_vec() };
+            self.0.borrow_mut().push(Glyphs { face, em: r.fontEmSize, ids: std::slice::from_raw_parts(r.glyphIndices, n).to_vec(), wide: all(r.glyphAdvances), moved, side: r.isSideways, bidi: r.bidiLevel, mode, at: (x, y) }); }
+        Ok(())
+    }
+    fn DrawUnderline(&self, _: *const core::ffi::c_void, _: f32, _: f32, _: *const DWRITE_UNDERLINE, _: windows::core::Ref<windows::core::IUnknown>) -> windows::core::Result<()> { Ok(()) }
+    fn DrawStrikethrough(&self, _: *const core::ffi::c_void, _: f32, _: f32, _: *const DWRITE_STRIKETHROUGH, _: windows::core::Ref<windows::core::IUnknown>) -> windows::core::Result<()> { Ok(()) }
+    fn DrawInlineObject(&self, _: *const core::ffi::c_void, x: f32, y: f32, o: windows::core::Ref<IDWriteInlineObject>, side: windows::core::BOOL, rtl: windows::core::BOOL, _: windows::core::Ref<windows::core::IUnknown>) -> windows::core::Result<()> {
+        unsafe { o.ok()?.Draw(None, &windows_core::IUnknownImpl::to_interface::<IDWriteTextRenderer>(self), x, y, side.as_bool(), rtl.as_bool(), None) } // (the "…")
+    }
+}
 // Lines already laid out, kept: the same words in the same font and box are not laid out again each frame (most of a
 // frame's time on the text-heavy pages). shortcut: keyed by the font and its size, a page has a few hundred lines.
-// Each entry carries the tick it was last used; past 500 the older half is dropped (not all, which re-laid every line in one frame). Each takes 7 KB of RAM (20 KB asked for), a page draws some 50, and what changes (the time, the song, a box that grows) adds new ones all day.
+// Each entry carries the tick it was last used; past 500 the older half is dropped (not all, which re-laid every line in one frame). Each takes about 1 KB (`light`), a page draws some 50, and what changes (the time, the song, a box that grows) adds new ones all day.
 // (by the font's id: a freed font's address is reused by the next one, and after a font change the old lines, still in the old font, were found again)
 thread_local! { static LINES: std::cell::RefCell<(u64, std::collections::HashMap<(u64, u32, String, u32, u32, u32), (Line, u64)>)> = Default::default(); }
 pub fn line(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32) -> Option<Line> {
     let key = (f.id, f.size.to_bits(), text.to_string(), max_w.to_bits(), line_h.to_bits(), spacing.to_bits());
     if let Some(l) = LINES.with(|c| { let mut c = c.borrow_mut(); c.0 += 1; let n = c.0; c.1.get_mut(&key).map(|e| { e.1 = n; e.0.clone() }) }) { return Some(l); }
-    let l = line_own(f, text, max_w, line_h, spacing)?;
+    let l = line_own(f, text, max_w, line_h, spacing)?.light();
     LINES.with(|c| {
         let mut c = c.borrow_mut();
         if c.1.len() > 500 { newest(&mut c.1, 250); }
@@ -1235,11 +1347,13 @@ pub fn line(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32) -> Opti
     });
     Some(l)
 }
-fn newest<K>(l: &mut std::collections::HashMap<K, (Line, u64)>, n: usize) { if l.len() > n { let mut t: Vec<u64> = l.values().map(|e| e.1).collect(); t.sort_unstable(); let cut = t[t.len() - n]; l.retain(|_, e| e.1 >= cut); } }
-// Every few seconds only the lines used since the look before stay, and the `n` used last (main.rs; a page can have near 200, more than `n`, and what is on it is not laid out again each time): DirectWrite holds 16 KB for each, so a few pages looked at, or the song's time, left 6 MB of them for good (now 3). One wanted again is laid out anew, 0.01 ms
+fn newest<K, V>(l: &mut std::collections::HashMap<K, (V, u64)>, n: usize) { if l.len() > n { let mut t: Vec<u64> = l.values().map(|e| e.1).collect(); t.sort_unstable(); let cut = t[t.len() - n]; l.retain(|_, e| e.1 >= cut); } }
+// Every few seconds only the lines used since the look before stay, and the `n` used last (main.rs; a page can have near 200, more than `n`, and what is on it is not laid out again each time): a few pages looked at, or the song's time, left hundreds of them for good. One wanted again is laid out anew, 0.01 ms
 pub fn few_lines(n: usize) {
     thread_local! { static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
     LINES.with(|c| { let c = &mut *c.borrow_mut(); let since = LOOKED.replace(c.0); let used = c.1.values().filter(|e| e.1 > since).count(); newest(&mut c.1, n.max(used)); });
+    thread_local! { static WRAPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; } // (the wrapped ones too: a long song name tries up to 20 widths, each a layout of 17 KB)
+    WRAPS.with(|c| { let c = &mut *c.borrow_mut(); let since = WRAPPED.replace(c.0); let used = c.1.values().filter(|e| e.1 > since).count(); newest(&mut c.1, (n / 5).max(used)); });
 }
 #[cfg(test)] #[test]
 fn the_newest_lines_stay() {
@@ -1247,13 +1361,45 @@ fn the_newest_lines_stay() {
     few_lines(100); assert_eq!(LINES.with(|c| c.borrow().1.len()), 300); // (all used since the look before)
     line(&f, "Line 7 of a page", 300.0, 20.0, 0.0); few_lines(100); LINES.with(|c| { let c = &c.borrow().1; assert_eq!(c.len(), 100); let has = |n: usize| c.keys().any(|k| k.2 == format!("Line {n} of a page")); assert!(has(7) && has(299) && has(201) && !has(200)); }); // (7: asked for again last)
 }
+// letters drawn without their layout: every pixel as DirectWrite draws the layout it was before (always told to end in "…"), wherever, zoomed, moved or turned; plain, cut, wrapped, in two colours, underlined, with letters the font lacks
+#[cfg(test)] #[test] fn letters_without_their_layout_are_the_same() { same_letters(false, 1200); }
+#[cfg(test)] #[test] #[ignore] fn letters_without_their_layout_are_the_same_on_the_card() { same_letters(true, 9000); }
+#[cfg(test)]
+fn same_letters(on_card: bool, tries: usize) {
+    let fonts = [("Segoe UI Variable Text", 400, 14.0), ("Segoe UI Variable Display", 800, 47.0), ("Consolas", 700, 11.0), ("Segoe UI", 600, 11.6667), ("Segoe UI Variable Display", 700, 120.0), ("Segoe UI Emoji", 400, 20.0)].map(|(n, w, s)| font(n, w, s).unwrap());
+    let words = ["Settings", "A longer line that is cut somewhere, for sure", "\u{5e9}\u{5dc}\u{5d5}\u{5dd} 12 abc", "\u{590f}\u{591c} caf\u{e9} \u{1f3b5} \u{b7} x", "office fjord AVATAR", "Two\nlines", " ", "\u{6771}\u{4eac}\u{306e}\u{591c}\u{3092}\u{8d70}\u{308b} \u{2708} ok", "e\u{301}\u{323}o \u{645}\u{631}\u{62d}\u{628}\u{627}"];
+    let mut seed = 7u32; let mut rnd = |n: f32| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as f32 / 16777216.0 * n }; let (mut seen, mut cuts) = (0, 0); let (w, h) = (420u32, 240u32);
+    let dc = on_card.then(|| unsafe { card().unwrap().d2.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap() });
+    for k in [1.0f32, 1.25, 1.5] {
+        let (bmp, soft) = offscreen(w, h, k).unwrap(); let made = |o| unsafe { dc.as_ref().unwrap().CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0 * k, dpiY: 96.0 * k, bitmapOptions: o, colorContext: std::mem::ManuallyDrop::new(None) }).unwrap() };
+        let read = on_card.then(|| made(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)); let rt: ID2D1RenderTarget = match &dc { Some(dc) => unsafe { dc.SetDpi(96.0 * k, 96.0 * k); dc.SetTarget(&made(D2D1_BITMAP_OPTIONS_TARGET)); dc.cast().unwrap() }, None => soft };
+        for i in 0..tries / 3 {
+            let (f, word) = (&fonts[rnd(6.0) as usize], words[rnd(9.0) as usize]); let (sp, room, lh) = ([0.0, -0.3, 1.5][rnd(3.0) as usize], [60.0, 150.0, 400.0][rnd(3.0) as usize], (f.size * 1.4).ceil()); let kind = i % 6; // (0 to 2: a kept line; the others keep their layout. 3: wrapped, 4: two colours, 5: underlined)
+            let make = || if kind == 3 { let (l, n) = lines_own(f, word, room, lh, sp, 2).unwrap(); (l, n) } else { (line_own(f, word, room, lh, sp).unwrap(), 1) }; let ((old, _), (mut new, n)) = (make(), make());
+            let mut m = DWRITE_TEXT_METRICS::default(); with(|g| unsafe { cut(g, f, old.layout.as_ref().unwrap(), if kind == 3 { DWRITE_TRIMMING_GRANULARITY_WORD } else { DWRITE_TRIMMING_GRANULARITY_CHARACTER }, &mut m) }).unwrap(); cuts += (new.width > room - 1.0) as usize;
+            assert_eq!((m.widthIncludingTrailingWhitespace.min(room), old.ink()), (new.width, new.ink()), "{word:?} {room}"); if kind == 3 { assert_eq!(m.lineCount.clamp(1, 2), n); if room < 400.0 { old.centred(); new.centred(); } }
+            for l in [&old, &new] { let some = DWRITE_TEXT_RANGE { startPosition: 1, length: 3 }; if kind == 4 { color_range(&rt, l, 1, 3, hex("#ff4060", 1.0)); } if kind == 5 { unsafe { l.layout.as_ref().unwrap().SetUnderline(true, some).unwrap(); } } }
+            if kind < 3 { new = new.light(); assert!(new.layout.is_none()); assert_eq!(old.ink(), new.ink()); }
+            let (x, y, a, b, z) = (rnd(30.0), rnd(20.0), rnd(9.0), rnd(9.0), 0.6 + rnd(0.9)); let turn = |d: f32| { let ((s, c), px, py) = (d.to_radians().sin_cos(), 100.0 + a, 80.0 + b); Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: px - c * px + s * py, M32: py - s * px - c * py } }; let zoom = Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: a, M32: b };
+            let m = match rnd(12.0) as u32 { 0 | 1 => Matrix3x2::identity(), 2 => Matrix3x2::translation(a, b), 3 => Matrix3x2::translation(0.0, -0.5), 4 => zoom, 5 => turn(90.0), 6 => turn(180.0), 7 => turn(270.0), 8 => Matrix3x2 { M11: 0.0, M12: 1.0, M21: -1.0, M22: 0.0, M31: 200.0 + a, M32: b }, 9 => turn(90.0) * zoom, 10 => turn(rnd(12.0) - 6.0), _ => turn(rnd(360.0)) }; // (8: a quarter turn to the last bit)
+            let shot = |l: &Line| unsafe { rt.BeginDraw(); rt.SetTransform(&Matrix3x2::identity()); rt.Clear(None); rt.SetTransform(&m); text(&rt, l, x, y, rgba(255, 255, 255, 0.9)); rt.EndDraw(None, None).unwrap(); let mut px = vec![0u8; (w * h * 4) as usize]; let row = w as usize * 4;
+                if let (Some(read), Some(dc)) = (&read, &dc) { read.CopyFromBitmap(None, &dc.GetTarget().unwrap().cast::<ID2D1Bitmap>().unwrap(), None).unwrap(); let m = read.Map(D2D1_MAP_OPTIONS_READ).unwrap(); for (y, to) in px.chunks_mut(row).enumerate() { std::ptr::copy_nonoverlapping(m.bits.add(y * m.pitch as usize), to.as_mut_ptr(), row); } read.Unmap().unwrap(); } else { bmp.CopyPixels(std::ptr::null(), row as u32, &mut px).unwrap(); } px };
+            let (p, q) = (shot(&old), shot(&new)); assert!(p == q, "{} {word:?} kind {kind} {k} {x} {y} {m:?}", f.size); seen += p.iter().any(|p| *p != 0) as usize;
+        }
+    }
+    assert!(seen > tries * 3 / 4 && cuts > tries / 10, "{seen} {cuts}");
+}
+// What does not fit (or only just) ends in "…"
+unsafe fn cut(g: &Gfx, f: &Font, l: &IDWriteTextLayout, by: DWRITE_TRIMMING_GRANULARITY, m: &mut DWRITE_TEXT_METRICS) -> Option<()> {
+    if f.dots.get().is_none() { let _ = f.dots.set(g.dw.CreateEllipsisTrimmingSign(&f.format).ok()?); }
+    l.SetTrimming(&DWRITE_TRIMMING { granularity: by, delimiter: 0, delimiterCount: 0 }, f.dots.get()).ok()?; l.GetMetrics(m).ok()
+}
 // A line of its own, not shared (for one that gets coloured in parts: color_range sets a brush of one window on it)
 pub fn line_own(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32) -> Option<Line> {
     with(|g| unsafe {
         let t: Vec<u16> = text.encode_utf16().collect();
         let layout = g.dw.CreateTextLayout(&t, &f.format, max_w.max(1.0), line_h).ok()?;
         layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
-        layout.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &f.dots).ok()?;
         let (a, d) = (f.ascent.round(), f.descent.round());
         let baseline = ((line_h - a - d) / 2.0).floor() + a;
         layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_h, baseline).ok()?;
@@ -1262,7 +1408,8 @@ pub fn line_own(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32) -> 
         }
         let mut m = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut m).ok()?;
-        Some(Line { layout, width: m.widthIncludingTrailingWhitespace.min(max_w), baseline })
+        if m.lineCount > 1 || m.widthIncludingTrailingWhitespace > max_w.max(1.0) - 1.0 { cut(g, f, &layout, DWRITE_TRIMMING_GRANULARITY_CHARACTER, &mut m)?; }
+        Some(Line::of(layout, m.widthIncludingTrailingWhitespace.min(max_w), baseline))
     })
 }
 // Text wrapped onto at most `max_lines` lines `max_w` wide, the last one cut with "…" (-webkit-line-clamp), each line
@@ -1284,7 +1431,6 @@ fn lines_own(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32, max_li
         let t: Vec<u16> = text.encode_utf16().collect();
         let layout = g.dw.CreateTextLayout(&t, &f.format, max_w.max(1.0), line_h * max_lines as f32).ok()?;
         layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
-        layout.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_WORD, delimiter: 0, delimiterCount: 0 }, &f.dots).ok()?;
         let (a, d) = (f.ascent.round(), f.descent.round());
         let baseline = ((line_h - a - d) / 2.0).floor() + a;
         layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_h, baseline).ok()?;
@@ -1293,8 +1439,9 @@ fn lines_own(f: &Font, text: &str, max_w: f32, line_h: f32, spacing: f32, max_li
         }
         let mut m = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut m).ok()?;
+        if m.lineCount >= max_lines || m.widthIncludingTrailingWhitespace > max_w.max(1.0) - 1.0 { cut(g, f, &layout, DWRITE_TRIMMING_GRANULARITY_WORD, &mut m)?; }
         let n = m.lineCount.clamp(1, max_lines);
-        Some((Line { layout, width: m.widthIncludingTrailingWhitespace.min(max_w), baseline }, n))
+        Some((Line::of(layout, m.widthIncludingTrailingWhitespace.min(max_w), baseline), n))
     })
 }
 // The surface's scale (1.25 = 120 dpi), and a length or box snapped to whole screen pixels the way the web engine snaps
@@ -1315,11 +1462,19 @@ pub fn text(rt: &ID2D1RenderTarget, l: &Line, x: f32, y: f32, c: D2D1_COLOR_F) {
     let Some(b) = brush(rt, c) else { return };
     let k = scale_of(rt);
     let y = px(y + l.baseline, k) - l.baseline;
-    unsafe { rt.DrawTextLayout(v2(x, y), &l.layout, &b, D2D1_DRAW_TEXT_OPTIONS_NONE); }
+    if let Some(a) = &l.layout { unsafe { rt.DrawTextLayout(v2(x, y), a, &b, D2D1_DRAW_TEXT_OPTIONS_NONE); } return; }
+    let mut m = Matrix3x2::identity(); unsafe { rt.GetTransform(&mut m); }
+    let (zk, by) = if m.M12 == 0.0 { (m.M22 * k, m.M32) } else if m.M11 == 0.0 { (m.M21 * k, m.M31) } else { (0.0, 0.0) }; // (upright; a quarter turn; at an angle: nothing to snap to)
+    for r in l.glyphs.iter() {
+        let mut to = y + r.at.1; if zk != 0.0 { to = ((to * zk + by + 0.5).floor() - by) * (1.0 / zk); } // (on a whole pixel also where the window moves, zooms or turns it, by DirectWrite's own sum to the last bit: a letter over 100 px showed even that one. It takes the move for pixels)
+        let p = |v: &Vec<f32>| if v.is_empty() { std::ptr::null() } else { v.as_ptr() };
+        let run = DWRITE_GLYPH_RUN { fontFace: unsafe { std::mem::transmute_copy(&r.face) }, fontEmSize: r.em, glyphCount: r.ids.len() as u32, glyphIndices: r.ids.as_ptr(), glyphAdvances: p(&r.wide), glyphOffsets: if r.moved.is_empty() { std::ptr::null() } else { r.moved.as_ptr() }, isSideways: r.side, bidiLevel: r.bidi }; // (the face only lent: the run never lets go of it)
+        unsafe { rt.DrawGlyphRun(v2(x + r.at.0, to), &run, &b, r.mode); }
+    }
 }
 // Colour one part of a line differently (the accent "." of the logo).
 pub fn color_range(rt: &ID2D1RenderTarget, l: &Line, start: u32, len: u32, c: D2D1_COLOR_F) {
-    if let Some(b) = brush(rt, c) { unsafe { let _ = l.layout.SetDrawingEffect(&b, DWRITE_TEXT_RANGE { startPosition: start, length: len }); } }
+    if let Some(b) = brush(rt, c) { if let Some(l) = &l.layout { unsafe { let _ = l.SetDrawingEffect(&b, DWRITE_TEXT_RANGE { startPosition: start, length: len }); } } }
 }
 #[cfg(test)]
 mod speed {
@@ -1469,6 +1624,7 @@ mod surface_tests {
             r.BeginDraw(); assert_eq!((seen(&r, 100, 18), seen(&r, 0, 0)), ([0; 4], [0; 4])); assert!((127..=128).contains(&seen(&r, 18, 18)[3])); assert!((1..127).contains(&(0..18).map(|x| seen(&r, x, 5)[3]).find(|a| *a > 0).unwrap())); assert!(last_frame(&r).is_some()); assert!(end(&r)); // (its round edge is smooth, not cut)
             r.BeginDraw(); let old = last_frame(&r).unwrap(); r.Clear(None); let all = rect(0.0, 0.0, 1920.0, 36.0); layer(&r, all, 0.25, || fill(&r, all, 0.0, rgba(12, 12, 15, 0.5))); let dc: ID2D1DeviceContext = r.cast().unwrap(); dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD); draw(&r, &old, all, 0.75); dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             assert!((126..=129).contains(&seen(&r, 18, 18)[3]) && (31..=33).contains(&seen(&r, 100, 18)[3])); assert!(end(&r)); // (a crossfade (nbar.rs draw_all): as solid all the way where both frames are, not darker)
+            s.rest(); let z = r.GetPixelSize(); assert_eq!((z.width, z.height), (8, 8)); assert!(s.wake() && !s.wake()); r.BeginDraw(); r.Clear(None); fill(&r, rect(1880.0, 0.0, 36.0, 36.0), 18.0, rgba(12, 12, 15, 0.5)); assert!((127..=128).contains(&seen(&r, 1898, 18)[3])); assert!(end(&r)); // (hidden for a while, its frame given back, then up again: all of its size)
         }
         CARD.with(|c| *c.borrow_mut() = None);
     } }

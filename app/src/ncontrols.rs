@@ -222,7 +222,7 @@ impl TextField {
                 for m in &rs[..(n as usize).min(rs.len())] { gfx::fill(rt, rect(m.left, m.top + 1.0, m.width.max(4.0), m.height - 2.0), 2.0, D2D1_COLOR_F { a: 0.35, ..acc }); }
             }
         }
-        if !self.value.is_empty() { gfx::text(rt, &Line { layout: d.layout.clone(), width: d.tw, baseline: 0.0 }, ox, oy, gfx::c_text()); }
+        if !self.value.is_empty() { gfx::text(rt, &Line::of(d.layout.clone(), d.tw, 0.0), ox, oy, gfx::c_text()); }
         if caret == Some(true) {
             let (x, y) = self.xy(self.caret).unwrap_or((ox, oy));
             gfx::fill(rt, rect(gfx::px(x, k), y + 2.0, 1.5, lh - 4.0), 0.0, gfx::c_text());

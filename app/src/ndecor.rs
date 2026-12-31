@@ -114,9 +114,11 @@ pub fn reorder(list: &mut Vec<J>, id: &str, forward: bool) {
 
 // ---- drawing them, and keeping their pictures and your fonts ----
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); // (every GIF's clock: frame = time since this, round its loop)
+// (Still: a photo's pixels, none once it is drawn; Gif: its frames, and the picture on the graphics card they go into in turn)
+enum Held { Still(gfx::Px), Gif(crate::nwall::Frames, Option<gfx::Moving>) }
 #[derive(Default)]
 pub struct Decor {
-    pics: HashMap<String, (Vec<(gfx::Px, u32)>, Option<(ID2D1Bitmap, usize)>)>, // a picture's file name (data\decor): its frames (one, or a GIF's), each with its pixels and how long it shows (ms); and as drawn: one bitmap, and the frame now in it (one a frame kept a whole GIF on the graphics card too, up to 48 MB)
+    pics: HashMap<String, (Held, Option<(ID2D1Bitmap, usize)>)>, // a picture's file name (data\decor): what is kept of it; and as drawn: one bitmap, and the frame now in it (one a frame kept a whole GIF on the graphics card too, up to 48 MB)
     pub next: Option<std::time::Instant>, // when a GIF shown now wants its next frame (nhome.rs redraws then)
     asked: HashSet<String>,   // pictures and fonts asked of the hub
     failed: HashMap<String, std::time::Instant>, // pictures whose bytes did not come or decode: asked again after 10s
@@ -138,13 +140,13 @@ impl Decor {
     pub fn has(&self, s: &J, page: &str, kind: &str) -> bool { self.list(s).iter().any(|d| (kind.is_empty() || d.get("t").str() == kind) && on_page(d, page)) }
     pub fn list<'a>(&'a self, s: &'a J) -> &'a [J] { match &self.demo { Some(d) => d.arr(), None => s.get("decor").arr() } }
     // the drawing surface was made again: every stored bitmap belonged to the old one (a GIF is drawn again from its pixels; a still picture let its own go once drawn, so it is asked of the hub again)
-    pub fn forget(&mut self) { let asked = &mut self.asked; self.pics.retain(|f, p| { let held = p.0.iter().all(|x| !x.0.px.is_empty()); if !held { asked.remove(&format!("pic:{f}")); } held }); for f in self.pics.values_mut() { f.1 = None; } }
+    pub fn forget(&mut self) { let asked = &mut self.asked; self.pics.retain(|f, p| { let held = !matches!(&p.0, Held::Still(x) if x.px.is_empty()); if !held { asked.remove(&format!("pic:{f}")); } held }); for f in self.pics.values_mut() { f.1 = None; if let Held::Gif(_, on) = &mut f.0 { *on = None; } } }
     pub fn has_pic(&mut self, file: &str, bytes: &[u8]) -> bool { {
-        // an animated GIF: every frame, whole (all of them at most 48 MB as pixels: a longer one keeps every 2nd or 3rd)
-        if let Some(f) = bytes.starts_with(b"GIF8").then(|| crate::nwall::gif_frames(bytes, 48 << 20)).flatten().filter(|f| f.len() > 1) { self.pics.insert(file.into(), (f, None)); return true; }
+        // an animated GIF: every frame (all of them at most 48 MB as whole pictures: a longer one keeps every 2nd or 3rd)
+        if let Some(f) = bytes.starts_with(b"GIF8").then(|| crate::nwall::gif_frames(bytes, 48 << 20)).flatten().filter(|f| f.len() > 1) { self.pics.insert(file.into(), (Held::Gif(f, None), None)); return true; }
         // (a camera photo is ~100 MB as pixels: kept no larger than a big screen)
         let fit = gfx::size_of(bytes).filter(|(w, h)| *w.max(h) > 2560).map(|(w, h)| { let k = 2560.0 / w.max(h) as f32; (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1)) });
-        match gfx::decode(bytes, fit, None) { Some(px) => { self.pics.insert(file.into(), (vec![(px, 0)], None)); true } None => { self.asked.remove(&format!("pic:{file}")); self.failed.insert(file.into(), std::time::Instant::now()); false } }
+        match gfx::decode(bytes, fit, None) { Some(px) => { self.pics.insert(file.into(), (Held::Still(px), None)); true } None => { self.asked.remove(&format!("pic:{file}")); self.failed.insert(file.into(), std::time::Instant::now()); false } }
     } }
     // one of your fonts' bytes arrived: duskscape.'s own collection has it from now on
     pub fn has_font(&mut self, file: &str, bytes: &[u8], s: &J) {
@@ -290,15 +292,12 @@ impl Decor {
             "pic" => {
                 let file = d.get("file").str();
                 match self.pics.get_mut(file) {
-                    Some((frames, bmp)) => {
+                    Some((held, bmp)) => {
                         // a GIF: the frame for now, by its own times, looping; and when the next is due
-                        let total: u64 = frames.iter().map(|f| f.1 as u64).sum();
                         let mut i = 0;
-                        if total > 0 && frames.len() > 1 { let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64; let mut t = now % total; while t >= frames[i].1 as u64 { t -= frames[i].1 as u64; i += 1; }
-                            let at = std::time::Instant::now() + std::time::Duration::from_millis(frames[i].1 as u64 - t); self.next = Some(self.next.map_or(at, |n| n.min(at))); }
-                        let still = frames.len() == 1; let px = &mut frames[i].0;
-                        if let Some((b, n)) = bmp.as_mut().filter(|b| b.1 != i) { if unsafe { b.CopyFromMemory(None, px.px.as_ptr() as _, px.w * 4) }.is_ok() { *n = i; } else { *bmp = None; } } // (the next frame into the same bitmap: a GIF's are all one size)
-                        if bmp.is_none() { *bmp = gfx::bitmap(rt, px, 1.0).map(|b| (b, i)); if still && bmp.is_some() { px.px = vec![]; } } // (a photo's pixels are up to 20 MB: not kept beside the drawn copy)
+                        if let Held::Gif(g, _) = held { let total: u64 = (0..g.len()).map(|i| g.ms(i)).sum(); if total > 0 { let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64; let mut t = now % total; while t >= g.ms(i) { t -= g.ms(i); i += 1; }
+                            let at = std::time::Instant::now() + std::time::Duration::from_millis(g.ms(i) - t); self.next = Some(self.next.map_or(at, |n| n.min(at))); } }
+                        if bmp.as_ref().map(|b| b.1) != Some(i) { *bmp = match held { Held::Gif(g, on) => g.show(rt, on, bmp.take(), i), Held::Still(px) => { let b = gfx::bitmap(rt, px, 1.0); if b.is_some() { px.px = vec![]; } b.map(|b| (b, i)) } }; } // (a photo's pixels are up to 20 MB: not kept beside the drawn copy)
                         if let Some((b, _)) = bmp { gfx::draw_rounded(rt, b, r, rad); } }
                     None => { gfx::fill(rt, r, rad, hex("#ffffff10", 1.0)); if self.failed.get(file).map_or(true, |t| t.elapsed().as_secs() >= 10) && self.asked.insert(format!("pic:{file}")) { self.failed.remove(file); acts.push(Action::Ask(format!("ed:pic:{file}"), format!("/decor/{file}"), false)); } }
                 }
@@ -344,20 +343,20 @@ mod tests {
     #[test]
     fn a_drawn_picture_is_asked_again() {
         let mut d = Decor::default(); let px = |n: usize| gfx::Px { w: 1, h: 1, px: vec![0; n] };
-        for (f, p) in [("drawn", vec![(px(0), 0)]), ("waiting", vec![(px(4), 0)]), ("gif", vec![(px(4), 50), (px(4), 50)])] { d.pics.insert(f.into(), (p, None)); d.asked.insert(format!("pic:{f}")); }
+        for (f, p) in [("drawn", Held::Still(px(0))), ("waiting", Held::Still(px(4))), ("gif", Held::Gif(crate::nwall::Frames::new(1, 1), None))] { d.pics.insert(f.into(), (p, None)); d.asked.insert(format!("pic:{f}")); }
         d.forget();
         assert!(!d.pics.contains_key("drawn") && !d.asked.contains("pic:drawn") && d.pics.len() == 2 && d.asked.len() == 2);
     }
     #[test]
-    fn a_gif_shows_every_frame_from_one_bitmap() { unsafe {
-        let cols = [[10u8, 20, 200, 255], [200, 10, 20, 255], [20, 200, 10, 255]]; let px = |c: [u8; 4]| gfx::Px { w: 8, h: 8, px: c.repeat(64) };
-        let mut d = Decor::default(); d.pics.insert("a.gif".into(), (cols.iter().map(|c| (px(*c), 20)).collect(), None));
+    fn a_gif_shows_every_frame() { unsafe {
+        let cols = [[10u8, 20, 200, 255], [200, 10, 20, 255], [20, 200, 10, 255]]; let (mut f, mut was) = (crate::nwall::Frames::new(8, 8), Default::default()); for c in cols { f.add(&c.repeat(64), 20, &mut was); }
+        let mut d = Decor::default(); d.pics.insert("a.gif".into(), (Held::Gif(f, None), None));
         let s = J::Obj(vec![("decor".into(), J::Arr(vec![new_item("pic", "p", "home", 0.0, 0.0, "").set("file", J::s("a.gif")).set("x", J::Num(0.0)).set("y", J::Num(0.0)).set("w", J::Num(40.0)).set("h", J::Num(40.0))]))]);
-        let (mut wg, song, spots) = (crate::nwidgets::Widgets::new(), J::Null, RefCell::new(vec![])); let (keep, rt) = gfx::offscreen(64, 64, 1.0).unwrap(); let mut seen = HashSet::new(); let mut one = None;
+        let (mut wg, song, spots) = (crate::nwidgets::Widgets::new(), J::Null, RefCell::new(vec![])); let (keep, rt) = gfx::offscreen(64, 64, 1.0).unwrap(); let mut seen = HashSet::new();
         for _ in 0..200 { if seen.len() == 3 { break; }
             rt.BeginDraw(); rt.Clear(None); d.draw(&rt, &s, "home", false, &spots, &|_| None, &mut Live { wg: &mut wg, song: &song, acc: gfx::rgba(0, 0, 0, 1.0), caret: None }); rt.EndDraw(None, None).unwrap();
             let mut all = vec![0u8; 64 * 64 * 4]; keep.CopyPixels(std::ptr::null(), 64 * 4, &mut all).unwrap(); let c: [u8; 4] = all[(20 * 64 + 20) * 4..][..4].try_into().unwrap();
-            let (b, n) = d.pics["a.gif"].1.as_ref().unwrap(); assert_eq!(c, cols[*n]); let at = windows::core::Interface::as_raw(b) as usize; assert_eq!(*one.get_or_insert(at), at); seen.insert(*n); std::thread::sleep(std::time::Duration::from_millis(3)); }
+            let n = d.pics["a.gif"].1.as_ref().unwrap().1; assert_eq!(c, cols[n]); seen.insert(n); std::thread::sleep(std::time::Duration::from_millis(3)); }
         assert_eq!(seen.len(), 3);
     } }
     // words and their box: a new one fits them, one added before keeps its place and size until it is edited

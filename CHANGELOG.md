@@ -2,6 +2,45 @@
 
 What changed in duskscape., newest first. One plain line per change.
 
+## 1.1.3 (test release, 2026-12-30)
+
+- **Windows' own taskbar is no longer lifted to the front again and again while a game runs:** with a game profile that keeps Windows' taskbar (Valorant has it that way), duskscape. asked for it about twice a second, and each time it was put on top. That could make the mouse pointer flicker in the game. It now stays where it is.
+- **duskscape. also runs on Windows 10 (22H2, 64-bit).** Tried in a test machine, not yet on a PC with its own graphics card. On Windows 11 all of this stays as it was. On Windows 10:
+  - A Windows taskbar at the top, left or right, or several rows high, gets its own place back when duskscape. closes.
+  - Windows 10's own search is recognised, so the Windows key goes between it and duskscape.'s, and it can't be ended by mistake.
+  - Menus, the volume and clock panels, the previews and the setup window get a thin edge, which Windows 10 does not draw itself.
+  - Headings are no longer far too heavy and the song's times keep their fixed width, though Windows 10 lacks both fonts.
+  - Search leaves out the two Settings pages Windows 10 does not have, and Tweaks the nine it could do nothing with.
+  - "Open Windows' notifications" presses Windows 10's own key for it.
+  - Store apps such as Mail get a full-sized icon, not a tiny one in the middle of a blue square.
+  - Bare pieces of Windows, such as its hidden typing window, get no button on the taskbar.
+  - Start over the whole screen is not taken for a game by Game mode.
+  - Windows' taskbar, while you peek at it, stays until Alt+Tab is closed.
+- **duskscape. also starts on the "N" editions of Windows,** which come without Windows' video parts. A video background there needs Microsoft's free Media Feature Pack.
+- **Less graphics memory, the same picture:**
+  - A plain MP4 (H.264) video is shown straight from where the graphics card unpacks it, with no copy of each frame: about 3 MB less at 1920x1080.
+  - A still background that fills the screen is kept in a smaller form: 1.8 MB less at 1920x1080, 4 at 2560x1440.
+  - Two screens of one size share the picture of the moving ink, the music rings or a stretched live wallpaper: 3.5 MB less at 1920x1080, 14 at 4K.
+  - The little stars are kept once for all screens and taskbars: 2.3 MB less for each one after the first.
+  - A taskbar that is hidden, by itself or under a game, gives its memory back until it comes up: 0.4 MB each.
+  - Home no longer holds the Music page's big cover, nor shadows and glows the layout never shows.
+- **Going through videos no longer piles up memory:** what a closed video used goes back about a second after the switch. After a few switches that left 57 MB less behind, and the highest point was 110 MB, not 160.
+- **A lighter start:** the check that your graphics card unpacks videos right is done once and remembered, until the card, its driver or duskscape. changes. A start with a video then needs 10 to 12 MB less RAM at its highest point.
+- **A new background picture needs less RAM while it loads:** 7 to 8 MB less at the highest point, at every start and every change of picture.
+- **GIFs placed in Edit look take far less RAM:** about 5 to 13 MB where it was 33 to 43, with every frame the same.
+- **Settings takes less memory:** the pictures of the ready-made themes and your presets leave the graphics card when you go to another page of Settings (about 13 MB with 25 of them), and opening Themes needs 5 to 8 MB less RAM at its highest point.
+- **RAM creeps up far less the longer duskscape. runs (NVIDIA cards):** the driver keeps a little for good each time a program starts a new thread, and duskscape. now uses the same few again. That was up to about 6 MB a day, worked out, not measured.
+- **duskscape. gives freed RAM back sooner,** with Windows' newer way of handing out memory (Windows 10 version 2004 and later).
+- **Game profiles: less work while programs start and stop.** The check for running games no longer reads the whole list of programs because one was just closing.
+- **A little less RAM all the time:** a still background's file is not kept in memory once it is drawn, and drawing the background letters leaves 1 to 2 MB less behind.
+- **Text on screen is kept in less than 1 KB of RAM a line, not 18:** about 1.7 MB less for every hundred lines, and drawing them takes a little less time. Every letter looks the same, turned ones too.
+- **The moving ink and the music rings start faster:** the ink's first time after a graphics driver update takes 0.2 seconds or less, not 0.4, and the rings show after 4 thousandths of a second, not 85.
+- **Two screens of one size share the background from Home too:** with a video under letters or rain, each still drew its own while Home was open, because the two counted the rain over heights one row apart. The graphics card now needs about 45% less time for the two backgrounds (3.3 ms, not 5.8, for each frame of the video in a test with two 1920x1079 windows). Home's rain sits up to 2 pixels elsewhere, as on the other screen.
+- **Fewer drawings while a song plays:** over a moving background, the song's bar and time go along with the background's next frame and no longer ask for a drawing of all of Home between two of them.
+- **Less copying with two screens:** while a page is open on one that draws its own background over the video (Games, System, Settings and Tweaks in the Edge and Picture layouts), the other no longer makes a copy of each video frame's background that nobody uses.
+- **A plain taskbar over a video stands still again:** with a see-through look chosen only for while the search is open, or while it wears the colour of the window above it, it was drawn again for each frame of the video.
+- **A video background with letters and rain is a little lighter on your graphics card** on two alike screens (drawing the background is about a tenth less work; playing the video costs what it did): the letters and the rain share one full-screen copy, and the Brightness is worked out once for both screens. The picture is exactly the same.
+
 ## 1.1.2 (2026-12-30)
 
 - **Much less graphics memory with a video background:** up to 40% less on two 1920x1080 screens with a video, letters and rain. The picture is the same. What makes it up:

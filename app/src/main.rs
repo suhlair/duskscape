@@ -50,6 +50,7 @@ mod anim; // animations: values gliding to their target, for every window (anim.
 mod nglow;
 mod nink;
 mod nrain; // rain on the glass, over any background (nrain.rs, rain.hlsl)
+mod nplanes; // a still background kept in three bytes a pixel (nplanes.rs, planes.hlsl)
 mod nascii; // the background drawn in letters (nascii.rs, ascii.hlsl)
 mod nrings; // the music rings: a silk or chrome background that moves with the sound (nrings.rs, rings.hlsl)
 mod ncopy; // a background video much bigger than the screen, copied once at the size it is shown (ncopy.rs)
@@ -201,7 +202,8 @@ fn start_is(asked: bool, kept: bool, chasing: bool, ours: bool) -> StartIs { if 
     assert_eq!(start_is(false, false, false, true), StartIs::SecondPress); assert_eq!(start_is(false, false, true, true), StartIs::Chased); // (taken from it once, not again at each look: that shut and opened duskscape.'s)
     assert_eq!(start_is(false, false, false, false), StartIs::Unasked);
 }
-fn is_start(exe: &str) -> bool { let e = exe.to_lowercase(); e.ends_with("\\searchhost.exe") || e.ends_with("\\startmenuexperiencehost.exe") }
+fn is_start(exe: &str) -> bool { let e = exe.to_lowercase(); e.ends_with("\\searchhost.exe") || e.ends_with("\\startmenuexperiencehost.exe") || e.ends_with("\\searchapp.exe") } // (SearchApp: Windows 10's search)
+#[test] fn windows_10_search_is_start() { assert!(is_start("C:\\Windows\\SystemApps\\Microsoft.Windows.Search_cw5n1h2txyewy\\SearchApp.exe") && !is_start("C:\\x\\myapp.exe")); }
 // One line added to data\bar-log.txt (kept under 200 KB), with the time.
 fn bar_log(line: &str) {
     use std::io::Write;
@@ -254,9 +256,9 @@ fn is_player(exe: &str) -> bool {
     ["firefox.exe", "chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "vlc.exe", "mpv.exe", "mpc-hc64.exe", "mpc-be64.exe",
      "potplayermini64.exe", "wmplayer.exe", "video.ui.exe", "microsoft.media.player.exe", "spotify.exe", "discord.exe", "obs64.exe", "powerpnt.exe",
      "zoom.exe", "teams.exe", "ms-teams.exe", "mstsc.exe", "code.exe", "msedgewebview2.exe", "acrord32.exe", "acrobat.exe", "excel.exe", "winword.exe", "slack.exe", "skype.exe", "vmware.exe", "virtualboxvm.exe", "parsecd.exe",
-     "lockapp.exe", "explorer.exe", "snippingtool.exe", "screenclippinghost.exe"].contains(&f.as_str()) || f.ends_with(".scr")
+     "lockapp.exe", "explorer.exe", "snippingtool.exe", "screenclippinghost.exe"].contains(&f.as_str()) || f.ends_with(".scr") || is_start(exe) // (Windows 10 can show Start over the whole screen)
 }
-#[test] fn the_lock_screen_is_no_game() { assert!(is_player("C:\\Windows\\SystemApps\\Microsoft.LockApp_cw5n1h2txyewy\\LockApp.exe") && is_player("C:\\Windows\\System32\\Mystify.scr") && !is_player("C:\\Games\\hl2.exe")); }
+#[test] fn the_lock_screen_is_no_game() { assert!(is_player("C:\\Windows\\SystemApps\\Microsoft.LockApp_cw5n1h2txyewy\\LockApp.exe") && is_player("C:\\Windows\\System32\\Mystify.scr") && is_player("C:\\Windows\\SystemApps\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\StartMenuExperienceHost.exe") && !is_player("C:\\Games\\hl2.exe")); }
 
 // (the path quoted by hand, as hub\util.rs launch: Rust leaves one without spaces bare, and an "&" in the folder's name split the command)
 fn start_watchdog(tries: u32) {
@@ -1294,8 +1296,9 @@ fn main() {
                 // (every 15s over 30 MB was too eager: while the song's time redraws each second, what was handed back was taken back at
                 // once, thousands of page faults a minute; now only a real rise, once a minute)
                 // (every song's and page's crossfade leaves its old frame in Direct2D's store of used pictures, 8 MB a screen, and going through the live wallpapers 40: what nothing uses any more goes within seconds, not at the next minute)
+                if anim::wake().is_none() && (home.behind || home.settled()) && nwall::closed() { gfx::give_back_old(); }
                 if card_check.elapsed() > Duration::from_secs(5) && anim::wake().is_none() && (home.behind || home.settled()) { card_check = Instant::now(); gfx::few_lines(100); if grown(gfx::used(), &mut card_usual, &mut card_tries) { gfx::give_back_old(); } }
-                if mem_check.elapsed() > Duration::from_secs(60) && anim::wake().is_none() && (home.behind || home.settled()) { mem_check = Instant::now(); home.rest(); for b in &mut backdrops { b.rest(); } if let Some(p) = &preview { p.rest(); } if let Some(p) = &pop { p.rest(); } gfx::give_back(); if spike(trim_over(usize::MAX), &mut mem_usual, &mut mem_trimmed) { trim_memory(); } } // (never in the middle of a page change, nor right before one: the frames after it had it all to fetch again)
+                if mem_check.elapsed() > Duration::from_secs(60) && anim::wake().is_none() && (home.behind || home.settled()) { mem_check = Instant::now(); home.rest(); for b in &mut backdrops { b.rest(); } for b in &bars { b.rest(); } if let Some(p) = &preview { p.rest(); } if let Some(p) = &pop { p.rest(); } gfx::give_back(); if spike(trim_over(usize::MAX), &mut mem_usual, &mut mem_trimmed) { trim_memory(); } } // (never in the middle of a page change, nor right before one: the frames after it had it all to fetch again)
                 // The Windows-key listener only exists while the extra is on AND no game whose profile says "off" is running.
                 // For such a game it is removed entirely, so there is nothing for an anti-cheat to see and the key behaves normally.
                 // (checked every 450ms, and at once when the profiles change: the listener is off from the moment a game with the
@@ -1377,7 +1380,7 @@ fn main() {
                 }
                 if let Some(until) = peek_until {
                     if Instant::now() < until { return; }
-                    if matches!(class.as_str(), "Windows.UI.Core.CoreWindow" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow") { return; } // (Windows' Start or search still open: keep its taskbar)
+                    if matches!(class.as_str(), "Windows.UI.Core.CoreWindow" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame") { return; } // (Windows' Start, search or Alt+Tab (the last name: Windows 10's) still open: keep its taskbar)
                     peek_until = None;
                     refresh = true; // (the bars are back: their windows read again on the next turn)
                 }

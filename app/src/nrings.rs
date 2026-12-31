@@ -6,13 +6,15 @@
 use crate::gfx::hex;
 use crate::json::J;
 use std::cell::{Cell, RefCell};
-use std::sync::{Mutex, OnceLock};
+use std::rc::{Rc, Weak};
+use std::sync::Mutex;
 use std::time::Duration;
-use windows::core::{Interface, IUnknown, IUnknownImpl, OutRef, Ref, Result, GUID, HRESULT, PCSTR, PCWSTR};
+use windows::core::{Interface, IUnknown, IUnknownImpl, OutRef, Ref, Result, GUID, HRESULT, PCWSTR};
+#[cfg(test)] use windows::core::PCSTR;
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
+#[cfg(test)] use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
 // the song's cover colour ("rrggbb"; empty: no cover), set by the helper thread that makes the cover's pictures (nhome\data.rs)
@@ -23,7 +25,7 @@ pub fn cover() -> String { COVER.lock().map(|c| c.clone()).unwrap_or_default() }
 #[repr(C)] #[derive(Clone, Copy)]
 pub struct Consts { pub size: [f32; 2], pub time: f32, pub flow: f32, pub beat: f32, pub chrome: f32, pub lines: f32, pub glow: f32, pub mid: [f32; 2], pub round: f32, pub long: f32, pub cols: [[f32; 4]; 3], pub bars: [f32; LENS] }
 impl Default for Consts { fn default() -> Self { unsafe { std::mem::zeroed() } } } // (only numbers)
-impl Consts { pub fn bytes(&self) -> &[u8] { unsafe { std::slice::from_raw_parts(self as *const Consts as *const u8, size_of::<Consts>()) } } }
+impl Consts { pub fn kind(&self) -> usize { match self.chrome as u32 { 0..=2 => 0, n @ 3..=5 => n as usize - 2, 6..=11 => 4, _ => 5 } } pub fn bytes(&self) -> &[u8] { unsafe { std::slice::from_raw_parts(self as *const Consts as *const u8, size_of::<Consts>()) } } }
 const LENS: usize = 40; // the circle's heights, each shown twice, on opposite sides
 
 pub fn on(s: &J, other: bool) -> bool { !s.get("wallRings").str().is_empty() && !(other && !s.get("wallOther").str().is_empty()) }
@@ -87,7 +89,7 @@ pub fn circle(s: &J) -> bool { s.get("wallRings").str() == "bars" }
 // the circle's bars: up at once with their own part of the sound, down at a steady speed (from the top in about 0.6 s), as the sound bars' do. levels: about 0..1, past 1 in loud songs: room is kept for that, so their hits still show
 fn stand(lens: &mut [f32; LENS], now: &[f32], dt: f32) { for (i, l) in lens.iter_mut().enumerate() { *l = (now.get(i).copied().unwrap_or(0.0) / 1.4).min(1.0).max(*l - 1.6 * dt).max(0.0); } }
 
-pub struct Rings { lens: [f32; LENS], kick: Kick, bars: Bars, pub low: Option<std::rc::Rc<crate::nwall::Cut>>, beat: f32, run: f32, time: f64, flow: f32, cols: Option<[[f32; 4]; 3]>, gpu: Option<Gpu>, bad: bool,
+pub struct Rings { lens: [f32; LENS], kick: Kick, bars: Bars, pub low: Option<std::rc::Rc<crate::nwall::Cut>>, beat: f32, run: f32, time: f64, flow: f32, cols: Option<[[f32; 4]; 3]>, gpu: Option<Rc<Gpu>>, bad: bool,
     pub at: Option<[f32; 4]>, pub ride: bool, mid: Option<[f32; 4]>, centre: bool } // at: where the rings should come from, as parts of the screen (the album cover's place, told by Home and the Music page; None: the middle), and how far from there the circle of bars stands and how long its bars get, as parts of its height; ride: that place is itself flying in, so they move with it, no glide; mid: where they do now, gliding there; centre: the circle in the middle of the screen instead (look switch "barsmid")
 impl Default for Rings { fn default() -> Self { Rings { lens: [0.0; LENS], kick: Kick::default(), bars: Bars::default(), low: None, beat: 0.0, run: 0.0, time: 6.0, flow: 0.0, cols: None, gpu: None, bad: false, at: None, ride: false, mid: None, centre: false } } }
 impl Rings {
@@ -133,10 +135,10 @@ impl Rings {
         let sc = ((px.1 as f32 / 1.5).clamp(720.0, 1440.0) / px.1.max(1) as f32).min(1.0); // (two thirds of the screen's lines, 720 to 1440, then stretched: looks the same, at under half the work)
         let size = (((px.0 as f32 * sc) as u32).max(1), ((px.1 as f32 * sc) as u32).max(1));
         if self.bad { return None; }
-        if self.gpu.as_ref().map_or(true, |g| g.size != size || g.clear != circle(s)) { self.gpu = unsafe { Gpu::new(rt, size, (0, 0, size.0, size.1), circle(s), 0) }; self.bad = self.gpu.is_none(); }
         let ([mx, my, round, long], (w, h)) = (self.mid.unwrap_or(MIDDLE), (size.0 as f32, size.1 as f32));
         let c = Consts { mid: [(2.0 * mx - 1.0) * w / w.min(h), (1.0 - 2.0 * my) * h / w.min(h)], round: 2.0 * round * h / w.min(h), long: 2.0 * long * h / w.min(h), bars: self.lens, size: [size.0 as f32, size.1 as f32], time: self.time as f32, flow: self.flow, beat: self.beat, chrome: match s.get("wallRings").str() { "chrome" => 1.0, "bars" => 2.0, _ => 0.0 },
             lines: (s.get("wallRingShape").str() == "lines") as u8 as f32, glow: s.get("beta").has_str("ringglow") as u8 as f32, cols: self.cols? };
+        if self.gpu.as_ref().map_or(true, |g| (g.size, g.clear, g.kind) != (size, circle(s), c.kind())) { self.gpu = unsafe { Gpu::shared(rt, size, circle(s), c.kind()) }; self.bad = self.gpu.is_none(); }
         let t0 = std::time::Instant::now(); let b = unsafe { self.gpu.as_ref()?.draw(&c) }; crate::prof("background: music rings", t0);
         self.low = (cut && b.is_some()).then(|| crate::nwall::Cut::rings(self.low.take(), c, size.0, size.1, crate::nwall::from_bar(s, px, crate::gfx::scale_of(rt))));
         if b.is_none() { self.gpu = None; } // (the graphics card was reset: made again next frame)
@@ -165,14 +167,16 @@ pub fn vivid(c: [f32; 4]) -> [f32; 4] {
 
 // The rings' program as a Direct2D effect: it runs inside the drawing surface's own connection to the graphics card. (A connection of its own, as it was,
 // cost about 7 MB of memory a screen: Direct2D won't share a window surface's, so every frame was copied through ordinary memory.)
-// Three programs, sent the same numbers the same way, each made ready only when first used. kind: 0 the rings, 1 the moving ink (nink.rs), 2 and 3 the live wallpapers (nglow.rs)
-static EFFECTS: [GUID; 4] = [GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4101), GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4103), GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4109), GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e410b)];
-static IDS: [GUID; 4] = [GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4102), GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4104), GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e410a), GUID::from_u128(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e410c)]; // (their programs')
+// Six programs, sent the same numbers the same way, each made ready only when first used. kind: 0 the rings, 1 to 3 the moving ink in water, with bubbles and as the edge light (nink.rs), 4 and 5 the live wallpapers (nglow.rs)
+const KINDS: usize = 6;
+const fn ids(first: u128) -> [GUID; KINDS] { let (mut all, mut n) = ([GUID::from_u128(0); KINDS], 0); while n < KINDS { all[n] = GUID::from_u128(first + n as u128); n += 1; } all }
+static EFFECTS: [GUID; KINDS] = ids(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4200);
+static IDS: [GUID; KINDS] = ids(0x6b1d0a52_3c1e_4d5b_9d0e_7a5f2c8e4300); // (their programs')
 #[windows::core::implement(ID2D1EffectImpl, ID2D1DrawTransform)]
 struct Effect { kind: usize, c: Cell<Consts>, info: RefCell<Option<ID2D1DrawInfo>> }
 impl ID2D1EffectImpl_Impl for Effect_Impl {
     fn Initialize(&self, ctx: Ref<ID2D1EffectContext>, graph: Ref<ID2D1TransformGraph>) -> Result<()> { unsafe {
-        ctx.ok()?.LoadPixelShader(&IDS[self.kind], SHADERS[self.kind].get().and_then(|s| s.as_deref()).ok_or(E_FAIL)?)?;
+        ctx.ok()?.LoadPixelShader(&IDS[self.kind], program(self.kind).ok_or(E_FAIL)?)?;
         graph.ok()?.SetSingleTransformNode(&self.to_interface::<ID2D1DrawTransform>())
     } }
     fn PrepareForRender(&self, _: D2D1_CHANGE_TYPE) -> Result<()> { let c = self.c.get(); unsafe { self.info.borrow().as_ref().ok_or(E_FAIL)?.SetPixelShaderConstantBuffer(c.bytes()) } }
@@ -188,33 +192,38 @@ impl ID2D1Transform_Impl for Effect_Impl {
 }
 impl ID2D1TransformNode_Impl for Effect_Impl { fn GetInputCount(&self) -> u32 { 0 } }
 impl Effect { fn whole(&self) -> RECT { let [w, h] = self.c.get().size; RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 } } }
-unsafe extern "system" fn make<const KIND: usize>(out: OutRef<IUnknown>) -> HRESULT { out.write(Some(ID2D1EffectImpl::from(Effect { kind: KIND, c: Default::default(), info: Default::default() }).into())).into() }
+unsafe extern "system" fn make(out: OutRef<IUnknown>) -> HRESULT { out.write(Some(ID2D1EffectImpl::from(Effect { kind: MAKING.get(), c: Default::default(), info: Default::default() }).into())).into() }
 unsafe extern "system" fn told(fx: Ref<IUnknown>, data: *const u8, len: u32) -> HRESULT {
     let Some(fx) = fx.as_ref() else { return E_FAIL }; if len as usize != size_of::<Consts>() { return E_FAIL; }
     match fx.cast_object_ref::<Effect>() { Ok(e) => { e.c.set(std::ptr::read_unaligned(data as *const Consts)); HRESULT(0) } Err(e) => e.code() }
 }
-thread_local! { static KNOWN: Cell<[bool; 4]> = const { Cell::new([false; 4]) }; } // (Direct2D has been told of the effect, one a kind; gfx.rs keeps one Direct2D a thread)
+thread_local! { static KNOWN: Cell<[bool; KINDS]> = const { Cell::new([false; KINDS]) }; static MAKING: Cell<usize> = const { Cell::new(0) }; } // (Direct2D has been told of the effect, one a kind; gfx.rs keeps one Direct2D a thread. MAKING: the kind `make` is asked for now)
+unsafe fn effect(dc: &ID2D1DeviceContext, kind: usize) -> Option<ID2D1Effect> { known(kind)?; MAKING.set(kind); dc.CreateEffect(&EFFECTS[kind]).ok() }
 fn known(kind: usize) -> Option<()> {
-    SHADERS[kind].get_or_init(|| match kind { 0 => compile(include_str!("rings.hlsl"), "ps", "ps_4_0"), 1 => Some(crate::nink::READY[10..].to_vec()), 2 => Some(crate::nglow::READY[10..].to_vec()), _ => Some(crate::nglow::OURS[10..].to_vec()) }).as_ref()?;
     let mut done = KNOWN.get(); if done[kind] { return Some(()); }
     let xml = "<?xml version='1.0'?><Effect><Property name='DisplayName' type='string' value='Rings'/><Property name='Author' type='string' value='duskscape.'/><Property name='Category' type='string' value='Background'/><Property name='Description' type='string' value='Music rings'/><Inputs/><Property name='Now' type='blob'><Property name='DisplayName' type='string' value='Now'/></Property></Effect>";
     let (xml, now) = (crate::wide(xml), crate::wide("Now"));
     let set = [D2D1_PROPERTY_BINDING { propertyName: PCWSTR(now.as_ptr()), setFunction: Some(told), getFunction: None }];
-    crate::gfx::with(|g| unsafe { g.d2d.cast::<ID2D1Factory1>()?.RegisterEffectFromString(&EFFECTS[kind], PCWSTR(xml.as_ptr()), Some(&set), Some([make::<0>, make::<1>, make::<2>, make::<3>][kind])) }).ok()?;
+    crate::gfx::with(|g| unsafe { g.d2d.cast::<ID2D1Factory1>()?.RegisterEffectFromString(&EFFECTS[kind], PCWSTR(xml.as_ptr()), Some(&set), Some(make)) }).ok()?;
     done[kind] = true; KNOWN.set(done); Some(())
 }
 
 // the rings' picture for one window: `at` of it (the taskbar's: only the part next to it)
-pub struct Gpu { pub size: (u32, u32), at: crate::nwall::Band, clear: bool, pub kind: usize, pic: ID2D1BitmapRenderTarget, dc: ID2D1DeviceContext, fx: ID2D1Effect, last: Cell<Option<Consts>> } // (last: the numbers the picture was drawn with)
+pub struct Gpu { pub size: (u32, u32), at: crate::nwall::Band, clear: bool, pub kind: usize, on: ID2D1Device, pic: ID2D1BitmapRenderTarget, dc: ID2D1DeviceContext, fx: ID2D1Effect, last: Cell<Option<Consts>> } // (last: the numbers the picture was drawn with)
+thread_local! { static SHARED: RefCell<Vec<Weak<Gpu>>> = const { RefCell::new(vec![]) }; }
 impl Gpu {
+    // ...the same one for every screen of that size: each fills it and draws it into its own frame before the next one's turn (3.5 MB of graphics memory less a 1920x1080 screen, 14 a 4K one). Not for something that draws the picture again later without filling it, as a taskbar does
+    pub unsafe fn shared(rt: &ID2D1RenderTarget, size: (u32, u32), clear: bool, kind: usize) -> Option<Rc<Gpu>> { let on = rt.cast::<ID2D1DeviceContext>().ok()?.GetDevice().ok()?;
+        SHARED.with(|l| { let mut l = l.borrow_mut(); l.retain(|g| g.strong_count() > 0); if let Some(g) = l.iter().filter_map(Weak::upgrade).find(|g| (g.size, g.clear, g.kind) == (size, clear, kind) && g.on == on) { return Some(g); }
+            let g = Rc::new(Gpu::new(rt, size, (0, 0, size.0, size.1), clear, kind)?); l.push(Rc::downgrade(&g)); Some(g) })
+    }
     pub unsafe fn new(rt: &ID2D1RenderTarget, size: (u32, u32), at: crate::nwall::Band, clear: bool, kind: usize) -> Option<Gpu> {
-        known(kind)?;
         let (w, h) = (at.2, at.3);
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: if clear { D2D1_ALPHA_MODE_PREMULTIPLIED } else { D2D1_ALPHA_MODE_IGNORE } }; // (clear: see-through but for what is drawn, the circle of bars)
         let pic = rt.CreateCompatibleRenderTarget(Some(&D2D_SIZE_F { width: w as f32, height: h as f32 }), Some(&D2D_SIZE_U { width: w, height: h }), Some(&format), D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok()?;
         let dc: ID2D1DeviceContext = pic.cast().ok()?;
-        let fx = dc.CreateEffect(&EFFECTS[kind]).ok()?;
-        Some(Gpu { size, at, clear, kind, pic, dc, fx, last: Cell::new(None) })
+        let (fx, on) = (effect(&dc, kind)?, dc.GetDevice().ok()?);
+        Some(Gpu { size, at, clear, kind, on, pic, dc, fx, last: Cell::new(None) })
     }
     pub unsafe fn draw(&self, c: &Consts) -> Option<ID2D1Bitmap> {
         if self.last.take().is_some_and(|l| l.bytes() == c.bytes()) { self.last.set(Some(*c)); return self.pic.GetBitmap().ok(); } // (paused and settled: the same picture again)
@@ -226,9 +235,9 @@ impl Gpu {
     }
 }
 // ...or with no picture between: the program drawn straight into the window's own frame, from its corner, pixel for pixel (nglow.rs). fx: the effect, kept for the next frame, and its kind
-pub unsafe fn straight(rt: &ID2D1RenderTarget, fx: &mut Option<(usize, ID2D1Effect)>, kind: usize, c: &Consts) -> Option<()> {
-    known(kind)?; let dc: ID2D1DeviceContext = rt.cast().ok()?;
-    if fx.as_ref().is_none_or(|f| f.0 != kind) { *fx = Some((kind, dc.CreateEffect(&EFFECTS[kind]).ok()?)); }
+pub unsafe fn straight(rt: &ID2D1RenderTarget, fx: &mut Option<(usize, ID2D1Effect)>, c: &Consts) -> Option<()> {
+    let kind = c.kind(); let dc: ID2D1DeviceContext = rt.cast().ok()?;
+    if fx.as_ref().is_none_or(|f| f.0 != kind) { *fx = Some((kind, effect(&dc, kind)?)); }
     let fx = &fx.as_ref()?.1; fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes()).ok()?; let out = fx.GetOutput().ok()?;
     let (unit, mut m) = (dc.GetUnitMode(), crate::gfx::Matrix3x2::identity()); dc.GetTransform(&mut m);
     dc.SetTransform(&crate::gfx::Matrix3x2::identity()); dc.SetUnitMode(D2D1_UNIT_MODE_PIXELS);
@@ -237,14 +246,19 @@ pub unsafe fn straight(rt: &ID2D1RenderTarget, fx: &mut Option<(usize, ID2D1Effe
 }
 // the same frame's `at`, for another window (the taskbar)
 pub fn rows(gpu: &mut Option<Gpu>, rt: &ID2D1RenderTarget, c: &Consts, at: crate::nwall::Band) -> Option<ID2D1Bitmap> {
-    let (size, kind) = ((c.size[0] as u32, c.size[1] as u32), if c.chrome > 11.5 { 3 } else if c.chrome > 5.5 { 2 } else { (c.chrome > 2.5) as usize });
+    let (size, kind) = ((c.size[0] as u32, c.size[1] as u32), c.kind());
     if gpu.as_ref().map_or(true, |g| g.size != size || g.at != at || g.kind != kind) { *gpu = unsafe { Gpu::new(rt, size, at, false, kind) }; }
     let b = unsafe { gpu.as_ref()?.draw(c) }; if b.is_none() { *gpu = None; } b
 }
 
-// rings.hlsl made ready for the graphics card, once a run, by Windows' own compiler (loaded only now, let go after). The ink's takes that compiler 4 seconds: it comes ready-made (nink.rs READY), as the live wallpapers' does
-static SHADERS: [OnceLock<Option<Vec<u8>>>; 4] = [const { OnceLock::new() }; 4];
-pub fn compile(src: &str, entry: &str, model: &str) -> Option<Vec<u8>> {
+// The programs made ready for the graphics card, each .hlsl's one after the other: the text's fingerprint (10 letters), then the programs. After changing rings.hlsl: cargo test --release make_the_rings_ready -- --ignored
+static READY: &[u8] = include_bytes!("rings.cso");
+fn program(kind: usize) -> Option<&'static [u8]> { let (all, before) = match kind { 0 => (READY, 0), 1..4 => (crate::nink::READY, kind - 1), 4 => (crate::nglow::READY, 0), _ => (crate::nglow::OURS, 0) };
+    let mut left = &all[10..]; for _ in 0..before { left = crate::nrain::split(left)?.1; } Some(crate::nrain::split(left)?.0) }
+// what those files hold, made by Windows' own compiler (up to 7 seconds)
+#[cfg(test)] pub fn mark(text: &str) -> String { crate::hub::util::md5_10(text.replace('\r', "").as_bytes()) }
+#[cfg(test)] pub fn made(text: &str, first_lines: &[&str]) -> Vec<u8> { let mut out = mark(text).into_bytes(); for l in first_lines { out.extend(compile(&format!("{l}{text}"), "ps", "ps_4_0").unwrap()); } out }
+#[cfg(test)] pub fn compile(src: &str, entry: &str, model: &str) -> Option<Vec<u8>> {
     #[link(name = "kernel32")] extern "system" { fn LoadLibraryExW(name: *const u16, file: isize, flags: u32) -> isize; fn GetProcAddress(lib: isize, name: *const u8) -> usize; fn FreeLibrary(lib: isize) -> i32; }
     type Compile = unsafe extern "system" fn(*const u8, usize, PCSTR, *const u8, *const u8, PCSTR, PCSTR, u32, u32, *mut Option<ID3DBlob>, *mut Option<ID3DBlob>) -> i32;
     let (entry, model) = (format!("{entry}\0"), format!("{model}\0"));
@@ -266,7 +280,7 @@ pub fn compile(src: &str, entry: &str, model: &str) -> Option<Vec<u8>> {
 mod tests {
     // (two effects with one id: Direct2D runs the first program for both. The letters stood in for the live wallpapers that way)
     #[test]
-    fn every_effect_has_an_id_of_its_own() { let mut all: Vec<_> = super::EFFECTS.iter().chain(&super::IDS).chain(&crate::nrain::GUIDS).chain(&crate::nascii::GUIDS).map(|g| g.to_u128()).collect(); let n = all.len(); all.sort(); all.dedup(); assert_eq!(all.len(), n); }
+    fn every_effect_has_an_id_of_its_own() { let mut all: Vec<_> = super::EFFECTS.iter().chain(&super::IDS).chain(&crate::nrain::GUIDS).chain(&crate::nascii::GUIDS).chain(&crate::nplanes::GUIDS).map(|g| g.to_u128()).collect(); let n = all.len(); all.sort(); all.dedup(); assert_eq!(all.len(), n); }
     use super::*;
     // the rings go faster while the visualizer's bars are up, in a loud song and a quiet one alike; silence and bars that hardly move leave them all but still
     #[test]
@@ -327,7 +341,10 @@ mod tests {
         for c in v.chunks(1200) { let mut o = c.to_vec(); o.sort_by(f32::total_cmp); let (mut ups, mut low) = (0, 9.0f32); for x in c { if *x > low + 0.4 { ups += 1; low = 9.0; } low = low.min(*x); if low == 9.0 { low = *x; } } println!("mean {:.2} slow {:.2} fast {:.2} speed-ups {ups}", c.iter().sum::<f32>() / c.len() as f32, o[c.len() / 10], o[c.len() * 9 / 10]); }
     }
     #[test]
-    fn the_rings_program_compiles() { assert!(compile(include_str!("rings.hlsl"), "ps", "ps_4_0").is_some_and(|b| b.starts_with(b"DXBC"))); assert_eq!(std::mem::size_of::<Consts>() % 16, 0); }
+    fn the_ready_rings_are_of_this_text() { assert!(READY.starts_with(mark(include_str!("rings.hlsl")).as_bytes()), "rings.hlsl changed: cargo test --release make_the_rings_ready -- --ignored"); assert_eq!(std::mem::size_of::<Consts>() % 16, 0);
+        let all: Vec<_> = (0..KINDS).map(|k| program(k).unwrap()).collect(); assert!(all.iter().all(|p| p.starts_with(b"DXBC"))); for (i, p) in all.iter().enumerate() { assert!(!all[..i].contains(p), "{i}"); } } // (every kind has a program, its own)
+    #[test] #[ignore]
+    fn make_the_rings_ready() { std::fs::write("src/rings.cso", made(include_str!("rings.hlsl"), &[""])).unwrap(); }
     // a paused song: "Settle" comes to a stop, "Keep drifting" never does; other monitors with their own background show none
     #[test]
     fn settle_or_drift() {
@@ -374,6 +391,14 @@ mod tests {
         let s = J::parse(r#"{"wallRings":"bars"}"#); let mut r = Rings { at: Some([0.5, -0.3, 0.2, 0.2]), ride: true, mid: Some([0.2, 0.5, 0.2, 0.2]), ..Default::default() };
         r.step(&s, 0.01, true); assert!(r.mid == r.at); r.ride = false; r.at = Some([0.5, 0.4, 0.2, 0.2]); r.step(&s, 0.01, true); assert!(r.mid != r.at && r.gliding());
     }
+    // two screens of one size fill one picture in turn, another size or kind has its own, and it goes with the last of them
+    #[test]
+    fn screens_share_the_picture() { unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        #[link(name = "user32")] extern "system" { fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, p: *const u8) -> isize; }
+        let win = || crate::gfx::surface(CreateWindowExW(0, crate::wide("STATIC").as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 640, 360, 0, 0, 0, std::ptr::null()), 640, 360, 1.0).unwrap(); let (a, b) = (win(), win());
+        let get = |x: &crate::gfx::Surface, size, kind| Gpu::shared(&x.rt(), size, false, kind).unwrap(); let (one, two) = (get(&a, (640, 360), 0), get(&b, (640, 360), 0));
+        assert!(Rc::ptr_eq(&one, &two) && !Rc::ptr_eq(&one, &get(&b, (320, 180), 0)) && !Rc::ptr_eq(&one, &get(&b, (640, 360), 3))); let was = Rc::downgrade(&one); drop((one, two)); assert!(was.upgrade().is_none());
+    } }
     // it really draws, into a picture in memory (the snapshots) and into a window's own surface (hidden), and Direct2D still draws after it. Timings with --nocapture
     #[test]
     fn it_draws() {

@@ -14,7 +14,7 @@
 # To add a tweak: one line in $Tweaks. Nothing here takes a command from the page, only ids from these lists.
 param([switch]$List, [switch]$Check, [switch]$Describe, [string]$Apply = '', [string]$Undo = '', [switch]$Apps, [string]$Remove = '', [switch]$Hardware, [switch]$SelfTest,
   [switch]$Startup, [string]$StartupOn = '', [string]$StartupOff = '',
-  [string]$UndoFile = (Join-Path $PSScriptRoot '..\data\tweaks-undo.json'), [string]$Result = '')   # -Result: the elevated copy writes its failures here
+  [string]$UndoFile = (Join-Path $PSScriptRoot '..\data\tweaks-undo.json'), [string]$Result = '', [int]$Build = [Environment]::OSVersion.Version.Build)   # -Result: the elevated copy writes its failures here; -Build: Windows' build number, given only by the test
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 function Out($o) { ConvertTo-Json -InputObject $o -Compress -Depth 6; exit }
@@ -37,6 +37,7 @@ $SRCH = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\SearchSettings'
 # fits = for one that is not rec: given this PC ($pc: laptop, gpu, gaming, gb), says in a few words why it is worth it here, or nothing.
 #        "Check my PC" offers those too. Never on one that can lose work (fastshutdown) or that does nothing measurable (ultimate, throttle).
 # stock = $true: Windows ships with it on. gone = why duskscape. stopped offering it: it can only be undone, never switched on.
+# w11 = $true: Windows 10 does not have what it changes, so there it counts as gone.
 # Nothing here may switch off a Windows protection (Defender, updates, UAC, SmartScreen, firewall, Memory Integrity):
 # scripts\test-tweaks.js refuses the list if one does.
 $Groups = 'Faster games', 'Quicker PC', 'Fewer ads', 'More privacy', 'Start and taskbar', 'Quieter notifications', 'Less clutter'
@@ -44,7 +45,7 @@ $GFX = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'; $MM = 'HKLM:\SO
 $ULTIMATE = 'e9a42b02-d5df-448d-aa00-03f14749eb61'   # Windows' hidden Ultimate Performance plan, copied into the list on first use
 $Tweaks = @(
   # ---- Faster games ----
-  @{ id = 'windowedgames'; group = 'Faster games'; level = 'safe'; rec = $true; kind = 'dx'; name = 'Smoother games in a window'
+  @{ id = 'windowedgames'; w11 = $true; group = 'Faster games'; level = 'safe'; rec = $true; kind = 'dx'; name = 'Smoother games in a window'
      gain = 'Games that run in a window respond as quickly as fullscreen ones.'
      detail = 'Windows'' own "Optimizations for windowed games" (Settings > System > Display > Graphics).'
      reg = @((Reg 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' 'SwapEffectUpgradeEnable=1;')) }
@@ -119,7 +120,7 @@ $Tweaks = @(
   @{ id = 'syncads'; group = 'Fewer ads'; level = 'safe'; rec = $true; name = 'No adverts in File Explorer'
      gain = 'File Explorer stops showing banners that sell OneDrive storage and Microsoft 365.'
      reg = @((Reg $ADV 'ShowSyncProviderNotifications' 0 $null 1)) }
-  @{ id = 'startrecs'; group = 'Fewer ads'; level = 'safe'; rec = $true; name = 'No recommendations in the Start menu'
+  @{ id = 'startrecs'; w11 = $true; group = 'Fewer ads'; level = 'safe'; rec = $true; name = 'No recommendations in the Start menu'
      gain = 'Windows stops suggesting apps, tips and shortcuts in Start. The Recommended area may still show.'
      reg = @((Reg $ADV 'Start_IrisRecommendations' 0 $null 1)) }
   @{ id = 'highlights'; group = 'Fewer ads'; level = 'safe'; rec = $true; name = 'Plain search box'
@@ -168,10 +169,10 @@ $Tweaks = @(
   @{ id = 'searchbox'; group = 'Start and taskbar'; level = 'safe'; name = 'No search box on the taskbar'
      gain = 'Frees up room on the Windows taskbar. Press the Windows key and type to search, as before.'
      reg = @((Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' 'SearchboxTaskbarMode' 0 $null 1)) }
-  @{ id = 'endtask'; group = 'Start and taskbar'; level = 'safe'; name = '"End task" on the taskbar'
+  @{ id = 'endtask'; w11 = $true; group = 'Start and taskbar'; level = 'safe'; name = '"End task" on the taskbar'
      gain = 'Right-click a frozen app on the Windows taskbar to close it, without opening Task Manager.'
      reg = @((Reg "$ADV\TaskbarDeveloperSettings" 'TaskbarEndTask' 1)) }
-  @{ id = 'startleft'; group = 'Start and taskbar'; level = 'safe'; restart = 'signout'; name = 'Start button on the left'
+  @{ id = 'startleft'; w11 = $true; group = 'Start and taskbar'; level = 'safe'; restart = 'signout'; name = 'Start button on the left'
      gain = 'The Start button and your apps sit at the left of the Windows taskbar, as in Windows 10.'
      reg = @((Reg $ADV 'TaskbarAl' 0 $null 1)) }
   @{ id = 'tasknames'; group = 'Start and taskbar'; level = 'safe'; restart = 'signout'; name = 'Names on taskbar buttons'
@@ -180,13 +181,13 @@ $Tweaks = @(
   @{ id = 'clocksecs'; group = 'Start and taskbar'; level = 'safe'; restart = 'signout'; name = 'Clock with seconds'
      gain = 'The clock on the Windows taskbar shows seconds too.'; cost = 'Uses a tiny bit more power, so skip it on a laptop.'
      reg = @((Reg $ADV 'ShowSecondsInSystemClock' 1 $null 0)) }
-  @{ id = 'startnew'; group = 'Start and taskbar'; level = 'safe'; name = 'No "recently added" in the Start menu'
+  @{ id = 'startnew'; w11 = $true; group = 'Start and taskbar'; level = 'safe'; name = 'No "recently added" in the Start menu'
      gain = 'The Start menu stops putting newly installed apps in front of you.'
      reg = @((Reg $START 'ShowRecentList' 0 $null 1)) }
-  @{ id = 'startmost'; group = 'Start and taskbar'; level = 'safe'; name = 'No "most used" in the Start menu'
+  @{ id = 'startmost'; w11 = $true; group = 'Start and taskbar'; level = 'safe'; name = 'No "most used" in the Start menu'
      gain = 'The Start menu stops listing the apps you open most.'
      reg = @((Reg $START 'ShowFrequentList' 0 $null 1)) }
-  @{ id = 'widgets'; group = 'Start and taskbar'; level = 'more'; admin = $true; restart = 'signout'; name = 'No Widgets or news feed'
+  @{ id = 'widgets'; w11 = $true; group = 'Start and taskbar'; level = 'more'; admin = $true; restart = 'signout'; name = 'No Widgets or news feed'
      gain = 'Takes Widgets, with its news feed, off the Windows taskbar.'; cost = 'Goes for everyone who uses this PC.'
      reg = @((Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0 $null 1)) }
   # ---- Quieter notifications ----
@@ -196,14 +197,14 @@ $Tweaks = @(
   @{ id = 'toastlock'; group = 'Quieter notifications'; level = 'safe'; name = 'No notifications on the lock screen'
      gain = 'Nobody can read your messages while the PC is locked.'
      reg = @((Reg $NOTE 'NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK' 0 $null 1), (Reg $PUSH 'LockScreenToastEnabled' 0 $null 1)) }
-  @{ id = 'taskflash'; group = 'Quieter notifications'; level = 'safe'; name = 'No flashing taskbar buttons'
+  @{ id = 'taskflash'; w11 = $true; group = 'Quieter notifications'; level = 'safe'; name = 'No flashing taskbar buttons'
      gain = 'Apps can no longer flash on the Windows taskbar to get your attention.'
      reg = @((Reg $ADV 'TaskbarFlashing' 0 $null 1)) }
   @{ id = 'toastoff'; group = 'Quieter notifications'; level = 'safe'; restart = 'signout'; name = 'No notifications at all'
      gain = 'Apps can no longer pop up messages in the corner of the screen.'; cost = 'You also miss the ones you want, such as calls, reminders and new messages.'
      reg = @((Reg $PUSH 'ToastEnabled' 0 $null 1)) }
   # ---- Less clutter ----
-  @{ id = 'snapbar'; group = 'Less clutter'; level = 'safe'; name = 'No layout picker when dragging'
+  @{ id = 'snapbar'; w11 = $true; group = 'Less clutter'; level = 'safe'; name = 'No layout picker when dragging'
      gain = 'Dragging a window to the top no longer drops down the layout picker. The sides still snap.'
      reg = @((Reg $ADV 'EnableSnapBar' 0 $null 1)) }
   @{ id = 'fileext'; group = 'Less clutter'; level = 'safe'; name = 'Show file endings (.png, .exe)'
@@ -247,6 +248,14 @@ $Tweaks = @(
   @{ id = 'wallpaperq'; group = 'Less clutter'; level = 'more'; name = 'Full-quality desktop wallpaper'
      gone = 'the difference is too small to see'; reg = @((Reg $DESK 'JPEGImportQuality' 100)) }
 )
+if ($Build -lt 22000) {   # Windows 10: what it lacks can only be undone (a record can come from another PC or an older Windows), and three texts name its own places
+  foreach ($t in $Tweaks) {
+    if ($t.w11 -and -not $t.gone) { $t.gone = 'Windows 10 does not have what it changes'; $t.rec = $false; $t.level = 'more' }
+    if ($t.id -eq 'stickykeys') { $t.cost = $t.cost.Replace('Accessibility', 'Ease of Access') }
+    if ($t.id -eq 'powermode') { $t.detail = $t.detail.Replace('Settings > System > Power > Power mode', 'The power slider behind the battery icon') }
+    if ($t.id -eq 'quickrecent') { $t.gain = $t.gain.Replace('Home page', 'Quick access page') }
+  }
+}
 if (($Tweaks.id | Sort-Object -Unique).Count -ne $Tweaks.Count -or ($Tweaks | Where-Object { $Groups -notcontains $_.group })) { throw 'tweak list: a repeated id or an unknown group' }
 # Preinstalled apps people often remove. Never ticked for you. Most can be had again from the Microsoft Store; those Microsoft
 # has taken out of it say so in their name (learn.microsoft.com, "Deprecated features in the Windows client").

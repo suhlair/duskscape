@@ -9,7 +9,7 @@ struct Spread { cover: (f32, f32), clock: (f32, f32), picks: f32, song: (f32, f3
 // Stage: how far each side's own middle is from the page's
 fn stage_off(w: f32) -> f32 { ((w / 2.0 + WIDE_STAGE / 2.0) / 2.0).min(610.0) }
 // where a line's ink starts and ends in its box (a letter's own side room left out)
-fn ink(l: &Line) -> (f32, f32) { unsafe { l.layout.GetOverhangMetrics().map_or((0.0, l.width), |o| (-o.left, l.layout.GetMaxWidth() + o.right)) } }
+fn ink(l: &Line) -> (f32, f32) { l.ink() }
 // a song's name `room` wide: one line as big as fits, `max` down to `min`; longer still: two lines, from `min` down to
 // `low`, then cut with "…". Returns the text, its lines and their height.
 fn fit_title(st: &crate::neditor::Sty, text: &str, room: f32, max: f32, min: f32, low: f32) -> Option<(Line, u32, f32)> {
@@ -37,7 +37,7 @@ fn whole_title(st: &crate::neditor::Sty, base: &crate::gfx::Font, text: &str, ro
     let two = |s: f32, lh: f32, n: u32| crate::neditor::made(&f.family, f.weight, s).and_then(|f| gfx::lines(&f, text, room, lh, 0.0, n));
     let (s, lh) = if two(18.0, 21.0, 9).is_some_and(|l| l.1 <= 2) { (18.0, 21.0) } else { (15.0, 18.0) };
     let (l, n) = two(s, lh, 2)?;
-    unsafe { let _ = l.layout.SetTextAlignment(windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER); }
+    l.centred();
     Some((l, 0.0, (n as f32 * lh - lu(30.0)).max(0.0)))
 }
 
@@ -131,7 +131,7 @@ impl Home {
             let room = same - (wid(m) - m.1.width);
             if !squeezed || m.1.width <= room { return None; }
             let (l, nl) = gfx::lines(&f.pick_b, &btns[n].1, room, 21.0, 0.0, 2)?;
-            unsafe { let _ = l.layout.SetTextAlignment(windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER); }
+            l.centred();
             Some((Line { width: room, ..l }, nl))
         }).collect();
         let pick_row = pick_h + 21.0 * (wrapped.iter().flatten().map(|w| w.1).max().unwrap_or(1) - 1) as f32;
@@ -428,7 +428,7 @@ impl Home {
                 let st0 = crate::neditor::Sty::of(&styles, "songtitle", "#hero-np .np-title");
                 if let Some((l, n, lh)) = if stage { fit_title(&st0, &title, tw, 48.0, 32.0, 32.0) } else { fit_title(&st0, &title, tw, 136.0, 104.0, 72.0) } {
                     let th = n as f32 * lh;
-                    if stage && n > 1 { unsafe { let _ = l.layout.SetTextAlignment(windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER); } }
+                    if stage && n > 1 { l.centred(); }
                     let (a, b) = ink(&l);
                     let y = sd.title + if stage { 48.0 * 0.7 } else { 0.0 } - l.baseline - (th - lh);
                     let x = if stage { tx + (tw - (b - a)) / 2.0 } else { tx };

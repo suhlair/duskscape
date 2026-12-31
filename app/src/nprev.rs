@@ -33,7 +33,7 @@ struct Card {
     minimised: bool, // its picture is the last one Windows kept, if any: the icon sits under it in case there is none
 }
 pub struct Preview {
-    pub window: Window, pub hwnd: isize, proxy: EventLoopProxy<Msg>, rt: Option<(gfx::Surface, f32, (u32, u32))>,
+    pub window: Window, pub hwnd: isize, proxy: EventLoopProxy<Msg>, rt: Option<(gfx::Surface, f32, (u32, u32))>, own_edge: bool, // own_edge: Windows 10, which has no edge for it (new)
     cards: Vec<Card>, accent: D2D1_COLOR_F, fonts: Option<(Font, Font)>,
     pub monitor: usize, // the taskbar it is over: windows snap onto that monitor
     music: Option<bool>, // Spotify's preview: the music buttons, and whether it plays (for play / pause)
@@ -47,8 +47,9 @@ impl Preview {
         if show { unsafe { crate::ShowWindow(hwnd, crate::SW_HIDE) }; }
         // Windows 11 rounds the window itself, smoothly, with a thin edge in the strip's own border colour: the strip was a
         // square window with a rounded line drawn inside it, so its corners showed
-        unsafe { let (round, edge) = (2u32, 0x0031_2b2bu32); crate::DwmSetWindowAttribute(hwnd, 33, &round, 4); crate::DwmSetWindowAttribute(hwnd, 34, &edge, 4); }
-        let p = Preview { window, hwnd, proxy, rt: None, cards: vec![], accent: hex("#e8173f", 1.0), fonts: None, monitor: 0, music: None, mouse: None, hover: None, down: None,
+        // (Windows 10 knows neither: a square strip, and draw_all draws the edge)
+        let own_edge = unsafe { let (round, edge) = (2u32, 0x0031_2b2bu32); crate::DwmSetWindowAttribute(hwnd, 33, &round, 4); crate::DwmSetWindowAttribute(hwnd, 34, &edge, 4) != 0 };
+        let p = Preview { window, hwnd, proxy, rt: None, own_edge, cards: vec![], accent: hex("#e8173f", 1.0), fonts: None, monitor: 0, music: None, mouse: None, hover: None, down: None,
             icon_bytes: HashMap::new(), icons: HashMap::new() };
         p.load_look();
         p
@@ -228,7 +229,7 @@ impl Preview {
         unsafe { rt.BeginDraw(); }
         // the strip: #0c0c0f, a 1px border with rounded top corners and no bottom edge
         gfx::fill(rt, rect(0.0, 0.0, w, h), 0.0, hex("#0c0c0f", 1.0));
-        // (its edge and round corners are Windows' own now: see new())
+        if self.own_edge { gfx::border(rt, rect(0.0, 0.0, w, h), 0.0, hex("#2b2b31", 1.0)); } // (on Windows 11 its edge and round corners are Windows' own: see new())
         for (i, card) in self.cards.iter().enumerate() {
             let c = gfx::snap(Self::card(i), k);
             let t = self.level(Hit::Card(i));

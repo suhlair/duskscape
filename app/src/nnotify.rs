@@ -3,9 +3,10 @@
 // the months either side, the heading goes back to today), and under it Windows' notifications, newest first, by app.
 // The notifications come from Windows' UserNotificationListener, which needs the user's say-so: duskscape. asks once, at the
 // first click on the clock (never in a snapshot run), and changes no Windows setting itself. Without it the panel says
-// why in one line, with a button for Windows' own notification centre (Win+N), and the calendar still works.
+// why in one line, with a button for Windows' own notification centre (Win+N; Win+A on Windows 10), and the calendar still works.
 // No days are marked: duskscape.'s calendar widget keeps no events and its to-dos have no dates (nwidgets.rs).
 use crate::gfx::{self, hex, rect, Font};
+use crate::hub::util::windows_10; // (its notification centre has another key and its Settings page another name)
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -97,7 +98,7 @@ fn why(state: i32, asked: i32, err: &str) -> String {
     let code = if err.is_empty() { String::new() } else { format!(" (error {err})") };
     match (state, asked) {
         (ALLOWED, _) => String::new(),
-        (DENIED, _) => "Notifications are not available: they are switched off for duskscape. in Windows' Settings > Privacy & security > Notifications.".into(),
+        (DENIED, _) => format!("Notifications are not available: they are switched off for duskscape. in Windows' Settings > {} > Notifications.", if windows_10() { "Privacy" } else { "Privacy & security" }),
         (FAILED, _) => format!("Notifications are not available: Windows would not let duskscape. read them{code}."),
         (_, 1) => "Asking Windows to let duskscape. show your notifications...".into(),
         (_, 2) => format!("Notifications are not available: Windows did not give duskscape. access{code}."),
@@ -216,7 +217,7 @@ impl Panel {
             // taken off Windows' list too (as its own "x" and "Clear all" do); ours goes at once, Windows' is read again right after
             Hit::Dismiss(id) => { let _ = Listener::Current().and_then(|l| l.RemoveNotification(id)); self.forget(|n| n.id != id); }
             Hit::Clear => { let _ = Listener::Current().and_then(|l| l.ClearNotifications()); self.forget(|_| false); }
-            Hit::Open => { unsafe { for (key, up) in [(0x5B, 0), (0x4E, 0), (0x4E, 2), (0x5B, 2)] { crate::keybd_event(key, 0, up, 0); } } return true; } // Win+N: Windows' own notification centre
+            Hit::Open => { let n = if windows_10() { 0x41 } else { 0x4E }; unsafe { for (key, up) in [(0x5B, 0), (n, 0), (n, 2), (0x5B, 2)] { crate::keybd_event(key, 0, up, 0); } } return true; } // Win+N (Windows 10: Win+A): Windows' own notification centre
             Hit::Row(_) => {}
         }
         false

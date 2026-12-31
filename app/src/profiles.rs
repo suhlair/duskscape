@@ -35,8 +35,7 @@ pub fn of(exe: &str) -> Option<Profile> { let name = exe.rsplit('\\').next().unw
 pub fn open() -> Open {
     let list = list();
     if list.is_empty() { return Open::default(); }
-    let procs = crate::running_names();
-    asked(&list, |exe| procs.iter().any(|e| e == exe))
+    crate::running_names(|names| asked(&list, |exe| names.values().any(|e| e == exe)))
 }
 fn asked(list: &[Profile], running: impl Fn(&str) -> bool) -> Open {
     let mut o = Open::default();

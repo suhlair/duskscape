@@ -119,6 +119,18 @@ float3 round_cover(float2 p) {
   float3 c = lerp(main_.rgb, second.rgb, smoothstep(0, 1, .5 + .5 * sin(head * .785)));
   return lit * smoothstep(-.02, 0, d) * bar * (c * (.85 * exp(-o / .030) + .22 * exp(-o / .110)) + lerp(c, 1, .55) * 1.1 * exp(-o / .0045));
 }
+// Made three times, ONLY one kind's picture in each (nrings.rs `made`): with all in one, the graphics card's driver worked through the other two as well: 0.4 s and a peak of 50 MB of RAM the first time, now 0.15 to 0.2 s and 23 to 31.
+// (What stands in for the others keeps the compiler doing the sums in the same order, so every pixel is the same: without `d1` or the edge light in the water's, some were a shade off)
+#if ONLY == 3
+#define pour(c, p, k, d, tint) d1
+#elif ONLY == 4
+#define rim(p, wide) beat
+#define round_cover(p) 0
+#define water(p, wide, side) head
+#else
+#define pour(c, p, k, d, tint) d1
+#define water(p, wide, side) head
+#endif
 float4 ps(float4 on_card : SV_Position, float4 scene : SCENE_POSITION) : SV_Target {
   float2 at = floor(scene.xy) + .5, p = float2(at.x * 2 - size.x, size.y - at.y * 2) / size.y; float3 c = .046;
   [branch] if (kind > 4.5) { c = rim(p, size.x / size.y) + .008; if (lit > 0) c += round_cover(p); c = c * fade + .008 * (1 - fade); }

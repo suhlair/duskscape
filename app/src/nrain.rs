@@ -57,13 +57,13 @@ impl Consts { fn listed(mut self) -> Consts {
 #[derive(Default)]
 pub struct Rain { fx: Option<(ID2D1Effect, ID2D1Effect)>, bad: bool }
 impl Rain {
-    // over what is drawn so far in `r` of this window; at: where r's corner is on the screen, `screen` big (all DIPs); room: what the letters over the same `r` had their copy in, if they were drawn
-    pub fn draw(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), screen: (f32, f32), say: Say, room: &mut Option<ID2D1Bitmap>) {
+    // over what is drawn so far in `r` of this window; at: where r's corner is on the screen, `screen` big (all DIPs); room: what the letters over the same `r` had their copy in, if they were drawn; true: it has them in it already
+    pub fn draw(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), screen: (f32, f32), say: Say, room: &mut Option<(ID2D1Bitmap, bool)>) {
         if self.bad { return; } let t0 = std::time::Instant::now();
         if unsafe { self.paint(rt, r, at, screen, say, room) }.is_err() { self.bad = self.fx.is_none(); self.fx = None; } // (the graphics card can't, or was reset: made again next frame)
         crate::prof("background: rain", t0);
     }
-    unsafe fn paint(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), screen: (f32, f32), say: Say, room: &mut Option<ID2D1Bitmap>) -> Result<()> {
+    unsafe fn paint(&mut self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, at: (f32, f32), screen: (f32, f32), say: Say, room: &mut Option<(ID2D1Bitmap, bool)>) -> Result<()> {
         let k = crate::gfx::scale_of(rt); let mut m = crate::gfx::Matrix3x2::identity(); rt.GetTransform(&mut m);
         let px = |v: f32| (v * k).round().max(0.0) as u32; let full = rt.GetPixelSize();
         let src = D2D_RECT_U { left: px(r.left + m.M31), top: px(r.top + m.M32), right: px(r.right + m.M31).min(full.width), bottom: px(r.bottom + m.M32).min(full.height) };
@@ -71,9 +71,9 @@ impl Rain {
         let size = (src.right - src.left, src.bottom - src.top); let dc: ID2D1DeviceContext = rt.cast()?;
         if self.fx.is_none() { known().filter(|_| exact(&dc)).ok_or(E_FAIL)?; self.fx = Some((dc.CreateEffect(&EFFECT)?, dc.CreateEffect(&LIST)?)); }
         // (all of it, not in strips: a drop shows what is up to 400 pixels beside it. Else one of its own, not kept between frames: Direct2D hands the same piece of memory to the next one that asks)
-        let copy = match room.take().or_else(|| crate::gfx::spare(rt, size.0, size.1)) { Some(b) => b, None => rt.CreateBitmap(D2D_SIZE_U { width: size.0, height: size.1 }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 })? };
+        let (copy, full) = match room.take().or_else(|| crate::gfx::spare(rt, size.0, size.1).map(|b| (b, false))) { Some(b) => b, None => (rt.CreateBitmap(D2D_SIZE_U { width: size.0, height: size.1 }, None, 0, &D2D1_BITMAP_PROPERTIES { pixelFormat: rt.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0 })?, false) };
         let (fx, drops) = self.fx.as_ref().ok_or(E_FAIL)?;
-        rt.Flush(None, None)?; copy.CopyFromRenderTarget(None, rt, Some(&src))?; // (only with no clip or layer pushed)
+        if !full { rt.Flush(None, None)?; copy.CopyFromRenderTarget(None, rt, Some(&src))?; } // (only with no clip or layer pushed)
         let c = Consts { screen: [screen.0 * k, screen.1 * k], at: [(at.0 * k).round(), (at.1 * k).round()], size: [size.0 as f32, size.1 as f32], time: say.time, amount: say.amount, k: (screen.0.min(screen.1) * k / 1080.0).max(0.5), ..Default::default() }.listed();
         drops.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?; let list = list(&dc, drops, c.many)?;
         fx.SetInput(0, &copy, true); fx.SetInput(1, &list, true); fx.SetValue(0, D2D1_PROPERTY_TYPE_BLOB, c.bytes())?;

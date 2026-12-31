@@ -159,6 +159,7 @@ impl Fade {
         use windows::core::Interface;
         let (same, Some(secs)) = (self.drawn == rt.as_raw() as usize, self.want.take()) else { return }; // (a new surface holds no frame yet)
         if quiet || !same { return; }
+        self.old = None; // (let go first: the new copy can use its memory)
         if let Some(b) = crate::gfx::last_frame(rt) { self.old = Some(b); self.secs = if self.glitch && mode() == Mode::Full { secs.max(0.26) } else { secs }; self.born = Some(Instant::now()); set(key, 0.0); }
     }
     pub fn end(&mut self, rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget, key: impl Hash, area: crate::gfx::Rect) {

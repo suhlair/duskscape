@@ -14,6 +14,8 @@ public static class HubIcon {
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
   [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int c, out BITMAP b);
   public static void Save(string path, string png, int px, bool preview) {
+    // Windows 10 puts a Store app's picture on a coloured square, and above 48 often a tiny one in the middle of it
+    if (px > 48 && Environment.OSVersion.Version.Build < 22000 && path.StartsWith(@"shell:AppsFolder\") && path.Contains("!")) px = 48;
     Guid g = typeof(IShellItemImageFactory).GUID; IShellItemImageFactory f; IntPtr h;
     SHCreateItemFromParsingName(path, IntPtr.Zero, ref g, out f);
     f.GetImage(new SIZE { cx = px, cy = px }, preview ? 0 : 0x4 /* icon only */, out h);

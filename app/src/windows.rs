@@ -65,51 +65,43 @@ pub fn to_screen_end(hwnd: isize, k: f32, h: f32) -> f32 {
         if GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) != 0 && info.monitor.b > me.t { (info.monitor.b - me.t) as f32 / k } else { h }
     }.max(h)
 }
-// The programs running, by file name, for the game profiles' check twice a second. A full list each time (above, about
-// 7ms with a few hundred programs) was nearly all of duskscape.'s processor use at rest. Now: the process IDs only (fast), a
+// The programs running, by file name, for the game profiles' check twice a second. A full list each time (below, 5 to 8
+// ms with a few hundred programs) was nearly all of duskscape.'s processor use at rest. Now: the process IDs only (fast), a
 // name read only for an ID not seen before, and one full list only when a new one's name can't be read (a protected game),
-// so none is missed.
-pub fn running_names() -> Vec<String> {
+// so none is missed. Not for one that was just ending: with programs starting and stopping, those had 1700 pages of memory fetched every few seconds.
+pub fn running_names<T>(see: impl FnOnce(&std::collections::HashMap<u32, String>) -> T) -> T {
     thread_local! { static SEEN: std::cell::RefCell<std::collections::HashMap<u32, String>> = Default::default(); }
     #[link(name = "psapi")] extern "system" { fn EnumProcesses(ids: *mut u32, bytes: u32, used: *mut u32) -> i32; }
     let mut ids = vec![0u32; 4096];
     let mut used = 0u32;
-    if unsafe { EnumProcesses(ids.as_mut_ptr(), (ids.len() * 4) as u32, &mut used) } == 0 { return processes().into_iter().map(|p| p.1).collect(); }
+    if unsafe { EnumProcesses(ids.as_mut_ptr(), (ids.len() * 4) as u32, &mut used) } == 0 { return see(&processes().into_iter().collect()); }
     ids.truncate(used as usize / 4);
     SEEN.with(|s| {
         let mut s = s.borrow_mut();
         let now: std::collections::HashSet<u32> = ids.iter().copied().collect();
         s.retain(|pid, _| now.contains(pid)); // (gone: forgotten, so a reused ID is read again)
         let mut unread = false;
-        for &pid in &ids { if !s.contains_key(&pid) { match exe_of(pid) { Some(p) => { s.insert(pid, p.rsplit('\\').next().unwrap_or("").to_lowercase()); } None => unread = true } } }
+        for &pid in &ids { if !s.contains_key(&pid) { match exe_of(pid) { Some(p) => { s.insert(pid, p.rsplit('\\').next().unwrap_or("").to_lowercase()); } None => unread |= !ended(pid) } } }
         if unread {
             for (pid, exe) in processes() { if now.contains(&pid) { s.insert(pid, exe); } }
             for &pid in &ids { s.entry(pid).or_default(); } // (not in the list either: nameless, not asked again)
         }
-        ids.iter().filter_map(|p| s.get(p)).filter(|n| !n.is_empty()).cloned().collect()
+        see(&s)
     })
 }
-pub fn processes() -> Vec<(u32, String)> { process_tree().into_iter().map(|p| (p.0, p.2)).collect() }
-// ...and which program started each: (its number, its starter's, its name)
-pub fn process_tree() -> Vec<(u32, u32, String)> {
-    #[repr(C)]
-    struct Pe32 { size: u32, usage: u32, pid: u32, heap: usize, module: u32, threads: u32, parent: u32, prio: i32, flags: u32, exe: [u16; 260] }
-    #[link(name = "kernel32")]
-    extern "system" { fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize; fn Process32FirstW(h: isize, e: *mut Pe32) -> i32; fn Process32NextW(h: isize, e: *mut Pe32) -> i32; fn CloseHandle(h: isize) -> i32; }
-    let mut list = vec![];
+// has this program ended (or is it ending: Windows still lists it for a moment, but no longer says its name)? One that can't be asked counts as running
+fn ended(pid: u32) -> bool {
+    extern "system" { fn GetExitCodeProcess(h: isize, code: *mut u32) -> i32; }
     unsafe {
-        let snap = CreateToolhelp32Snapshot(0x2, 0);
-        if snap == -1 || snap == 0 { return list; }
-        let mut e: Pe32 = std::mem::zeroed(); e.size = std::mem::size_of::<Pe32>() as u32;
-        if Process32FirstW(snap, &mut e) != 0 { loop {
-            let n = e.exe.iter().position(|c| *c == 0).unwrap_or(260);
-            list.push((e.pid, e.parent, String::from_utf16_lossy(&e.exe[..n]).to_lowercase()));
-            if Process32NextW(snap, &mut e) == 0 { break; }
-        } }
-        CloseHandle(snap);
+        let h = OpenProcess(0x1000, 0, pid); // (as exe_of)
+        if h == 0 { return pid != 0 && std::io::Error::last_os_error().raw_os_error() == Some(87); } // 87: no such program
+        let mut code = 259; let ok = GetExitCodeProcess(h, &mut code) != 0; CloseHandle(h);
+        ok && code != 259 // 259: still running
     }
-    list
 }
+pub fn processes() -> Vec<(u32, String)> { process_tree().into_iter().map(|p| (p.0, p.2)).collect() }
+// ...and which program started each: (its number, its starter's, its name). Not number 0: that is the processor doing nothing
+pub fn process_tree() -> Vec<(u32, u32, String)> { hub::system::all_running().into_iter().filter(|p| p.id != 0).map(|p| (p.id, p.parent, p.exe.to_lowercase())).collect() }
 // The minute's check: is this much RAM (MB) a spike to hand back? Only once per rise: what is there again a minute after a trim is really in use, and trimming
 // that every minute made duskscape. fetch it all back each time, a hitch in the next page change ("sometimes laggy", with a video background).
 pub fn spike(mb: usize, usual: &mut usize, trimmed: &mut bool) -> bool {
@@ -170,4 +162,10 @@ fn place(hwnd: isize, r: Rect, kind: Kind) {
     }
 }
 
-#[test] fn running_names_sees_itself() { let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_lowercase(); assert!(running_names().contains(&me)); assert!(running_names().contains(&me)); } // (twice: the second from what it remembered)
+#[test] fn running_names_sees_itself() { let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_lowercase(); for _ in 0..2 { assert!(running_names(|n| n.get(&std::process::id()) == Some(&me))); } } // (twice: the second from what it remembered)
+#[test] fn an_ended_program_is_told_from_one_that_runs() {
+    use std::os::windows::process::CommandExt; // (hidden: no black window during the tests)
+    let mut c = std::process::Command::new("cmd").args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
+    assert!(!ended(c.id()) && !ended(std::process::id()) && !ended(4)); c.kill().unwrap(); c.wait().unwrap(); assert!(ended(c.id())); // (4: Windows itself, may not be asked)
+    assert!(process_tree().iter().any(|p| p.0 == std::process::id() && p.2 == std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_lowercase()));
+}

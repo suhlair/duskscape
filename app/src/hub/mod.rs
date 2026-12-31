@@ -236,7 +236,7 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
     for f in util::names(&data("")).unwrap_or_default().iter().filter(|f| f.contains(routes::WAITING)) { let _ = std::fs::remove_file(data(f)); }   // (a theme still being looked at when duskscape. ended)
     // a crash's reason goes in data\hub-crash.log (one request failing does not end duskscape.: only its own thread)
     std::panic::set_hook(Box::new(|why| log_crash(&why.to_string())));
-    std::thread::spawn(move || for conn in listener.incoming().flatten() { std::thread::spawn(move || { unsafe { com() }; answer(conn); }); });
+    std::thread::spawn(move || for conn in listener.incoming().flatten() { crate::net::helper(Box::new(move || { unsafe { com() }; answer(conn); })); });
     // Every app in your Start menu (same list Windows search uses for apps), read at start (every 5 seconds until a read works), then when an app comes or goes (AppNews).
     std::thread::spawn(|| { let mut news = AppNews::new(); loop {
         let read_at = Instant::now();

@@ -95,9 +95,9 @@ impl Pages {
     // (a theme's picture is only on the drawing surface once drawn: with that surface gone they are asked for again)
     pub fn forget(&mut self) { self.set.forget(); if self.ready.iter().flatten().any(|r| r.0.px.is_empty()) { self.ready.clear(); } for s in self.ready.iter_mut().chain(std::iter::once(&mut self.shot)).flatten() { s.1 = None; } }
     fn ask(what: &str, path: &str) -> Action { Action::Ask(format!("p:{what}"), path.into(), false) }
-    // a ready-made look's picture, already unpacked to READY_PX (nhome\data.rs)
+    // a ready-made look's picture, already unpacked to READY_PX (nhome\data.rs). Onto the graphics card as it comes: kept for the next frame, most of the 25 were in memory together, half a MB each
     fn preset_px(id: &str) -> Action { Self::ask(&format!("ready:my{id}"), &format!("/preset/{id}.jpg")) } // (by its id: its place in the list can change before the picture comes)
-    pub fn ready_px(&mut self, n: &str, px: Vec<u8>) { let at = match n.strip_prefix("my") { Some(id) => self.presets.iter().position(|p| p.0 == id).map(|i| READY.len() + i), None => n.parse::<usize>().ok() }; if let Some(r) = at.and_then(|n| self.ready.get_mut(n)) { *r = Some((gfx::Px { w: READY_PX.0, h: READY_PX.1, px }, None)); } }
+    pub fn ready_px(&mut self, n: &str, px: Vec<u8>, rt: Option<&ID2D1RenderTarget>) { let at = match n.strip_prefix("my") { Some(id) => self.presets.iter().position(|p| p.0 == id).map(|i| READY.len() + i), None => n.parse::<usize>().ok() }; if let Some(r) = at.and_then(|n| self.ready.get_mut(n)) { let mut p = gfx::Px { w: READY_PX.0, h: READY_PX.1, px }; let b = rt.and_then(|rt| gfx::bitmap(rt, &p, 1.0)); if b.is_some() { p.px = vec![]; gfx::send_off(); } *r = Some((p, b)); } }
     pub fn on_net(&mut self, what: &str, body: Vec<u8>) -> Vec<Action> {
         let text = String::from_utf8_lossy(&body).to_string();
         let j = J::parse(&text);
@@ -211,6 +211,7 @@ impl Pages {
             if page == "tweaks" { out.push(Self::ask("tweaks", "/tweaks")); if self.tips == J::Null { self.tips = J::Arr(vec![]); out.push(Self::ask("advice", "/tweaks/advice")); } }
         }
         if page == "custom" && (self.shows_themes() || !self.find.value.trim().is_empty()) && self.ready.is_empty() { /* (a search can show them too) */ self.ready.resize_with(READY.len(), || None); out.extend(READY.iter().enumerate().map(|(n, t)| Self::ask(&format!("ready:{n}"), &format!("/theme/ready/{}.jpg", t.0)))); out.push(Self::ask("presets", "/presets")); }
+        else if page == "custom" && !self.shows_themes() && self.find.value.trim().is_empty() && !self.ready.is_empty() { self.ready.clear(); } // (half a MB each on the graphics card: only while they can be seen)
         if gfx::fonts_stale("pages", 0) { self.fonts = None; } // (Edit look's "one font for everything")
         if self.fonts.is_none() {
             let t = "Segoe UI Variable Text"; let f = |w, sz| gfx::font(t, w, sz);
@@ -530,4 +531,11 @@ mod tests {
         p.tweaks_open(6); p.more = true; assert!(p.tweaks_back() && p.mode == 6 && p.picked().is_empty());
         assert!(p.tweaks_back() && p.mode == 0 && !p.more && !p.tweaks_back());
     }
+    // Settings > Themes: its pictures are asked for as it opens and let go on Settings' next page, not only when Settings is left
+    #[test]
+    fn theme_pictures_go_with_their_page() { unsafe {
+        let (_keep, rt) = crate::gfx::offscreen(900, 700, 1.0).unwrap(); let (mut p, c) = (super::Pages::new(), crate::gfx::rgba(9, 9, 9, 1.0));
+        let mut there = |to: &str, find: &str| { p.set_section(to); p.find.set(find); rt.BeginDraw(); let asked = p.draw(&rt, "custom", crate::gfx::rect(0.0, 0.0, 900.0, 700.0), c, &super::J::parse("{}"), (c, c), c).iter().filter(|a| matches!(a, super::Action::Ask(w, ..) if w.contains("ready:"))).count(); rt.EndDraw(None, None).unwrap(); if !p.ready.is_empty() { p.ready_px("0", vec![0; (super::READY_PX.0 * super::READY_PX.1 * 4) as usize], Some(&rt)); } (asked, p.ready.len()) };
+        let all = super::READY.len(); assert_eq!([there("themes", ""), there("themes", ""), there("general", ""), there("general", "aurora"), there("general", ""), there("themes", "")], [(all, all), (0, all), (0, 0), (all, all), (0, 0), (all, all)]);
+    } }
 }

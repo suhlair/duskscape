@@ -434,8 +434,8 @@ impl Home {
         self.wall.plain = self.page == "media" && !crate::nascii::on_music(&self.s);
         let covered = crate::nwall::cover_page(&self.s, false, &self.page) && self.song.get("title").truthy(); // (the Music page with Beta "nowplaying": its cover all over the background)
         self.wall.hide(&self.s, covered);
-        let tall = self.wall_h(k, fh0);
-        let (px, bare) = (((fw * k).round() as u32, (tall * k).round() as u32), !covered && !dims(&self.s, &self.page)); let there = self.wall.ready(rt, fw, tall, tall, &self.s, px, false, bare);
+        let tall = self.wall_h(k, fh0); let wet = crate::to_screen_end(self.hwnd, k, fh0); // (wet: it rains over the whole screen, as on the other monitors and the taskbar. With another height here neither screen ever took over the other's background, `Wall::alike`)
+        let (px, bare) = (((fw * k).round() as u32, (tall * k).round() as u32), !covered && !dims(&self.s, &self.page)); let lit = (crate::nwall::vivid(&self.s, &self.page, covered), home_light(&self.s, &self.page)); let there = self.wall.ready(rt, fw, tall, wet, &self.s, px, false, bare, lit);
         if there { unsafe { rt.PushAxisAlignedClip(&rect(0.0, 0.0, 0.0, 0.0), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); } } // (another monitor's window has just drawn this very background: it is in the frame already)
         gfx::fill(rt, all, 0.0, gfx::back(&self.s));
         if gfx::neon_style(&self.s) { crate::neon::backdrop(rt, fw, fh0, 68.0 + oy, gfx::second(&self.s)); } // (Neon: stars and two shards on the flat colour)
@@ -454,8 +454,7 @@ impl Home {
             if let Some(g) = &self.glow { gfx::draw_smooth(rt, g, rect(ox - 0.12 * w, oy - 0.12 * ph, 1.24 * w, 1.24 * ph), 0.95); }
         }
         if there { unsafe { rt.PopAxisAlignedClip(); } }
-        self.wall.rain(rt, fw, tall, &self.s, bare);
-        gfx::vivid(rt, rect(0.0, 0.0, fw, tall), crate::nwall::vivid(&self.s, &self.page, covered), home_light(&self.s, &self.page));
+        self.wall.rain(rt, fw, wet, &self.s, bare);
         self.wall.front(rt, fw, tall); // (the circle of bars)
         gfx::BASE.set((ox, oy)); shift(0.0, 0.0); // (from here on everything is placed inside the taskbar's side)
 
@@ -895,7 +894,13 @@ impl Home {
     // main.rs also calls this just before taking the page's window away, so the native Home is fully drawn the moment it
     // is seen. Its size is read from the window itself, as it may have just been moved or resized.
     // Covered: its frame goes back (gfx.rs `rest`) and the rings' picture. With a full-screen game its icons and covers too: making those again takes up to 80 ms, a hitch each time any other window is moved off it
-    pub fn rest(&mut self) { self.search.rest(); if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(&self.s, false); if self.game && !self.editor.on { self.drop_pictures(); } } }
+    pub fn rest(&mut self) { self.search.rest(); self.drop_unseen(); if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(&self.s, false); if self.game && !self.editor.on { self.drop_pictures(); } } }
+    // What only the Music page, or something pointed at a while ago, needs: made again in a few ms when it is shown (prepare). The Games page's covers stay: a screenful takes 15 to 50 ms, a hitch as it opens, and threads for it left more RAM behind than they saved
+    fn drop_unseen(&mut self) {
+        if self.page != "games" { self.thumb_glow = None; }
+        if self.page != "media" { self.media_cover = None; }
+        self.hover_glows.clear(); if self.hover != Some(Hit::Cover) { self.cover_glow = None; }
+    }
     // Nothing on it moved for 10s: the frame kept for it goes until the next one is drawn (gfx.rs `rest_seen`)
     fn rest_still(&self) { if let Some((t, _)) = self.rt.as_ref().filter(|_| !self.behind && self.drawn_at.elapsed() > Duration::from_secs(10)) { t.rest_seen(); } }
     pub fn paint_now(&mut self) {
@@ -970,6 +975,7 @@ impl Home {
         if !self.behind && (self.was_moving || crate::anim::active(crate::anim::HOME)) && self.drawn_at.elapsed() * 4 >= crate::anim::frame() { self.window.request_redraw(); } // (a quarter frame: the refresh paces it, main.rs's DwmFlush; a full one skipped every other refresh, and half still did whenever the flush came back early: frames 4, 8, 17ms apart at 240 Hz, a judder)
         if self.behind { self.fade.reset(); } // (covered: the kept frame is let go)
         crate::nwall::set_playing(self.song.get("playing").truthy()); crate::nwall::set_game(self.game);
+        if self.wall.lost() { self.owed = true; if self.rt.as_ref().is_some_and(|t| !gfx::ours(&t.0.rt())) { self.rt = None; self.fade.reset(); } self.window.request_redraw(); } // (covered too: the taskbar stayed plain until you came back)
         if (self.wall.tick(&self.s, false, &self.proxy, ID, self.hwnd) || self.wall.late(&self.s)) && !self.behind { self.window.request_redraw(); }
         if self.resting && self.page == "home" { self.editor.decor.next = None; } // (resting: the things you added are not shown, so a GIF among them asks for no frames)
         if !self.behind && self.editor.decor.next.is_some_and(|t| Instant::now() >= t) { self.editor.decor.next = None; self.window.request_redraw(); } // (an Edit look GIF's next frame) // (the background: a new slide, or its next frame while it moves; not while covered)
@@ -978,7 +984,7 @@ impl Home {
         // the song's time and bar: drawn again when the bar's end moves a screen pixel (it was once a second: the bar jumped), not while covered
         self.rest_check(); self.lyrics_tick();
         crate::npieces::song_in(&self.song);
-        if self.song.get("playing").truthy() && !self.behind && !self.resting && (self.page == "media" || !self.off("music") || self.sings()) { let sec = ((self.song.get("pos").num() + self.song_at.elapsed().as_secs_f64()) * self.bar_steps()) as u64; if sec != self.drawn_sec { self.drawn_sec = sec; self.window.request_redraw(); } } // (it set drawn_at too, before any drawing: the animation's next frame was held back once a second)
+        if self.song.get("playing").truthy() && !self.behind && !self.resting && (self.page == "media" || !self.off("music") || self.sings()) { let sec = ((self.song.get("pos").num() + self.song_at.elapsed().as_secs_f64()) * self.bar_steps()) as u64; if sec != self.drawn_sec { self.drawn_sec = sec; if !self.wall.flows(&self.s) { self.window.request_redraw(); } } } // (it set drawn_at too, before any drawing: the animation's next frame was held back once a second)
         if self.spins() && self.drawn_at.elapsed() >= self.spin_gap() { if !self.paint_bars() { self.window.request_redraw(); } } // (the visualizer: only its own box when it can, paint_bars) (vinyl: the record's next turn, every screen refresh: at 30 a second it looked jittery)
         else if !self.spins() && !crate::nwall::hears() { crate::media::tap_stop(); } // (the sound bars' copy of the speakers' sound: closed whenever they are not moving on screen)
         let caret = !self.behind && (self.search.open || self.todo_typing());

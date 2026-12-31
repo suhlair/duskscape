@@ -238,6 +238,7 @@ impl Backdrop {
         if crate::anim::active(crate::anim::of(crate::anim::BACK, self.monitor)) || self.fade.holds() { self.window.request_redraw(); }
         if self.next_wake().is_some_and(|t| std::time::Instant::now() >= t) { self.decor.next = None; self.drawn = Some(std::time::Instant::now()); self.window.request_redraw(); }
         if self.decor.has(&self.s, "mon", "") && (self.seen != crate::npieces::share(|s| s.v) || self.minute != crate::nhome::local_time().minute) { self.seen = crate::npieces::share(|s| s.v); self.minute = crate::nhome::local_time().minute; self.window.request_redraw(); } // (a new reading, song, task or minute)
+        if self.wall.lost() { self.owed = true; if self.rt.as_ref().is_some_and(|t| !gfx::ours(&t.0.rt())) { self.rt = None; } self.window.request_redraw(); } // (as Home)
         if self.wall.tick(&self.s, true, &self.proxy, self.id, self.hwnd) && (!self.behind || self.search.open) { self.window.request_redraw(); } } // (covered: a moving background asked for a frame on every turn, none was drawn, and that was the next turn; main.rs has it drawn once uncovered) // (the background: a new slide, or its next frame while it moves) // (a hover or a crossfade on its way: its next frame)
 
     pub fn rest(&mut self) { self.search.rest(); if let Some((t, _)) = self.rt.as_ref().filter(|_| self.behind && !self.search.open) { t.rest(); self.wall.rest(&self.s, true); } } // (covered: gfx.rs `rest`)
@@ -268,7 +269,7 @@ impl Backdrop {
         let all = rect(0.0, 0.0, w, h);
         let acc = gfx::accent(&self.s);
         let tall = if crate::nwall::bar_sees(&self.s, true) { fh } else { h }; // (the taskbar carries it on)
-        let px = (self.size_px.0, (tall * k).round() as u32); let there = self.wall.ready(rt, w, tall, fh, &self.s, px, true, true);
+        let px = (self.size_px.0, (tall * k).round() as u32); let lit = (crate::nwall::vivid(&self.s, "home", false), crate::nhome::home_light(&self.s, "home")); /* (the two sliders are for every monitor) */ let there = self.wall.ready(rt, w, tall, fh, &self.s, px, true, true, lit);
         if there { unsafe { rt.PushAxisAlignedClip(&rect(0.0, 0.0, 0.0, 0.0), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); } } // (as Home: its background is there already)
         gfx::fill(rt, all, 0.0, gfx::back(&self.s));
         // (Neon: stars and two shards, as Home; over the height duskscape.'s taskbar draws them at, nbar.rs, or the lower shard broke where the two meet)
@@ -285,7 +286,6 @@ impl Backdrop {
             }
         }
         self.wall.over(rt, w, tall, &self.s); if there { unsafe { rt.PopAxisAlignedClip(); } } self.wall.rain(rt, w, fh, &self.s, true); // (rain: the whole screen, as the taskbar draws it, or drops were cut off at the bar)
-        gfx::vivid(rt, rect(0.0, 0.0, w, tall), crate::nwall::vivid(&self.s, "home", false), crate::nhome::home_light(&self.s, "home")); // (the two sliders are for every monitor)
         self.wall.front(rt, w, tall);
         let piece_acts = self.pieces(rt, acc);
         // the button: just a faint icon (30%); hovered (.15s) it gets its box and an accent edge, and its words fade in beside it

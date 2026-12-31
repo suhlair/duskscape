@@ -62,6 +62,8 @@ const SETTINGS_PAGES: [[&str; 3]; 93] = [
     ["Passkeys", "savedpasskeys", "passkey saved"], ["Windows Insider", "windowsinsider", "insider beta dev preview"],
     ["Settings", "", "settings"],
 ];
+// Where a page is on this Windows. Windows 10 has no Passkeys page and no Smart App Control (None: not offered); its transparency and animation switches are on its Display page
+fn place(page: &str, ten: bool) -> Option<&str> { match page { "savedpasskeys" | "windowsdefender://smartapp" if ten => None, "easeofaccess-visualeffects" if ten => Some("easeofaccess-display"), _ => Some(page) } }
 // Windows' own tools (opened as files, so Windows uses its usual program for each): [name, file under the Windows folder, words]
 const TOOLS: [[&str; 3]; 25] = [
     ["Control Panel", "\\System32\\control.exe", "control panel classic"], ["Device Manager", "\\System32\\devmgmt.msc", "device manager drivers hardware"],
@@ -228,7 +230,8 @@ pub fn search(q: &str) -> J {
     // apps: starts with what was typed, then every typed word starts a word of the name ("vs code"), then the text anywhere in it
     let (q_words, wants_settings): (Vec<&str>, bool) = (words.iter().filter(|w| !FILLER.contains(w)).cloned().collect(), words.iter().any(|w| w.starts_with("setting")));
     let want: &[&str] = if !q_words.is_empty() { &q_words } else if wants_settings { &["settings"] } else { &[] };
-    let score = |fits: fn(&[&str], &str, &str) -> i32| { let mut l: Vec<(i32, usize, bool, &[&str; 3])> = SETTINGS_PAGES.iter().map(|p| (false, p)).chain(TOOLS.iter().map(|p| (true, p))).enumerate().map(|(n, (tool, p))| (fits(want, p[0], p[2]), n, tool, p)).filter(|x| x.0 >= 0).collect(); l.sort_by_key(|x| (x.0, x.1)); l };
+    let ten = windows_10();
+    let score = |fits: fn(&[&str], &str, &str) -> i32| { let mut l: Vec<(i32, usize, bool, &[&str; 3])> = SETTINGS_PAGES.iter().filter(|p| place(p[1], ten).is_some()).map(|p| (false, p)).chain(TOOLS.iter().map(|p| (true, p))).enumerate().map(|(n, (tool, p))| (fits(want, p[0], p[2]), n, tool, p)).filter(|x| x.0 >= 0).collect(); l.sort_by_key(|x| (x.0, x.1)); l };
     let mut hits: Vec<(usize, usize)> = start_apps.iter().enumerate().filter_map(|(i, a)| { let n = a.0.to_lowercase();
         let r = if n.starts_with(&low) { 0 } else if fits(&words, &a.0, "") >= 0 { 1 } else { 2 };
         Some((r * 1000 + if r == 2 { n.find(&low)?.min(999) } else { 0 }, i)) }).collect();
@@ -237,7 +240,7 @@ pub fn search(q: &str) -> J {
         Found { group: "app", name: a.0.clone(), sub: "App".into(), target: format!("shell:AppsFolder\\{}", a.1), path: None, app_index: Some(i), admin: can_admin(&a.1, &no_admin), where_: games::where_of(&a.1) } };
     let mut apps: Vec<Found> = hits.iter().take(6).map(|h| app(h.1)).collect();
     let page = |(_, _, tool, p): &(i32, usize, bool, &[&str; 3])| Found { group: "setting", name: p[0].into(), sub: if *tool { "Windows tool" } else { "Windows setting" }.into(),
-        target: if *tool { format!("{}{}", sys(), p[1]) } else if p[1].contains("://") { p[1].into() } else { format!("ms-settings:{}", p[1]) }, path: None, admin: false, where_: None, app_index: None };
+        target: if *tool { format!("{}{}", sys(), p[1]) } else if p[1].contains("://") { p[1].into() } else { format!("ms-settings:{}", place(p[1], ten).unwrap_or("")) }, path: None, admin: false, where_: None, app_index: None };
     let mut pages: Vec<Found> = score(fits).iter().take(5).map(page).collect();
     // the program typed by its own name (Run box): first of all; the same thing again lower down left out
     let run = run_command(js_trim(q));
@@ -303,6 +306,12 @@ mod tests {
         let mut r = |n: &str, l: &str| repeated(n, l, &apps, &mut seen);
         assert!(r("Steam.lnk", "C:\\s.exe") && !r("Steam.txt", "") && !r("Game.url", "https://a") && r("game.url", "https://A") && !r("Game.url", "https://b"));
         assert!(!r("Uninstall.lnk", "C:\\a") && !r("Uninstall.lnk", "C:\\a") && !r("x.lnk", "") && !r("x.lnk", ""));
+    }
+    #[test]
+    fn windows_10_is_not_sent_to_pages_it_lacks() {
+        let l = |ten| SETTINGS_PAGES.iter().filter_map(|p| place(p[1], ten)).collect::<Vec<_>>();
+        assert_eq!(l(false), SETTINGS_PAGES.iter().map(|p| p[1]).collect::<Vec<_>>());   // (Windows 11: every page as it is)
+        assert!(l(true).len() == SETTINGS_PAGES.len() - 2 && !l(true).contains(&"easeofaccess-visualeffects"));
     }
     #[test]
     fn settings_pages_and_run_names() {

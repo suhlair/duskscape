@@ -132,7 +132,7 @@ fn hook_thread() -> std::thread::Thread {
 pub struct Popup {
     pub window: Window, pub hwnd: isize, proxy: EventLoopProxy<Msg>, rt: Option<(gfx::Surface, f32, (u32, u32))>, gen: std::cell::Cell<u32>,
     k: f32, size: (f32, f32), anchor: (i32, i32), stay: Option<(i32, i32, i32, i32)>, styled: bool, pub shown: bool,
-    closing: bool, place: (i32, i32, bool), moved: i32, // fading out after hide(); where fit put it (and: above the mouse) and how far from there it is drawn now, on its way in
+    own_edge: bool, closing: bool, place: (i32, i32, bool), moved: i32, // own_edge: Windows 10, which has no edge for it (new) | fading out after hide(); where fit put it (and: above the mouse) and how far from there it is drawn now, on its way in
     mode: Mode, accent: D2D1_COLOR_F, fonts: Option<(Font, Font, Font)>, // menu line, mixer heading, app name
     mouse: Option<(f32, f32)>, hover: Option<Hit>, down: Option<Hit>,
     outs: Vec<(String, String, bool)>, // the sound outputs (the hub's /audio): id, name, in use
@@ -149,14 +149,14 @@ pub struct Popup {
 impl Popup {
     pub fn new(target: &EventLoopWindowTarget<Msg>, proxy: EventLoopProxy<Msg>) -> Popup {
         let (window, hwnd) = crate::nbar::native_window(target, "duskscape. menu", crate::Rect { l: 0, t: 0, r: 200, b: 100 }, crate::Kind::Preview, false);
-        unsafe {
+        let own_edge = unsafe {
             let round: u32 = 2; // DWMWCP_ROUND: Windows 11's rounded corners, as its own menus have
             crate::DwmSetWindowAttribute(hwnd, 33, &round, 4);
             let edge: u32 = 0x0036_3030; // DWMWA_BORDER_COLOR, 0x00BBGGRR: #303036, a faint edge
-            crate::DwmSetWindowAttribute(hwnd, 34, &edge, 4);
-        }
+            crate::DwmSetWindowAttribute(hwnd, 34, &edge, 4) != 0 // (Windows 10 knows neither: a square card, as its own menus are, and draw_all draws the edge)
+        };
         let now = Instant::now();
-        let p = Popup { window, hwnd, proxy, rt: None, gen: Default::default(), k: 1.0, size: (200.0, 100.0), anchor: (0, 0), stay: None, styled: false, shown: false, closing: false, place: (0, 0, false), moved: 0,
+        let p = Popup { window, hwnd, proxy, rt: None, gen: Default::default(), k: 1.0, size: (200.0, 100.0), anchor: (0, 0), stay: None, styled: false, shown: false, own_edge, closing: false, place: (0, 0, false), moved: 0,
             mode: Mode::Mixer, accent: hex("#e8173f", 1.0), fonts: None, mouse: None, hover: None, down: None,
             outs: vec![], tray_keys: vec![], apps: vec![], drag: None, unsaved: false, wheel_left: 0.0, sent: now, touched: now - Duration::from_secs(10), next_read: now, clock: crate::nnotify::Panel::new(), scroll: 0.0, covers: Default::default(), win_pics: vec![], swapped: None, opened: 0, fg: 0, shut: None };
         p.load_look();
@@ -705,6 +705,7 @@ impl Popup {
                 if m > 0.0 { let th = (h - 8.0) * h / (h + m); gfx::fill(rt, rect(w - 5.0, 4.0 + (h - 8.0 - th) * (self.scroll / m), 3.0, th), 1.5, hex("#ffffff33", 1.0)); }
             }
         }
+        if self.own_edge { let up = |v: f32| (v * self.k).ceil() / self.k; gfx::border(rt, rect(0.0, 0.0, up(w), up(h)), 0.0, hex("#303036", 1.0)); } // (the window is whole pixels, rounded up: fit)
         gfx::end(rt)
     }
     // one volume slider and its mute button
