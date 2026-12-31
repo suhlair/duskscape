@@ -291,11 +291,12 @@ impl Backdrop {
         // the button: just a faint icon (30%); hovered (.15s) it gets its box and an accent edge, and its words fade in beside it
         let t = self.level();
         let sr = gfx::snap(r, k);
-        gfx::layer(rt, sr, 0.3 + 0.7 * t, || {
+        // (at rest only the icon shows, one shape: drawn at 30% itself, not through a layer on every frame)
+        if t == 0.0 { gfx::svg(rt, SCREEN_ICON, sr.left + 7.0, sr.top + 7.0, 20.0, hex("#f5f5f6", 0.3)); } else { gfx::layer(rt, sr, 0.3 + 0.7 * t, || {
             gfx::fill(rt, sr, 10.0, hex("#17171b", t));
             gfx::border(rt, sr, 10.0, D2D1_COLOR_F { a: t, ..acc });
             gfx::svg(rt, SCREEN_ICON, sr.left + 7.0, sr.top + 7.0, 20.0, hex("#f5f5f6", 1.0));
-        });
+        }); }
         if t > 0.0 {
             let lr = gfx::snap(D2D_RECT_F { left: label.left + 6.0 * (1.0 - t), right: label.right + 6.0 * (1.0 - t), ..label }, k);
             gfx::layer(rt, lr, t, || {

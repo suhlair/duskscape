@@ -89,7 +89,7 @@ impl Home {
                 if look(&s) != look(&self.s) && (!(self.search.open || self.page == "custom") || whole(&s) != whole(&self.s)) { self.fade.ask(0.3); }
                 let s = if self.editor.unsaved() { s.set("styles", self.s.get("styles").clone()).set("decor", self.s.get("decor").clone()) } else { s }; // (words being typed, a drag: an answer from before them must not take them away)
                 self.owed |= look(&s) != look(&self.s) || s.get("liveAccent") != self.s.get("liveAccent"); // (covered: the taskbar still needs the new background)
-                let was = std::mem::replace(&mut self.s, s); self.prefs_dirty = true; self.lib_cache.replace(None); crate::nclip::sync(self.s.get("extras").has_str("cliptools"));
+                let was = std::mem::replace(&mut self.s, s); crate::nwall::chosen(&self.s); self.prefs_dirty = true; self.lib_cache.replace(None); crate::nclip::sync(self.s.get("extras").has_str("cliptools"));
                 if let Some((k, v)) = self.pages.dragged() { self.s = self.s.clone().set(k, v); } // (a slider still held: an older saved step must not pull the background back)
                 if let Some((k, n)) = self.light_held { self.s = self.s.clone().set(k, J::Num(n)); } // (the same for the menu's sliders)
                 if let Some(st) = &self.force_styles { self.s = self.s.clone().set("styles", st.clone()); } // (the snapshot check: Edit look styles)
@@ -533,7 +533,7 @@ impl Home {
             // "Jump back in": the last played game's cover, blurred and darkened behind it
             if let Some(r) = Self::recent(&list).map(|i| &list[i]) {
                 if self.hero_blur.as_ref().map_or(true, |h| h.0 != r.id) && self.game_pics.contains_key(&r.id) {
-                    let b = self.game_pics.get(&r.id).filter(|b| !b.is_empty()).and_then(|b| gfx::decode(b, None, None)).map(|p| gfx::soft_glow(&p, 1.3, 0.45)).and_then(|g| gfx::bitmap(rt, &g, 1.0));
+                    let b = self.game_pics.get(&r.id).filter(|b| !b.is_empty()).and_then(|b| gfx::decode_small(b)).map(|p| gfx::soft_glow(&p, 1.3, 0.45)).and_then(|g| gfx::bitmap(rt, &g, 1.0));
                     self.hero_blur = Some((r.id.clone(), b));
                 }
             }

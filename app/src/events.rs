@@ -6,6 +6,7 @@
 // (EVENTS_OFF, set by the tick, as for the Windows-key listener): the tick's own slow turn carries on alone.
 static EVENTS_OFF: AtomicBool = AtomicBool::new(false); // Valorant is running: no listeners at all
 static EVENTS_SLOW: AtomicBool = AtomicBool::new(false); // Game mode has a game up: news once a second at most (a new window in front still at once)
+static BAR_SEEN: AtomicBool = AtomicBool::new(true); // one of its taskbars is on screen (the tick)
 static BAR_ON: AtomicBool = AtomicBool::new(false); // duskscape.'s taskbar is switched on (set where main.rs's bar_on changes)
 static EVENT_NEWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // not yet passed on: 1 = the front window moved, 2 = the window list changed, 4 = another window in front, 8 = only a title changed
 static FRONT_HOOK: AtomicIsize = AtomicIsize::new(0); // the listener for the front window's moves (see watch_front)
@@ -89,7 +90,7 @@ mod event_tests {
 // It passes the news on as Msg::WinEvent at most once every 30ms: a window being dragged reports every few milliseconds.
 fn event_thread(proxy: EventLoopProxy<Msg>) {
     std::thread::spawn(move || unsafe {
-        let mut hooks: Vec<isize> = vec![];
+        let (mut hooks, mut names): (Vec<isize>, isize) = (vec![], 0);
         let (mut sent, mut titled) = (Instant::now(), Instant::now());
         let mut msg = [0usize; 6];
         loop {
@@ -100,10 +101,13 @@ fn event_thread(proxy: EventLoopProxy<Msg>) {
                 if h != 0 { UnhookWinEvent(h); }
                 EVENT_NEWS.store(0, Relaxed);
             } else if !off && hooks.is_empty() {
-                // in front · minimised, restored · closed, shown, hidden · renamed · hidden by Windows itself (another desktop), or back
-                for (a, b) in [(0x0003, 0x0003), (0x0016, 0x0017), (0x8001, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)] { hooks.push(SetWinEventHook(a, b, 0, win_event, 0, 0, 2)); }
+                // in front · minimised, restored · closed, shown, hidden · hidden by Windows itself (another desktop), or back
+                for (a, b) in [(0x0003, 0x0003), (0x0016, 0x0017), (0x8001, 0x8003), (0x8017, 0x8018)] { hooks.push(SetWinEventHook(a, b, 0, win_event, 0, 0, 2)); }
                 watch_front(GetForegroundWindow());
             }
+            // renamed: only while a taskbar shows the names (Task Manager alone renames 50 times a second, and each one woke this thread)
+            let want = !off && BAR_ON.load(Relaxed) && BAR_SEEN.load(Relaxed);
+            if want && names == 0 { names = SetWinEventHook(0x800C, 0x800C, 0, win_event, 0, 0, 2); } else if !want && names != 0 { UnhookWinEvent(names); names = 0; }
             let news = EVENT_NEWS.load(Relaxed);
             let (left, what) = pass_on(news, EVENTS_SLOW.load(Relaxed), sent.elapsed(), titled.elapsed());
             if news != 0 && left.is_zero() {

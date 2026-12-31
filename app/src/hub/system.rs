@@ -385,7 +385,7 @@ pub fn old_temp(clear: bool) -> J {
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let (Ok(t), full) = (e.file_type(), join(&[&dir, &e.file_name().to_string_lossy()])) else { continue };
             if t.is_symlink() { continue; }                                   // never follow a link out of the temp folder
-            if t.is_dir() { todo.push(full); continue; }
+            if t.is_dir() { if !temp_keep(&format!("{full}\\")) { todo.push(full); } continue; }
             if !t.is_file() || temp_keep(&full) { continue; }
             // (both dates: files a program unpacked today often keep their old "changed" one)
             if let Ok(m) = e.metadata() { if m.modified().is_ok_and(|at| at < cutoff) && m.created().is_ok_and(|at| at < cutoff) { count += 1; bytes += m.len(); if clear { found.push((full, m.len())); } } }   // paths are kept only when they will be deleted
@@ -563,6 +563,7 @@ ConvertTo-Json -Compress @($all | Sort-Object { $_.at }, { $_.n })"#;
 // Each taskbar asks every 30s; PowerShell reads the folder only when it has changed since (a pin added or removed), not
 // every time: two PowerShells starting every 30s cost a burst of CPU in the middle of a game.
 pub fn load_task_pins() {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());   // (two taskbars ask at once: the second finds the first one's answer)
     let at = std::fs::metadata(join(&[&std::env::var("APPDATA").unwrap_or_default(), "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar"])).and_then(|m| m.modified()).ok();
     let at = (at, reg_number("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", "FavoritesChanges"));   // (Windows counts its changes: a Store app's pin doesn't touch the folder)
     let moved = st().pins.win.iter().any(|p| p.exe.str().to_ascii_lowercase().contains("\\windowsapps\\") && !exists(p.exe.str()));   // (a Store app updated: its program is in a new folder)

@@ -141,8 +141,11 @@ impl Clock {
     }
     pub fn rang(&mut self) { RANG.store(false, Relaxed); self.set = 0; }
     // Set for the next frame. `turn`: when this turn's checks began: what was due by then has been looked at (a covered screen's is never moved on, and must not hide another's). False: it could not be set
-    pub fn set(&mut self, turn: u64) -> bool {
-        let Some(d) = after(dues(), turn).filter(|d| *d != self.set) else { return true };
+    // `until`: when the loop wants to look round by itself. The only wait there is then: the event loop's own (WaitUntil) woke a second thread of its on every turn just to sleep
+    pub fn wait(&mut self, until: Instant, turn: u64) -> bool {
+        let until = us() + until.saturating_duration_since(Instant::now()).as_micros() as u64; // (a moment already past is now, and rings at once)
+        let d = after(dues(), turn).map_or(until, |d| d.min(until)); if d == self.set { return true; }
+        RANG.store(false, Relaxed); // (whatever became of the ring before, this one is heard: at worst two are queued)
         let ok = unsafe { SetWaitableTimer(self.timer, &-(d.saturating_sub(us()).max(1) as i64 * 10), 0, std::ptr::null(), std::ptr::null(), 0) } != 0;
         self.set = if ok { d } else { 0 }; ok // (below zero: from now, in 100ns)
     }
@@ -152,6 +155,26 @@ pub fn live() -> bool { SLOTS.iter().any(|s| s.running.load(Relaxed) && ms().sat
 static FAILED: AtomicBool = AtomicBool::new(false); // Home shows "Couldn't play that video" once for it
 fn fail(slot: usize, path: &str) { *SLOTS[slot].bad.lock().unwrap() = path.to_string(); FAILED.store(true, Relaxed); }
 pub fn failed() -> bool { FAILED.swap(false, Relaxed) }
+
+// duskscape. ended twice in a row within a minute of starting, with the same moving background or GIFs chosen (too much for this PC, or for its graphics card's driver): from then on it starts with them left out, until
+// something else is chosen. data\starting.txt: how often in a row (a digit), then what was chosen. Whatever went wrong, the program opens again and the background can be changed
+static HELD: Mutex<Option<String>> = Mutex::new(None);
+static HOLDS: AtomicBool = AtomicBool::new(false);
+pub fn held_back() -> bool { HOLDS.load(Relaxed) }
+fn moving_things(s: &J) -> String { let mut l: Vec<&str> = ["wallVideo", "wallVideo2", "slideDir", "slideDir2"].iter().map(|k| s.get(k).str()).collect(); l.extend(s.get("decor").arr().iter().map(|d| d.get("file").str()).filter(|f| is_gif(f))); if l.iter().all(|x| x.is_empty()) { String::new() } else { l.join("|") } }
+// how often in a row it ended so soon, from what the file says
+fn ended_early(file: &str, now: &str) -> u8 { let mut c = file.chars(); match c.next().and_then(|n| n.to_digit(10)) { Some(n) if c.as_str() == now => n as u8, _ => 0 } }
+// at start. true: they are left out this time
+pub fn careful_start(s: &J) -> bool {
+    let (file, now) = (crate::hub::data("starting.txt"), moving_things(s)); if now.is_empty() { let _ = std::fs::remove_file(&file); return false; }
+    let n = ended_early(&crate::hub::util::read_max(&file, 100_000).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(), &now);
+    if n >= 2 { *HELD.lock().unwrap() = Some(now); HOLDS.store(true, Relaxed); return true; }
+    crate::hub::util::write_safe_fast(&file, format!("{}{now}", n + 1)); false
+}
+// it ran for a minute, or was closed as it should be
+pub fn started_well() { if !held_back() { let _ = std::fs::remove_file(crate::hub::data("starting.txt")); } }
+// the settings changed: something else chosen, that one may play
+pub fn chosen(s: &J) { if held_back() && HELD.lock().unwrap().as_deref() != Some(&moving_things(s)) { HOLDS.store(false, Relaxed); started_well(); } }
 
 // a screen draws the video: start or steer the thread. `main`: the main screen sets the size; another screen only keeps it going
 // (`part`: the Size chosen, 4 = full, 2 = half, 1 = quarter)
@@ -894,6 +917,7 @@ fn still(s: &J) -> bool { s.get("wallBattery").str() == "pause" && battery().1 }
 pub const SLIDE_VIDEO: &str = "duskscape-video\n"; // the hub's answer when a slide is a video: this, then its path
 static SLIDE_VID: Mutex<[String; 2]> = Mutex::new([String::new(), String::new()]);
 fn video(s: &J, other: bool) -> Option<(String, usize)> {
+    if held_back() { return None; }
     let own = other && s.get("wallOther").str() == "own";
     if other && s.get("wallOther").str() == "none" { return None; }
     let p = s.get(if own { "wallVideo2" } else { "wallVideo" }).str().to_string();
@@ -939,6 +963,8 @@ impl Wall {
     pub fn lost(&mut self) -> bool { let was = std::mem::replace(&mut self.gone, self.bar.is_some() && shown(self.monitor) == 0); self.gone && !was }
     // the background draws this screen again within a moment by itself (a video's next frame, the rain's next step): what only creeps along, as the song's bar, can wait for that
     pub fn flows(&self, s: &J) -> bool { !still(s) && self.drawn.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) && (self.paced(s, false) && !gif(s, false) && !crate::nrings::ground(s, false) || DUE[self.monitor.min(SCREENS - 1)].load(Relaxed) != 0 && self.due < us() + 50_000) }
+    // something under the visualizer's box moves on with every drawing of this screen (a playing video does not: each of its frames asks for a whole one itself)
+    pub fn redraws(&self, s: &J) -> bool { let i = self.monitor.min(SCREENS - 1); !FLICK[i].load(Relaxed) && soonest([DUE[i].load(Relaxed)], us()).is_some() || live() && video(s, false).is_some() && self.moves(s, false, on(s, "wallBeat"), true) }
     // every tick: ask for a new picture or slide when it changes; true = draw again now (something moves, or the hour changed)
     pub fn tick(&mut self, s: &J, other: bool, proxy: &EventLoopProxy<Msg>, id: usize, hwnd: isize) -> bool {
         if *s == J::Null { return false; }
@@ -1226,6 +1252,12 @@ fn local_hour() -> u16 { crate::nhome::local_time().hour }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn two_early_ends_with_the_same_background_count() {
+        let s = J::parse(r#"{"wallVideo":"C:\\a.gif","decor":[{"file":"b.gif"},{"file":"c.png"}]}"#); let k = moving_things(&s); assert_eq!(k, "C:\\a.gif||||b.gif");
+        assert_eq!([ended_early("", &k), ended_early(&format!("1{k}"), &k), ended_early(&format!("2{k}"), &k), ended_early("2C:\\other.mp4|||", &k), ended_early("é", &k)], [0, 1, 2, 0, 0]);
+        assert_eq!(moving_things(&J::parse(r#"{"decor":[{"file":"c.png"}]}"#)), "");
+    }
     #[test]
     fn letters_keep_the_backgrounds_own_colours() {
         let t = |s: &str| tinted(&J::parse(s), false);
@@ -1729,6 +1761,12 @@ mod tests {
         assert!(w.flows(&film) && !w.flows(&gif) && !w.flows(&plain)); w.hidden = true; assert!(!w.flows(&film)); w.hidden = false;
         w.due = us() + 30_000; DUE[i].store(w.due, Relaxed); assert!(w.flows(&plain)); w.due = us() + 5_000_000; assert!(!w.flows(&plain)); DUE[i].store(0, Relaxed); // (the rain's next step: soon, and far off)
         w.drawn = now.and_then(|t| t.checked_sub(Duration::from_millis(200))); assert!(!w.flows(&film)); w.drawn = None; assert!(!w.flows(&film)); // (a video that stalled, and one not drawn yet)
+    }
+    #[test]
+    fn the_visualizer_draws_alone_over_a_plain_video() {
+        let film = J::parse(r#"{"wallVideo":"a.mp4"}"#); let i = SCREENS - 2; let w = Wall { monitor: i, ..Default::default() };
+        assert!(!w.redraws(&film)); DUE[i].store(us() + 30_000, Relaxed); assert!(w.redraws(&film) && w.redraws(&J::parse("{}"))); // (the rain's next step)
+        FLICK[i].store(true, Relaxed); assert!(!w.redraws(&film)); FLICK[i].store(false, Relaxed); DUE[i].store(0, Relaxed);
     }
     // Home's heights are its own sums, and one number apart ends the sharing without a word: it counts the rain over the whole screen, as nbg.rs does (`alike`)
     #[test]

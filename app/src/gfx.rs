@@ -241,7 +241,7 @@ pub fn used() -> f64 { (|| unsafe { let c = CARD.with(|c| c.borrow().clone())?; 
 // One window's drawing surface, at its monitor's scale (scale 1.25 = 120 dpi). Drawn on through `rt`; `end` shows the frame.
 #[derive(Clone)] pub struct Surface(Rc<Screen>);
 struct Screen { rt: ID2D1RenderTarget, dc: ID2D1DeviceContext, chain: Option<IDXGISwapChain1>, scale: f32, hwnd: isize, asked: Cell<bool>, size: Cell<(u32, u32)>, resting: Cell<bool>, seen: Cell<bool> }
-impl Drop for Screen { fn drop(&mut self) { let at = self.rt.as_raw() as usize; drop_blurs(at); let _ = CHAINS.try_with(|c| c.borrow_mut().retain(|c| c.0 != at)); let _ = AWAY.try_with(|a| a.borrow_mut().retain(|a| a.0 != at)); unsafe { self.dc.SetTarget(None); } } }
+impl Drop for Screen { fn drop(&mut self) { let at = self.rt.as_raw() as usize; drop_blurs(at); let _ = SHADE.try_with(|s| s.borrow_mut().take_if(|s| s.0.0 == at)); let _ = CHAINS.try_with(|c| c.borrow_mut().retain(|c| c.0 != at)); let _ = AWAY.try_with(|a| a.borrow_mut().retain(|a| a.0 != at)); unsafe { self.dc.SetTarget(None); } } }
 impl Screen { unsafe fn aim(&self, w: u32, h: u32) -> windows::core::Result<()> { // (draws into the frame to be shown; w, h: a see-through one's size)
     let frame: IDXGISurface = if let Some(c) = &self.chain { c.GetBuffer(0)? } else {
         let desc = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, CPUAccessFlags: 0, MiscFlags: D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32 };
@@ -596,13 +596,18 @@ pub fn linear(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, top: D2D1_COLO
     }
 }
 
+thread_local! { static SHADE: RefCell<Option<((usize, [u32; 5]), ID2D1LinearGradientBrush)>> = const { RefCell::new(None) }; }
 // A left-to-right gradient: clear at the left edge, all of `c` from `at` (0..1 along the box) on.
 pub fn shade_right(rt: &ID2D1RenderTarget, r: D2D_RECT_F, c: D2D1_COLOR_F, at: f32) {
     unsafe {
-        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: D2D1_COLOR_F { a: 0.0, ..c } }, D2D1_GRADIENT_STOP { position: at, color: c }];
-        let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
-        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(r.left, r.top), endPoint: v2(r.right, r.top) };
-        if let Ok(b) = rt.CreateLinearGradientBrush(&props, None, &coll) { rt.FillRectangle(&r, &b); }
+        // (kept from frame to frame: making one costs more than drawing with it; let go with its surface, `Drop for Screen`)
+        let key = (rt.as_raw() as usize, [c.r, c.g, c.b, c.a, at].map(f32::to_bits));
+        let b = SHADE.with(|s| s.borrow().as_ref().filter(|s| s.0 == key).map(|s| s.1.clone())).or_else(|| {
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: D2D1_COLOR_F { a: 0.0, ..c } }, D2D1_GRADIENT_STOP { position: at, color: c }];
+            let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let b = rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(), None, &coll).ok()?;
+            SHADE.with(|s| *s.borrow_mut() = Some((key, b.clone()))); Some(b) });
+        if let Some(b) = b { b.SetStartPoint(v2(r.left, r.top)); b.SetEndPoint(v2(r.right, r.top)); rt.FillRectangle(&r, &b); }
     }
 }
 

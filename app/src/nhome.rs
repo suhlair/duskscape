@@ -131,7 +131,7 @@ pub struct Home {
     fonts: Option<Rc<Fonts>>, look_key: String, look_tint: String,
     // on the screen: its surface, where things are, the mouse, the slider being dragged, the "Opening …" message
     rt: Option<(gfx::Surface, f32)>, hits: Vec<(D2D_RECT_F, Hit)>, mouse: Option<(f32, f32)>, hover: Option<Hit>, down: Option<Hit>,
-    vol_drag: Option<(D2D_RECT_F, Instant)>, vol_mine: Option<(f32, Instant)>, seek_drag: bool, seek_mine: Option<(f32, Instant)>, toast: Option<(String, Instant)>,
+    vol_drag: Option<(D2D_RECT_F, Instant)>, vol_mine: Option<(f32, Instant)>, seek_drag: bool, seek_mine: Option<(f32, Instant)>, pub toast: Option<(String, Instant)>,
     song_at: Instant, next_stats: Instant, drawn_minute: u16, drawn_at: Instant, drawn_sec: u64, fit_z: f32, fit_for: (String, u8), spun: std::cell::Cell<(f32, Instant)>, label: std::cell::RefCell<Option<(String, u32, ID2D1Bitmap)>>, pub(crate) active_at: Instant, pub resting: bool, // (look switch "rest": the last mouse or key on Home; resting now)
     // which page it shows: "home" or "media" (the Music page); the Music page's big cover and its shadow
     pub snap_ms: (f32, f32), // the snapshot check: how long its first and second frames took to draw
@@ -998,7 +998,7 @@ impl Home {
     }
     // the message at the bottom says something was just hidden, and Home is in front of the person: a click on it brings that back (any other message since: no more)
     fn can_undo(&self) -> bool { self.page == "home" && !self.editor.on && matches!((&self.toast, &self.undo), (Some(t), Some(u)) if t.1 == u.0) }
-    fn toast_life(&self) -> f32 { if self.can_undo() { 6.0 } else { 1.8 } } // (seconds; time to read it and get there)
+    fn toast_life(&self) -> f32 { if self.can_undo() { 6.0 } else if self.toast.as_ref().is_some_and(|t| t.0.len() > 80) { 12.0 } else { 1.8 } } // (seconds; time to read it and get there)
     fn toast_moves(&self) -> bool { self.toast.as_ref().is_some_and(|t| { let age = t.1.elapsed().as_secs_f32(); age < 1.0 || age > self.toast_life() - 0.3 }) } // (standing still in between: no frames for it)
     // the readout is asked for only where it is drawn: the corner extra, the System page, a System closer look (and never while covered)
     // ...or a piece you placed, here or on another monitor (that one also while this window is covered or a game fills it, as long as its own can be seen)
@@ -1051,7 +1051,7 @@ impl Home {
     // A visualizer frame that draws only its own box: what lay under the bars (kept by the last full frame, bars()) put back, the bars drawn over it.
     // Only while nothing else on Home moves or sits on top; else false, and the whole screen is drawn as before. (~0.1ms, not ~2ms: under 1% at every refresh)
     fn paint_bars(&mut self) -> bool {
-        let quiet = self.boxes() && !self.was_moving && !crate::anim::active(crate::anim::HOME) && self.toast.is_none() && self.menu.is_none() && !self.search.open && !self.editor.on && self.sheet.open.is_none() && !self.scan.open && !self.setup.open && !crate::nwall::live();
+        let quiet = self.boxes() && !self.was_moving && !crate::anim::active(crate::anim::HOME) && self.toast.is_none() && self.menu.is_none() && !self.search.open && !self.editor.on && self.sheet.open.is_none() && !self.scan.open && !self.setup.open && !self.wall.redraws(&self.s) && !self.words_move();
         let (Some((hrt, _)), true) = (self.rt.clone(), quiet) else { return false };
         let boxes = VIZ.with(|v| v.borrow().clone());
         if boxes.is_empty() || hrt.resting() || gfx::away(&hrt.rt()) { return false; } // (rested: the next frame is a whole one)

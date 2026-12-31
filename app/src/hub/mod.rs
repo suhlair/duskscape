@@ -249,12 +249,12 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
     } });
     std::thread::spawn(|| { games::steam_path(); });   // look Steam up once at start, so steam_dir can answer straight away
     // search-result and preview icons (c-, t-, s-, x-) are only a cache: forget the ones not touched for 30 days (taskbar pins are t-... and are made again when missing)
-    std::thread::spawn(|| { let old = Duration::from_secs(30 * 86400); for f in util::names(&util::join(&[self::root(), "data", "icons"])).unwrap_or_default() {
+    std::thread::spawn(|| { let done = data("icons\\.unboxed"); if !util::exists(&done) && util::ps(&["-File", &util::join(&[&self::root(), "scripts", "make-icons.ps1"]), "-Repair"], &[], 60000).0 { let _ = std::fs::write(&done, ""); }   // (once: the icons saved with a grey box round them)
+        let old = Duration::from_secs(30 * 86400); for f in util::names(&util::join(&[self::root(), "data", "icons"])).unwrap_or_default() {
         if !(f.starts_with("c-") || f.starts_with("t-") ||f.starts_with("s-") || f.starts_with("x-")) { continue; }
         let p = util::join(&[self::root(), "data", "icons", &f]);
         if std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > old) { let _ = std::fs::remove_file(&p); }
     } });
-    search::start_finder();
     // The song is read here the moment Windows says Spotify changed (media::watch), and once a second besides, for
     // everyone; only a change is passed on.
     std::thread::spawn(|| {
@@ -282,7 +282,8 @@ pub fn start(root: String, port: u16, to_windows: Option<Tell>) -> bool {
     std::thread::spawn(|| {
         unsafe { com() };
         std::thread::sleep(Duration::from_secs(20));
-        for k in ["tweaks", "startup", "audio", "mic"] { remembered(k); std::thread::sleep(Duration::from_secs(4)); }
+        for k in ["tweaks", "startup", "audio", "mic"] { if matches!(k, "tweaks" | "startup") && !st().settings.get("extras").has_str("tweaks") { continue; }   // (that page is off: nobody asks)
+            remembered(k); std::thread::sleep(Duration::from_secs(4)); }
     });
     std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(60)); games::play_tick(util::now_ms()); system::update_tick(); update::tidy(); });
     true

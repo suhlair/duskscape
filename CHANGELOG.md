@@ -2,6 +2,18 @@
 
 What changed in duskscape., newest first. One plain line per change.
 
+## 1.1.4 (test release, 2026-12-31)
+
+- **Search previews fixed:** a drawing with a clear middle showed up blank or cut off in the search's preview since the grey-box fix.
+- **A moving background can't lock you out any more:** if duskscape. closes twice in a row within a minute of starting, it opens the next time with the video or GIF background (and the GIFs placed in Edit look) left still, and says so. Pick another one and it plays again.
+- **Steadier on slow PCs:** duskscape. closed itself when its own server missed two quick checks in a row. It now takes four, and the reason is written down.
+- **No more grey boxes round some icons:** a program that only has a small icon showed it tiny, in a thin grey frame, on the taskbar and in the app list. It now fills its place. Icons already saved are put right once.
+- **Less processor work at rest with "Hide the taskbar" on:** while the taskbar is away, duskscape. looks round about twice a second instead of up to 25 times. The mouse at the edge brings the taskbar up as fast as before.
+- **A lighter start:** the search helper no longer starts until something needs it, new icons are made by one helper program instead of one each, two taskbars read the pinned apps once, and the Tweaks lists are only read if the Tweaks page is on.
+- **Less work while things move:** the visualizer over a video only redraws its own part, karaoke keeps its shade from frame to frame, and the small button on other screens is drawn the simple way.
+- **The System page counts temp files much faster** on a PC with a big "claude" temp folder, because it skips the folders it never counts.
+- Windows renaming themselves no longer wake duskscape. while its taskbar is hidden.
+
 ## 1.1.3 (test release, 2026-12-30)
 
 - **Windows' own taskbar is no longer lifted to the front again and again while a game runs:** with a game profile that keeps Windows' taskbar (Valorant has it that way), duskscape. asked for it about twice a second, and each time it was put on top. That could make the mouse pointer flicker in the game. It now stays where it is.

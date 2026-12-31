@@ -106,6 +106,8 @@ fn read_rates(list: &[Screen]) {
     }
 }
 
+// the mouse at the very edge of this monitor that brings its bar back
+fn at_edge(f: &Rect, at: &Point) -> bool { at.x >= f.l && at.x < f.r && at.y >= f.t && at.y < f.b && match edge() { 1 => at.y <= f.t + 1, 2 => at.x <= f.l + 1, 3 => at.x >= f.r - 2, _ => at.y >= f.b - 2 } }
 // A bar that slides away, one per monitor (main.rs, the tick). at: 0 fully up, 1 fully away; away: where it is heading; left: since when the mouse is off it (it goes a moment later)
 #[derive(Default)] struct Slide { at: f32, away: bool, left: Option<Instant> }
 impl Slide { fn moving(&self) -> bool { self.at != self.away as u8 as f32 } fn up(&mut self) { self.away = false; self.left = None; } }

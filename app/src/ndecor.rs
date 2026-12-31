@@ -143,7 +143,7 @@ impl Decor {
     pub fn forget(&mut self) { let asked = &mut self.asked; self.pics.retain(|f, p| { let held = !matches!(&p.0, Held::Still(x) if x.px.is_empty()); if !held { asked.remove(&format!("pic:{f}")); } held }); for f in self.pics.values_mut() { f.1 = None; if let Held::Gif(_, on) = &mut f.0 { *on = None; } } }
     pub fn has_pic(&mut self, file: &str, bytes: &[u8]) -> bool { {
         // an animated GIF: every frame (all of them at most 48 MB as whole pictures: a longer one keeps every 2nd or 3rd)
-        if let Some(f) = bytes.starts_with(b"GIF8").then(|| crate::nwall::gif_frames(bytes, 48 << 20)).flatten().filter(|f| f.len() > 1) { self.pics.insert(file.into(), (Held::Gif(f, None), None)); return true; }
+        if let Some(f) = (bytes.starts_with(b"GIF8") && !crate::nwall::held_back()).then(|| crate::nwall::gif_frames(bytes, 48 << 20)).flatten().filter(|f| f.len() > 1) { self.pics.insert(file.into(), (Held::Gif(f, None), None)); return true; }
         // (a camera photo is ~100 MB as pixels: kept no larger than a big screen)
         let fit = gfx::size_of(bytes).filter(|(w, h)| *w.max(h) > 2560).map(|(w, h)| { let k = 2560.0 / w.max(h) as f32; (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1)) });
         match gfx::decode(bytes, fit, None) { Some(px) => { self.pics.insert(file.into(), (Held::Still(px), None)); true } None => { self.asked.remove(&format!("pic:{file}")); self.failed.insert(file.into(), std::time::Instant::now()); false } }

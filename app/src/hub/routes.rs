@@ -11,7 +11,7 @@ fn kept(path: &str, cache: &'static str) -> Resp { match std::fs::read(path) { O
 // What a kept program icon is filed under: its path, size and date, so a program that was updated or changed gets its new icon
 fn icon_key(path: &str) -> String {
     let (len, at) = std::fs::metadata(path).map_or((0, 0), |m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())));
-    md5_10(format!("{}|{len}|{at}", path.to_lowercase()).as_bytes())
+    md5_10(format!("3|{}|{len}|{at}", path.to_lowercase()).as_bytes())   // (2, 3: made again once, without the grey box Windows puts round a small icon, icon-lib.ps1)
 }
 fn text_of(body: &[u8]) -> String { String::from_utf8_lossy(body).into_owned() }
 // the theme file being looked at before it is used (its text, its screenshot, what /theme/check said of it; dropped, its file goes too): /theme/check, /theme/use
@@ -26,11 +26,14 @@ fn pages(settings: &J) -> J {
 fn after<'a>(url: &'a str, start: &str) -> Option<Vec<&'a str>> { url.strip_prefix(start).map(|r| r.split('/').collect()) }
 // Written under another name and renamed when whole, so nobody is served half a picture; a second ask for the same icon waits for the first.
 fn make_icon(of: &str, png: &str) {
+    if !of.starts_with("shell:") && !exists(of) { return; }   // (a pinned program that is gone: asked for every 30 s, it kept the search helper running)
     static MAKING: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let first = { let mut m = MAKING.lock().unwrap_or_else(|e| e.into_inner()); if m.iter().any(|x| x == png) { false } else { m.push(png.to_string()); true } };
     if !first { for _ in 0..1150 { std::thread::sleep(Duration::from_millis(40)); if !MAKING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x == png) { break; } } return; }
     let tmp = format!("{}.tmp.png", png.trim_end_matches(".png"));
-    let (ok, _) = ps(&["-File", &script("make-icons.ps1"), "-One", of, "-Out", &tmp], &[], 45000);   // (a slow PC with one or two processors needs over 15 seconds for the first few at once: cut off, they all began again)
+    // the search helper makes it, one program for them all; no answer at all (a slow PC, it had 20 seconds): one of its own
+    let r = search::ask(&[("cmd", J::s("icon")), ("path", J::s(of)), ("out", J::s(&tmp)), ("size", J::Num(128.0)), ("preview", J::Bool(false))]);
+    let ok = r.get("ok").truthy() || !r.get("error").truthy() && ps(&["-File", &script("make-icons.ps1"), "-One", of, "-Out", &tmp], &[], 45000).0;   // (a slow PC with one or two processors needs over 15 seconds for the first few at once: cut off, they all began again)
     if !ok || std::fs::rename(&tmp, png).is_err() { let _ = std::fs::remove_file(&tmp); }   // a failed or timed-out run may leave half a picture: never keep it
     MAKING.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x != png);
 }
